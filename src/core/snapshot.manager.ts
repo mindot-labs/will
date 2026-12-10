@@ -14,7 +14,7 @@
  *   1. Serialize simulation state at configurable intervals
  *   2. Compute deltas between snapshots
  *   3. Feed the ReplayRecorder with structured tick data
- *   4. Persist snapshots to disk
+ *   4. Persist snapshots to storage, and delete all but the last few
  *   5. Provide restore points for StateManager.restore()
  */
 
@@ -36,6 +36,12 @@ export interface SnapshotManagerConfig {
   computeDeltas?: boolean
   /** Maximum in-memory snapshots to retain */
   maxInMemorySnapshots?: number
+  /**
+   * How many persisted snapshots to keep in storage; older ones are deleted
+   * once a newer one and its pointer are written. Default 5. Infinity keeps
+   * every one. Needs a storage adapter that can `delete`.
+   */
+  maxPersistedSnapshots?: number
   /** Storage adapter */
   storage?: StorageAdapter
 }
@@ -65,22 +71,40 @@ export class SnapshotManager {
   private _ticksSincePersist = 0
   private _currentTick: Tick = 0
 
+  /** Whether old snapshots are deleted: a finite limit, and a storage that can. */
+  private _prunes: boolean
+  /** Ticks naming the snapshots in storage that are this mind's, first to delete first. */
+  private _held: Tick[] = []
+  /** The sim tick of the last state persisted or restored. */
+  private _headTick: Tick = -1
+  /** The persist in progress: one at a time, so the pointer never moves back. */
+  private _persisting: Promise<void> = Promise.resolve()
+
   /** Callback for feeding replay recorder — set by DefaultSimulation */
   onSnapshot?: ( tick: Tick, state: SerializedState, delta?: DeltaSnapshot ) => void
 
   constructor( config: SnapshotManagerConfig = {} ){
+    const maxPersisted = config.maxPersistedSnapshots ?? 5
+    if( maxPersisted !== Infinity && !( Number.isInteger( maxPersisted ) && maxPersisted >= 1 ) )
+      throw new RangeError(`maxPersistedSnapshots must be a whole number of at least 1, or Infinity, not ${maxPersisted}`)
+
     this._serializer    = new DefaultSerializer({ includeChecksum: true, prettyPrint: false })
     this._deltaEncoder  = new DeltaEncoder()
     this._storage       = config.storage ?? new BunStorageAdapter()
 
     this._config = {
-      snapshotInterval:     config.snapshotInterval     ?? 10,
-      persistInterval:      config.persistInterval      ?? 100,
-      persistPath:          config.persistPath          ?? './data/snapshots',
-      computeDeltas:        config.computeDeltas        ?? true,
-      maxInMemorySnapshots: config.maxInMemorySnapshots ?? 500,
-      storage:              this._storage,  // satisfies Required<>
+      snapshotInterval:      config.snapshotInterval     ?? 10,
+      persistInterval:       config.persistInterval      ?? 100,
+      persistPath:           config.persistPath          ?? './data/snapshots',
+      computeDeltas:         config.computeDeltas        ?? true,
+      maxInMemorySnapshots:  config.maxInMemorySnapshots ?? 500,
+      maxPersistedSnapshots: maxPersisted,
+      storage:               this._storage,  // satisfies Required<>
     }
+
+    this._prunes = maxPersisted !== Infinity && !!this._storage.delete
+    if( this._config.persistInterval > 0 && maxPersisted !== Infinity && !this._storage.delete )
+      logger.warn('[SnapshotManager] This storage adapter has no delete(): every persisted snapshot is kept')
 
     this._config.persistInterval > 0
     && this._storage.ensureDir?.( this._config.persistPath ).catch(() => {})
@@ -223,6 +247,10 @@ export class SnapshotManager {
    * Works with any StorageAdapter — BunStorageAdapter (filesystem) or
    * PostgresStorageAdapter (Postgres). The sentinel file `latest.json` is written
    * alongside each snapshot so we can locate the most recent one without scanning.
+   *
+   * Only a load that succeeds takes over the snapshots already in storage. When
+   * one fails the mind starts blank, and what it could not read is the only copy
+   * of who it was: those snapshots stay, for a person to recover.
    */
   async loadLatestFromStorage(): Promise<SimulationState | undefined> {
     if( this._config.persistInterval === 0 ) return undefined
@@ -233,14 +261,18 @@ export class SnapshotManager {
       if( !exists ) return undefined
 
       const raw     = await this._storage.read( sentinelPath )
-      const { path } = JSON.parse( raw ) as { path: string; tick: number }
+      const { path, tick } = JSON.parse( raw ) as { path: string; tick: number }
 
       const snapExists = await this._storage.exists( path )
       if( !snapExists ) return undefined
 
       const snapRaw = await this._storage.read( path )
       const parsed  = JSON.parse( snapRaw ) as SerializedState
-      return this._serializer.deserialize( JSON.stringify( parsed ) )
+      const state   = this._serializer.deserialize( JSON.stringify( parsed ) )
+
+      this._held     = [ ...( await this._readHeld() ).filter( t => t !== tick ), tick ]
+      this._headTick = state.tick
+      return state
     }
     catch( err ){
       logger.warn(`[SnapshotManager] Could not load latest snapshot:`, err )
@@ -282,12 +314,78 @@ export class SnapshotManager {
 
   // ── Internal ─────────────────────────────────────────────
 
-  private async _persistSnapshot( entry: SnapshotEntry ): Promise<void> {
-    const path = `${this._config.persistPath}/snapshot-${String( entry.tick ).padStart( 8, '0')}.json`
-    await this._storage.write( path, JSON.stringify( entry.state ) )
+  /** Persist `entry` after any persist still in progress. */
+  private _persistSnapshot( entry: SnapshotEntry ): Promise<void> {
+    const run = this._persisting.then( () => this._write( entry ) )
+    this._persisting = run.catch( () => {} )
+    return run
+  }
 
-    // Write a sentinel so loadLatestFromStorage() can find this snapshot on restart.
-    const sentinelPath = `${this._config.persistPath}/latest.json`
-    await this._storage.write( sentinelPath, JSON.stringify({ path, tick: entry.tick }) )
+  /**
+   * The order is what makes a crash at any point safe: name the snapshot in
+   * `kept.json`, write it, point `latest.json` at it, then delete the oldest.
+   * A crash before the pointer resumes from the previous snapshot, which is
+   * still there; and since a snapshot is named before it exists, none is left
+   * that a later run does not know to delete.
+   */
+  private async _write( entry: SnapshotEntry ): Promise<void> {
+    const { tick } = entry
+    const others   = () => this._held.filter( t => t !== tick )
+
+    // Sim time never goes back within one mind. If it has, this is another mind
+    // in the same place (a restore that failed midway): not its snapshots.
+    if( entry.state.tick < this._headTick ) this._held = []
+    this._headTick = entry.state.tick
+    this._held     = this._prunes ? [ ...others(), tick ] : []
+
+    if( this._prunes )
+      // Saving the mind comes before the housekeeping: a failure here is said, not thrown.
+      await this._storage.write( this._heldPath, JSON.stringify({ ticks: this._held }) )
+        .catch( err => logger.warn(`[SnapshotManager] Could not write ${this._heldPath}:`, err ) )
+
+    try {
+      const path = this._snapshotPath( tick )
+      await this._storage.write( path, JSON.stringify( entry.state ) )
+
+      // Write a sentinel so loadLatestFromStorage() can find this snapshot on restart.
+      const sentinelPath = `${this._config.persistPath}/latest.json`
+      await this._storage.write( sentinelPath, JSON.stringify({ path, tick }) )
+    }
+    catch( err ){
+      // Nothing points at it, so it is the first to go and never takes a good one's place.
+      if( this._prunes ) this._held = [ tick, ...others() ]
+      throw err
+    }
+
+    if( this._prunes ) await this._prune()
+  }
+
+  /** Delete the oldest past the limit. One that fails stays first in line for the next persist. */
+  private async _prune(): Promise<void> {
+    for( const tick of this._held.slice( 0, -this._config.maxPersistedSnapshots ) )
+      try {
+        await this._storage.delete!( this._snapshotPath( tick ) )
+        this._held = this._held.filter( t => t !== tick )
+      }
+      catch( err ){ logger.warn(`[SnapshotManager] Could not delete the snapshot of tick ${tick}:`, err ) }
+  }
+
+  /** What `kept.json` names; nothing when it is missing (storage from before it) or unreadable. */
+  private async _readHeld(): Promise<Tick[]> {
+    try {
+      if( !this._prunes || !( await this._storage.exists( this._heldPath ) ) ) return []
+      const { ticks } = JSON.parse( await this._storage.read( this._heldPath ) ) as { ticks: Tick[] }
+      return ticks.filter( t => Number.isInteger( t ) )
+    }
+    catch( err ){
+      logger.warn(`[SnapshotManager] Could not read ${this._heldPath}:`, err )
+      return []
+    }
+  }
+
+  private get _heldPath(): string { return `${this._config.persistPath}/kept.json` }
+
+  private _snapshotPath( tick: Tick ): string {
+    return `${this._config.persistPath}/snapshot-${String( tick ).padStart( 8, '0')}.json`
   }
 }

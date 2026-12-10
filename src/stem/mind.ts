@@ -414,6 +414,12 @@ export interface WillConfig {
   /** How many ticks between in-memory snapshots. */
   snapshotInterval: number
 
+  /**
+   * How many persisted snapshots to keep; older ones are deleted once a newer
+   * one is written. Default 5. Infinity keeps every one.
+   */
+  maxPersistedSnapshots?: number
+
   /** Milliseconds to wait between ticks. Default: 1000 */
   tickIntervalMs?: number
 
@@ -846,6 +852,7 @@ function _buildSimulation( willId: string, config: WillConfig, randomSeed: numbe
       persistInterval:      config.persistentMemory ? 15 : 0,
       persistPath:          `./data/wills/${willId}/snapshots`,
       maxInMemorySnapshots: 5000,
+      ...( config.maxPersistedSnapshots !== undefined ? { maxPersistedSnapshots: config.maxPersistedSnapshots } : {} ),
       // Custom storage adapter — PostgresStorageAdapter from backend, or default BunStorageAdapter
       ...( config.snapshotStorage ? { storage: config.snapshotStorage } : {} )
     }

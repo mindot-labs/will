@@ -379,7 +379,9 @@ when the original continues has diverged too.
 - **Begin from a stored snapshot.** The chain commits to its hash, not its
   contents, and a long-lived mind's snapshot is its whole memory. Replay
   begins at a genesis that is fresh or woken from a PMA, and refuses
-  otherwise, naming the tick.
+  otherwise, naming the tick. Storage keeps only the last few snapshots
+  (`maxPersistedSnapshots`), so a host that will want to check a `restored`
+  hash against the snapshot itself keeps its own copy.
 - **Reproduce wall-clock safety timeouts.** These are audition's 60-second
   turn and outreach timeouts, and a model call's own timeout. A timeout that
   fired is reported as the divergence it causes. A failed model call is

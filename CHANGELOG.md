@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Storage keeps the last few snapshots, not every one.** Every persist wrote
+  the whole mind to a new file and nothing deleted the old ones: an always-awake
+  Will added about 1,700 a day, over 1 GB. The last `maxPersistedSnapshots`
+  (default 5, `Infinity` for all) are now kept, on any `StorageAdapter` that can
+  `delete`. A snapshot is named in `kept.json` before it is written and an old
+  one is deleted only after the new one and `latest.json` are, so a crash at any
+  point resumes and leaves nothing behind. A mind that could not be loaded is
+  never deleted by the blank one that follows it. **On upgrade**, the snapshots
+  already in storage stay: see the README's *What storage keeps*.
+- **One persist at a time.** Two that overlapped could finish out of order and
+  leave `latest.json` on the older one, so the mind woke without its last ticks.
+
 ## 0.11.0 — 2026-11-09 · the mind is given the whole, and can prove what it did with it
 
 A mind handed part of an answer, and not told it is part, is reasoning from
