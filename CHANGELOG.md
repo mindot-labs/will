@@ -13,6 +13,22 @@
   already in storage stay: see the README's *What storage keeps*.
 - **One persist at a time.** Two that overlapped could finish out of order and
   leave `latest.json` on the older one, so the mind woke without its last ticks.
+- **A true record replays, however busy the machine was.** The chain holds the
+  order two recalls landed in, not how far apart they came, and each one read
+  the episode store and marked what it surfaced a moment after it landed. Two
+  landing together could show the mind other strengths than the replay found, so
+  a true record was reported as diverging. A recall now reads and marks in the
+  step that chains it: `semanticQuery` takes that work as an optional third
+  argument.
+- **A quick answer to an escalation is no longer lost.** Answers were applied
+  before new asks were raised, so a yes given in the same tick as its ask found
+  nothing to answer: it was dropped, and the act was refused as unanswered when
+  its hold ran out. The answer now waits for the ask.
+- **A woken mind goes on telling its story.** The narrator kept the restored
+  list of pivotal events by reference, and state is frozen: its first chapter
+  after a wake, and every one after that, threw and was lost. It now takes its
+  own copy. It also writes when it last told the story, so a wake no longer sets
+  it off at once.
 
 ## 0.11.0 — 2026-11-09 · the mind is given the whole, and can prove what it did with it
 

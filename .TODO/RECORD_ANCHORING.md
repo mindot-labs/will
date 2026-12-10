@@ -359,6 +359,19 @@ chain decides when the replay hands it over:
   orchestrator already flags that as a defect. The replay hands it over as
   soon as everything before it has been reproduced.
 
+**What an answer does, it does as it lands.** The chain holds the order answers
+landed in, not how far apart they came: two entries side by side may have come
+in one step, or with the first one's work finished before the second arrived.
+So whatever an answer does to what another answer reads is done in the same
+synchronous step that chains it, never an `await` later. A recall is where this
+bites: it reads the episode store and marks what it surfaced, and each mark
+changes the strength the next recall shows. `EpisodicConsolidator.semanticQuery`
+takes that work as its third argument and runs it as the answer lands. Done
+after the `await`, as it was until 2026-12-10, a mind on a busy machine could
+read the store before or after another recall's marks, and a true record could
+fail to replay (6 runs of 48 with 16 at once)
+(`tests/unit/recall.landing.test.ts`).
+
 The sources the replay registers are the existing seams. The completion,
 inbound and verdict sources now return a promise the schedule settles, and a
 recall source is added. In a replay, each capture site chains the recorded

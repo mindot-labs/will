@@ -240,7 +240,7 @@ describe('every page is reachable, wherever she holds it', () => {
   it('the context the executive is built from carries a remembered observation\'s data and handle', async () => {
     const episode = { id: 'episodic-3-0', timestamp: 3, activationStrength: 0.6, sourceType: 'percept', emotionalTags: {},
       content: { content: { summary: 'read list_pull_requests', entityId: 'percept-77', data: { open: 2 } } } }
-    const consolidator = { semanticQuery: async () => [ episode ], query: () => [], getAllEpisodes: () => [ episode ], markRetrieved(){} }
+    const consolidator = { semanticQuery: async ( _q: unknown, _f: unknown, use: ( found: unknown[] ) => unknown ) => use( [ episode ] ), query: () => [], getAllEpisodes: () => [ episode ], markRetrieved(){} }
     const c = await buildExecutiveContext( { tick: 9, entities: new Map(), metrics: new Map() } as never,
       { workingMemory: null, goalManager: null, episodicConsolidator: consolidator as never, semanticIntegrator: null } )
     expect( c.memories[0] ).toMatchObject( { data: { open: 2 }, handle: 'percept-77' } )

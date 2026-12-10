@@ -50,8 +50,9 @@ export class EscalationLifecycle {
   /**
    * Record a host's answer to an escalation (POLICY_REAFFERENCE P4). Applied at
    * the next tick boundary so every simulation-state write stays on the boundary:
-   * approve dispatches the held invocation to the world; deny refuses it. A
-   * no-op if the intent id is not (or no longer) an active escalation.
+   * approve dispatches the held invocation to the world; deny refuses it. An
+   * answer that beats its ask to the boundary waits for it. A no-op if the
+   * intent id is not (or no longer) an escalation.
    */
   resolve(
     instance: WillInstance, intentId: string, approved: boolean,
@@ -64,14 +65,20 @@ export class EscalationLifecycle {
 
   /** Apply host answers to active escalations (POLICY_REAFFERENCE P4). */
   applyResolutions( instance: WillInstance ): void {
-    const queue = this._pendingResolutions.get( instance.config.id )
-    if( !queue || queue.length === 0 ) return
-    this._pendingResolutions.set( instance.config.id, [] )
+    const answers = this._pendingResolutions.get( instance.config.id )
+    if( !answers || answers.length === 0 ) return
+
+    // An answer can come before its ask is raised: the host knows the intent the
+    // moment it escalates it, and the ask waits for this boundary (`applyNew`,
+    // after us). It is kept for the next one. Dropped, a person's yes was lost
+    // without a word and the act refused as unanswered when its hold ran out.
+    const raised = new Set( this._newEscalations.get( instance.config.id )?.map( e => e.intentId ) )
+    this._pendingResolutions.set( instance.config.id, answers.filter( a => raised.has( a.intentId ) ) )
 
     const active = this._activeEscalations.get( instance.config.id )
-    for( const { intentId, approved, finality } of queue ){
+    for( const { intentId, approved, finality } of answers ){
       const esc = active?.get( intentId )
-      if( !esc ) continue                        // unknown / already resolved — ignore
+      if( !esc ) continue                        // not raised yet / unknown / already resolved
       active!.delete( intentId )
       this._clearEscalated( instance, intentId ) // release the executor's hold
       if( approved ){

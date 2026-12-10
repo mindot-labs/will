@@ -231,6 +231,7 @@ export class AutobiographicalNarrator implements SimulationEngine, CognitiveEngi
         pivotalEvents: this._narrative.pivotalEvents.slice( 0, 20 ),
         currentSelfView: this._narrative.currentSelfView,
         version: this._narrative.version,
+        lastUpdatedAt: this._narrative.lastUpdatedAt,   // what a woken narrator counts its interval from
       },
     })
 
@@ -284,10 +285,12 @@ export class AutobiographicalNarrator implements SimulationEngine, CognitiveEngi
     const story = ( m['story'] as string | undefined ) ?? ''
     if( !story ) return  // entity exists but empty — keep the boot default
 
+    // Own copies: state hands out frozen entities, and the narrator adds to its
+    // events in place. Kept by reference, its first chapter after a wake threw.
     this._narrative = {
       story,
-      themes:          ( m['themes']          as string[] ) ?? this._narrative.themes,
-      pivotalEvents:   ( m['pivotalEvents']   as string[] ) ?? [],
+      themes:          [ ...( ( m['themes']        as string[] | undefined ) ?? this._narrative.themes ) ],
+      pivotalEvents:   [ ...( ( m['pivotalEvents'] as string[] | undefined ) ?? [] ) ],
       currentSelfView: ( m['currentSelfView'] as string   ) ?? this._narrative.currentSelfView,
       version:         ( m['version']         as number   ) ?? 0,
       lastUpdatedAt:   ( m['lastUpdatedAt']   as number   ) ?? 0,

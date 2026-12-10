@@ -110,8 +110,17 @@ async function liveRun(): Promise<ChainEntry[]> {
   will.resume()
   await said('Can you check both?')
   await sleep( 400 )
+  // On a busy machine the sleeps above may hold few ticks: stop once the run
+  // has done what it is for, not after a length of time.
+  for( let waited = 0; waited < 20_000 && !exercised( entries ); waited += 20 ) await sleep( 20 )
   await will.stop()
   return entries
+}
+
+/** An effector's result came back, and a model's answer landed ticks after it was asked for. */
+function exercised( entries: ChainEntry[] ): boolean {
+  return entries.some( e => e.stream === 'inbound' && ( e.record as { envelope: { ackKind?: string } } ).envelope.ackKind === 'result')
+    && entries.some( e => e.stream === 'completions' && e.tick > ( e.record as { tick: number } ).tick )
 }
 
 
@@ -150,12 +159,10 @@ describe('replay from the record chain', () => {
     expect( answered ).toBeGreaterThan( 0 )
     for( const stream of [ 'clock', 'completions', 'inbound', 'recall', 'verdicts', 'session' ] )
       expect( count( entries, stream ), stream ).toBeGreaterThan( 0 )
-    const completions = entries.filter( e => e.stream === 'completions' )
-    /** Answers that landed ticks after they were asked for — the case a replay has to place. */
-    expect( completions.some( e => e.tick > ( e.record as { tick: number } ).tick ) ).toBe( true )
-    const channels = entries.filter( e => e.stream === 'inbound' ).map( e => ( e.record as { envelope: { channel: string; ackKind?: string } } ).envelope )
+    /** Among them answers that landed ticks after they were asked for — the case a replay has to place. */
+    expect( exercised( entries ) ).toBe( true )
+    const channels = entries.filter( e => e.stream === 'inbound' ).map( e => ( e.record as { envelope: { channel: string } } ).envelope )
     expect( channels.map( c => c.channel ) ).toEqual( expect.arrayContaining( [ 'sense', 'event', 'escalation', 'ack' ] ) )
-    expect( channels.some( c => c.channel === 'ack' && c.ackKind === 'result') ).toBe( true )
     expect( entries.filter( e => e.stream === 'chain' ).map( e => ( e.record as { lifecycle?: string } ).lifecycle ) )
       .toEqual( [ undefined, 'pause', 'resume', 'archive' ] )
     /** The key never reaches the chain. */

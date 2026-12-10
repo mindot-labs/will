@@ -122,6 +122,40 @@ describe('P4 — resolution', () => {
     expect( entities.get('agency-outcome-8-i-1')!.metadata ).toMatchObject({ refused: true, finality: 'class' })
   })
 
+  it('an answer given before the ask is raised is kept for it, yes or no', () => {
+    for( const approved of [ true, false ] ){
+      const { instance, entities, voiced } = stub('i-1')
+      const c = new effectorController(); c.setArbiter( escalateArbiter )
+      c.bufferInvocation( asInstance( instance ), payload() )
+      c.resolveEscalation( asInstance( instance ), 'i-1', approved )   // same tick as the verdict
+
+      c.applyPolicyOutcomes( asInstance( instance ) )
+      expect( voiced ).toHaveLength( 1 )
+      expect( instance.pendingEffectorInvocations ).toHaveLength( 0 )
+
+      c.applyPolicyOutcomes( asInstance( instance ) )
+      expect( entities.get('i-1')!.metadata!['escalated'] ).toBeUndefined()
+      expect( instance.pendingEffectorInvocations ).toHaveLength( approved ? 1 : 0 )
+      expect( entities.has('agency-outcome-8-i-1') ).toBe( !approved )
+
+      c.applyPolicyOutcomes( asInstance( instance ) )                  // answered once
+      expect( instance.pendingEffectorInvocations ).toHaveLength( approved ? 1 : 0 )
+    }
+  })
+
+  it('an answer to an ask nobody made is not kept for one that comes later', () => {
+    const { instance, entities } = stub('i-1')
+    const c = new effectorController(); c.setArbiter( escalateArbiter )
+    c.resolveEscalation( asInstance( instance ), 'i-1', true )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+
+    c.bufferInvocation( asInstance( instance ), payload() )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+    expect( entities.get('i-1')!.metadata!['escalated'] ).toBe( true )   // still waiting for a yes
+    expect( instance.pendingEffectorInvocations ).toHaveLength( 0 )
+  })
+
   it('resolving an unknown intent is a harmless no-op', () => {
     const { instance } = stub('i-1')
     const c = new effectorController()

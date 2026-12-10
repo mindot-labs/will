@@ -10967,8 +10967,14 @@ var EpisodicConsolidator = class {
    * Search, and chain what came back where it came back (RECORD_ANCHORING step 4).
    * `null` when the recall timed out. In a replay the recorded answer is handed
    * back instead, at its place in the chain, and chained again as recorded.
+   *
+   * `land` runs in the same synchronous step that chains the answer, and it is
+   * where everything the answer does to memory belongs. The chain records the
+   * order answers landed in, not how far apart: done even one `await` later, a
+   * second answer may or may not have landed in between, and a replay cannot
+   * know which.
    */
-  async _recall(query, limit, minSimilarity) {
+  async _recall(query, limit, minSimilarity, land) {
     const tap = this._willId ? getRecordTap(this._willId) : void 0;
     const source = this._willId ? getRecallSource(this._willId) : void 0;
     const chain = (record) => {
@@ -10980,7 +10986,7 @@ var EpisodicConsolidator = class {
     if (source) {
       const record = await source.nextRecall(query);
       chain(record);
-      return record.timedOut ? null : record.hits;
+      return land(record.hits);
     }
     const timeoutMs = parseInt(process.env.WILL_RECALL_TIMEOUT_MS ?? "5000");
     let timer;
@@ -10998,35 +11004,38 @@ var EpisodicConsolidator = class {
     if (results === timedOut) {
       logger.warn(`[EpisodicConsolidator] semanticQuery timed out after ${timeoutMs}ms \u2014 returning no recall (embedder slow/unreachable?)`);
       chain({ ...base, hits: [], timedOut: true });
-      return null;
+      return land([]);
     }
     const hits = results.map((r) => ({ episodeId: r.episodeId, similarity: r.similarity, ...r.page ? { page: r.page } : {} }));
     chain({ ...base, hits });
-    return hits;
+    return land(hits);
   }
   /** Await any background indexing still in flight. Shutdown and tests only. */
   async flushIndexing() {
     while (this._indexing.size > 0) await Promise.all(this._indexing);
   }
-  async semanticQuery(query, filters) {
+  async semanticQuery(query, filters, use) {
+    const give = (episodes) => use ? use(episodes) : episodes;
     if (!this._vectorMemory) {
       logger.warn("[EpisodicConsolidator] semanticQuery called without vectorMemory adapter");
-      return [];
+      return give([]);
     }
     const limit = filters?.limit ?? 10;
     const bias = filters?.affectiveBias;
     const useAffect = !!bias && bias.weight > 0;
     const fetch2 = useAffect ? Math.min(limit * 3, 50) : limit;
-    const results = await this._recall(query, fetch2, filters?.minSimilarity);
-    if (results === null) return [];
+    return this._recall(query, fetch2, filters?.minSimilarity, (hits) => give(this._resolveHits(hits, limit, useAffect ? bias : void 0)));
+  }
+  /** The episodes behind a recall's hits, re-ranked by mood when asked, as they are in the store now. */
+  _resolveHits(hits, limit, bias) {
     const resolved = [];
-    for (const r of results) {
+    for (const r of hits) {
       const episode = this._storeMap.get(r.episodeId);
       if (episode) resolved.push({ episode, similarity: r.similarity, ...r.page ? { page: r.page } : {} });
       else void this._vectorMemory.delete(r.episodeId).catch(() => {
       });
     }
-    if (useAffect) {
+    if (bias) {
       const target = Math.max(-1, Math.min(1, bias.valence));
       const w = Math.max(0, Math.min(1, bias.weight));
       const score = (s) => (1 - w) * s.similarity + w * (1 - Math.abs(s.episode.affectiveContext.valence - target) / 2);
@@ -14567,29 +14576,20 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     memoryQuery = semanticQuery;
     try {
       const moodValence = state.metrics.get("affect.valence") ?? 0;
-      const semanticResults = await deps.episodicConsolidator.semanticQuery(
+      const store = deps.episodicConsolidator;
+      const recalled = await store.semanticQuery(
         semanticQuery,
-        { limit: 10, affectiveBias: { valence: moodValence, weight: 0.15 } }
+        { limit: 10, affectiveBias: { valence: moodValence, weight: 0.15 } },
+        (found) => {
+          const seen = /* @__PURE__ */ new Set();
+          const combined = [...found, ...store.query({ limit: 5 })].filter((ep) => !seen.has(ep.id) && seen.add(ep.id));
+          const shown = combined.filter((ep) => ep.sourceType !== "goal").slice(0, MEMORIES_SHOWN);
+          for (const ep of shown) store.markRetrieved(ep.id, state.tick);
+          return shown;
+        }
       );
-      const recentResults = deps.episodicConsolidator.query({ limit: 5 });
-      const seen = /* @__PURE__ */ new Set();
-      const combined = [];
-      for (const ep of semanticResults) {
-        if (!seen.has(ep.id)) {
-          seen.add(ep.id);
-          combined.push(ep);
-        }
-      }
-      for (const ep of recentResults) {
-        if (!seen.has(ep.id)) {
-          seen.add(ep.id);
-          combined.push(ep);
-        }
-      }
-      const recalled = combined.filter((ep) => ep.sourceType !== "goal").slice(0, MEMORIES_SHOWN);
       relevantPlanIds = collectPlanIds(recalled);
       memories = recalled.map(mapEpisodeToMemory);
-      for (const ep of recalled) deps.episodicConsolidator?.markRetrieved(ep.id, state.tick);
     } catch (err) {
       const fallbackResults = deps.episodicConsolidator.query({ limit: 20 });
       const recalled = fallbackResults.filter((ep) => ep.sourceType !== "goal").slice().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, MEMORIES_SHOWN);
@@ -15052,20 +15052,22 @@ async function recallMemories(r, state, deps, context) {
   const store = deps.episodicConsolidator;
   if (!store) return { items: [], pages: 1, found: 0 };
   const inView = new Set(context.memories.map((m) => m.id).filter(Boolean));
-  const held = store.getAllEpisodes().filter((ep) => ep.sourceType !== "goal");
   const size = MEMORIES_SHOWN;
   const query = r.query ?? context.memoryQuery ?? "";
+  const page = (found) => {
+    const held = store.getAllEpisodes().filter((ep) => ep.sourceType !== "goal");
+    let ranked = found.filter((ep) => ep.sourceType !== "goal");
+    if (ranked.length === 0)
+      ranked = r.query ? held.map((ep, i) => ({ ep, i, score: queryMatch(r.query, _extractEpisodeContent(ep.content)) })).filter((m) => m.score > 0).sort((a, b) => b.score - a.score || a.i - b.i).map((m) => m.ep) : [...held].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    const from = r.query ? ranked : r.page === 1 ? ranked.filter((ep) => inView.has(ep.id)) : ranked.filter((ep) => !inView.has(ep.id));
+    const nth = r.query || r.page === 1 ? r.page : r.page - 1;
+    const items = from.slice((nth - 1) * size, nth * size);
+    for (const ep of items) store.markRetrieved(ep.id, state.tick);
+    const pages = r.query ? Math.max(1, Math.ceil(ranked.length / size)) : 1 + Math.ceil(Math.max(0, held.length - inView.size) / size);
+    return { items: items.map(mapEpisodeToMemory), pages, found: r.query ? ranked.length : held.length };
+  };
   const want = r.query ? r.page * size : (r.page - 1) * size + inView.size;
-  let ranked = query ? await store.semanticQuery(query, { limit: want }) : [];
-  ranked = ranked.filter((ep) => ep.sourceType !== "goal");
-  if (ranked.length === 0)
-    ranked = r.query ? held.map((ep, i) => ({ ep, i, score: queryMatch(r.query, _extractEpisodeContent(ep.content)) })).filter((m) => m.score > 0).sort((a, b) => b.score - a.score || a.i - b.i).map((m) => m.ep) : [...held].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  const from = r.query ? ranked : r.page === 1 ? ranked.filter((ep) => inView.has(ep.id)) : ranked.filter((ep) => !inView.has(ep.id));
-  const nth = r.query || r.page === 1 ? r.page : r.page - 1;
-  const items = from.slice((nth - 1) * size, nth * size);
-  for (const ep of items) store.markRetrieved(ep.id, state.tick);
-  const pages = r.query ? Math.max(1, Math.ceil(ranked.length / size)) : 1 + Math.ceil(Math.max(0, held.length - inView.size) / size);
-  return { items: items.map(mapEpisodeToMemory), pages, found: r.query ? ranked.length : held.length };
+  return query ? store.semanticQuery(query, { limit: want }, page) : page([]);
 }
 
 // src/cognition/faculties/executive.engine/prompt.factory.ts
@@ -21228,7 +21230,9 @@ var AutobiographicalNarrator = class {
         themes: this._narrative.themes,
         pivotalEvents: this._narrative.pivotalEvents.slice(0, 20),
         currentSelfView: this._narrative.currentSelfView,
-        version: this._narrative.version
+        version: this._narrative.version,
+        lastUpdatedAt: this._narrative.lastUpdatedAt
+        // what a woken narrator counts its interval from
       }
     });
     commands.metrics.push(
@@ -21272,8 +21276,8 @@ var AutobiographicalNarrator = class {
     if (!story) return;
     this._narrative = {
       story,
-      themes: m["themes"] ?? this._narrative.themes,
-      pivotalEvents: m["pivotalEvents"] ?? [],
+      themes: [...m["themes"] ?? this._narrative.themes],
+      pivotalEvents: [...m["pivotalEvents"] ?? []],
       currentSelfView: m["currentSelfView"] ?? this._narrative.currentSelfView,
       version: m["version"] ?? 0,
       lastUpdatedAt: m["lastUpdatedAt"] ?? 0
@@ -30436,8 +30440,9 @@ var EscalationLifecycle = class {
   /**
    * Record a host's answer to an escalation (POLICY_REAFFERENCE P4). Applied at
    * the next tick boundary so every simulation-state write stays on the boundary:
-   * approve dispatches the held invocation to the world; deny refuses it. A
-   * no-op if the intent id is not (or no longer) an active escalation.
+   * approve dispatches the held invocation to the world; deny refuses it. An
+   * answer that beats its ask to the boundary waits for it. A no-op if the
+   * intent id is not (or no longer) an escalation.
    */
   resolve(instance, intentId, approved, finality = "parameter") {
     const queue = this._pendingResolutions.get(instance.config.id) ?? [];
@@ -30446,11 +30451,12 @@ var EscalationLifecycle = class {
   }
   /** Apply host answers to active escalations (POLICY_REAFFERENCE P4). */
   applyResolutions(instance) {
-    const queue = this._pendingResolutions.get(instance.config.id);
-    if (!queue || queue.length === 0) return;
-    this._pendingResolutions.set(instance.config.id, []);
+    const answers = this._pendingResolutions.get(instance.config.id);
+    if (!answers || answers.length === 0) return;
+    const raised = new Set(this._newEscalations.get(instance.config.id)?.map((e) => e.intentId));
+    this._pendingResolutions.set(instance.config.id, answers.filter((a) => raised.has(a.intentId)));
     const active = this._activeEscalations.get(instance.config.id);
-    for (const { intentId, approved, finality } of queue) {
+    for (const { intentId, approved, finality } of answers) {
       const esc = active?.get(intentId);
       if (!esc) continue;
       active.delete(intentId);

@@ -8,7 +8,7 @@ import type { ReadonlySimulationState } from '#core/types'
 import type { GoalManager } from '#faculties/goal.manager'
 import type { WorkingMemory } from '#faculties/working.memory'
 import type { ExecutiveContext } from '#faculties/executive.engine/types'
-import type { EpisodicConsolidator } from '#faculties/episodic.consolidator'
+import type { EpisodicConsolidator, EpisodicMemory } from '#faculties/episodic.consolidator'
 import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
@@ -107,39 +107,29 @@ export async function buildExecutiveContext(
       // mood like the current one surface a little more readily (weight 0.15 so
       // similarity still dominates).
       const moodValence = state.metrics.get('affect.valence') ?? 0
-      const semanticResults = await deps.episodicConsolidator.semanticQuery(
+      const store = deps.episodicConsolidator
+      // All of it as the answer lands, marking included: a second recall landing
+      // between this read and its marks would make the two depend on how far
+      // apart they came, which no record carries (see `_recall`).
+      const recalled = await store.semanticQuery(
         semanticQuery,
-        { limit: 10, affectiveBias: { valence: moodValence, weight: 0.15 } }
+        { limit: 10, affectiveBias: { valence: moodValence, weight: 0.15 } },
+        found => {
+          // Augment with recent memories for freshness, each episode once
+          const seen     = new Set<string>()
+          const combined = [ ...found, ...store.query({ limit: 5 }) ].filter( ep => !seen.has( ep.id ) && seen.add( ep.id ) )
+
+          // Filter goal-type episodes — they duplicate the Active Goals section
+          const shown = combined.filter( ep => ep.sourceType !== 'goal').slice( 0, MEMORIES_SHOWN )
+          // Recall reinforces retention: marking each surfaced episode as retrieved
+          // increments its retrievalCount, which unlocks the ForgettingCurve's
+          // retrievalBoost so actively-recalled memories decay slower than unused ones.
+          for( const ep of shown ) store.markRetrieved( ep.id, state.tick )
+          return shown
+        }
       )
-      
-      // Augment with recent memories for freshness
-      const recentResults = deps.episodicConsolidator.query({ limit: 5 })
-      
-      // Deduplicate by id and combine
-      const seen = new Set<string>()
-      const combined: typeof semanticResults = []
-      
-      for( const ep of semanticResults ){
-        if( !seen.has( ep.id ) ){
-          seen.add( ep.id )
-          combined.push( ep )
-        }
-      }
-      for( const ep of recentResults ){
-        if( !seen.has( ep.id ) ){
-          seen.add( ep.id )
-          combined.push( ep )
-        }
-      }
-      
-      // Filter goal-type episodes — they duplicate the Active Goals section
-      const recalled = combined.filter( ep => ep.sourceType !== 'goal').slice( 0, MEMORIES_SHOWN )
       relevantPlanIds = collectPlanIds( recalled )
       memories = recalled.map( mapEpisodeToMemory )
-      // Recall reinforces retention: marking each surfaced episode as retrieved
-      // increments its retrievalCount, which unlocks the ForgettingCurve's
-      // retrievalBoost so actively-recalled memories decay slower than unused ones.
-      for( const ep of recalled ) deps.episodicConsolidator?.markRetrieved( ep.id, state.tick )
     }
     catch( err ){
       // Fallback to recent query if semantic fails (no vector memory configured).
@@ -896,28 +886,34 @@ async function recallMemories(
   if( !store ) return { items: [], pages: 1, found: 0 }
 
   const inView = new Set( context.memories.map( m => m.id ).filter( Boolean ) )
-  const held   = store.getAllEpisodes().filter( ep => ep.sourceType !== 'goal')
   const size   = MEMORIES_SHOWN
   const query  = r.query ?? context.memoryQuery ?? ''
 
-  // Ranked by meaning when the index answers; by the words they share when it
-  // cannot (no index, or nothing above its similarity floor); a page with no
-  // query and no index, newest first — the view's own fallback order.
-  const want = r.query ? r.page * size : ( r.page - 1 ) * size + inView.size
-  let ranked = query ? await store.semanticQuery( query, { limit: want } ) : []
-  ranked = ranked.filter( ep => ep.sourceType !== 'goal')
-  if( ranked.length === 0 )
-    ranked = r.query
-      ? held.map( ( ep, i ) => ( { ep, i, score: queryMatch( r.query!, _extractEpisodeContent( ep.content ) ) } ) )
-          .filter( m => m.score > 0 ).sort( ( a, b ) => b.score - a.score || a.i - b.i ).map( m => m.ep )
-      : [ ...held ].sort( ( a, b ) => ( b.createdAt as unknown as number ?? 0 ) - ( a.createdAt as unknown as number ?? 0 ) )
+  // The page as the store stands when the answer lands, marked in the same step
+  // (see `_recall` in the consolidator).
+  const page = ( found: EpisodicMemory[] ) => {
+    const held = store.getAllEpisodes().filter( ep => ep.sourceType !== 'goal')
 
-  // A search's page n is its nth best `size`; a plain page n is the (n−1)th
-  // `size` of those not already in view (page 1 is the view itself).
-  const from  = r.query ? ranked : r.page === 1 ? ranked.filter( ep => inView.has( ep.id ) ) : ranked.filter( ep => !inView.has( ep.id ) )
-  const nth   = r.query || r.page === 1 ? r.page : r.page - 1
-  const items = from.slice( ( nth - 1 ) * size, nth * size )
-  for( const ep of items ) store.markRetrieved( ep.id, state.tick )
-  const pages = r.query ? Math.max( 1, Math.ceil( ranked.length / size ) ) : 1 + Math.ceil( Math.max( 0, held.length - inView.size ) / size )
-  return { items: items.map( mapEpisodeToMemory ), pages, found: r.query ? ranked.length : held.length }
+    // Ranked by meaning when the index answers; by the words they share when it
+    // cannot (no index, or nothing above its similarity floor); a page with no
+    // query and no index, newest first — the view's own fallback order.
+    let ranked = found.filter( ep => ep.sourceType !== 'goal')
+    if( ranked.length === 0 )
+      ranked = r.query
+        ? held.map( ( ep, i ) => ( { ep, i, score: queryMatch( r.query!, _extractEpisodeContent( ep.content ) ) } ) )
+            .filter( m => m.score > 0 ).sort( ( a, b ) => b.score - a.score || a.i - b.i ).map( m => m.ep )
+        : [ ...held ].sort( ( a, b ) => ( b.createdAt as unknown as number ?? 0 ) - ( a.createdAt as unknown as number ?? 0 ) )
+
+    // A search's page n is its nth best `size`; a plain page n is the (n−1)th
+    // `size` of those not already in view (page 1 is the view itself).
+    const from  = r.query ? ranked : r.page === 1 ? ranked.filter( ep => inView.has( ep.id ) ) : ranked.filter( ep => !inView.has( ep.id ) )
+    const nth   = r.query || r.page === 1 ? r.page : r.page - 1
+    const items = from.slice( ( nth - 1 ) * size, nth * size )
+    for( const ep of items ) store.markRetrieved( ep.id, state.tick )
+    const pages = r.query ? Math.max( 1, Math.ceil( ranked.length / size ) ) : 1 + Math.ceil( Math.max( 0, held.length - inView.size ) / size )
+    return { items: items.map( mapEpisodeToMemory ), pages, found: r.query ? ranked.length : held.length }
+  }
+
+  const want = r.query ? r.page * size : ( r.page - 1 ) * size + inView.size
+  return query ? store.semanticQuery( query, { limit: want }, page ) : page( [] )
 }
