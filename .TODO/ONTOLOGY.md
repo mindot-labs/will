@@ -1,6 +1,6 @@
 # ONTOLOGY — how a mind comes to know what kind of world it is in
 
-> **Standing:** DESIGNED · 2026-12-10 · P0–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; nothing from §4 on exists in the engine
+> **Standing:** DESIGNED · 2026-12-10 · P0 landed, P1–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; §3.1 is fixed, and nothing else from §4 on exists in the engine
 
 > An ontology is three questions: **what kinds of thing are there, how do they
 > stand to each other, and what do they mean to me?** Every mind answers them.
@@ -99,9 +99,54 @@ is counted towards the first.
 | By the master | 2 about one person, 1 about another | **1** in mind. All 3 are written to state, where the prompt does not look, and come back after a restart |
 | Ordinary beliefs, each tagged `site` | *the north gate opens at six*, *the crane is out of service* | **1** |
 
-Conversation is how a mind gets to know people, and it is the path with no second
-copy. `known.entity.facet-writepath.test.ts` replaces the merging step with a
-stub, which is why a green suite never saw it.
+Everything a mind perceives is how it gets to know someone, conversation included.
+Every sense warms a dossier (`known.entity.tracker.ts` listens to `senses.*`): how
+familiar, by what name, where, how reliable. What it *concludes* about them, from
+whatever it perceived, is written as a fact down one of these two paths.
+Conversation is the one with no second copy. What a percept cannot yet do is count
+towards anyone but its **source**, which is §3.5.
+`known.entity.facet-writepath.test.ts` replaces the merging step with a stub, which
+is why a green suite never saw any of this.
+
+> **Fixed (P0, 2026-12-10).** Measured again before the fix, on the session logs of
+> four real minds: 429 of 867 beliefs had been merged away, and of the 231 that
+> could be matched to what was said, **2 were repeats**.
+>
+> **What merges now.** Two beliefs are one when category, `keid:` subject and
+> wording agree, wording being everything but capitals, spacing and the marks that
+> end a word. Going by how alike the words are was tried first and is not safe. It
+> scores *is allergic to nuts* against *is not allergic to nuts* as 1.0, and *Ines
+> manages Mara* against its reverse the same, and the whole suite passed with it.
+> Merging drops a statement, so it is allowed only when nothing is lost.
+>
+> **Three faults beside it, fixed with it:**
+> - *One id, two beliefs.* Conversation beliefs are numbered from 0 in every woken
+>   mind, so a day's facts were saved over the day before's and were gone one
+>   restart later.
+> - *One belief, two copies.* The master writes its own copy of each belief, on
+>   purpose: it must commit with the cycle or not at all. When the belief was
+>   merged that copy stayed, and a restart brought it back with the number the
+>   model had typed, 85 included. The store now removes it.
+> - *A repeat that weakened.* It was judged by its own one sighting. A fact told
+>   twenty times stayed at 0.60, and a firm belief fell from 0.82 to 0.71 when it
+>   was seen again and the mind was surer.
+>
+> **The same four minds replayed**, through the real store and prompt builder:
+>
+> | | stated | held before | held now | after a restart, before | now | beliefs in the prompt |
+> |---|---|---|---|---|---|---|
+> | A | 137 | 63 | 136 | 137 | 136 | 4,874 → 6,033 chars |
+> | B | 102 | 56 | 102 | 102 | 102 | 4,949 → 5,219 |
+> | C | 235 | 104 | 234 | 235 | 234 | 5,576 → 5,898 |
+> | D | 29 | 25 | 29 | 29 | 29 | 5,438 → 5,619 |
+>
+> `tests/unit/beliefs.merge.test.ts` holds it, through the real integrator on both
+> paths; 30 of 30 mutations are caught.
+>
+> **What it changes elsewhere.** An epistemic goal measures progress by how many
+> beliefs the mind has gained, and half of them used to vanish, so such goals now
+> finish sooner. An idea put in other words is a second belief and does not
+> strengthen the first (§8.6).
 
 ### 3.2 A fact has no subject once it is shown
 
@@ -264,9 +309,16 @@ with a concept as its subject.
 
 - **Rendering.** What the mind knows about a referent is shown on that referent's
   line, bounded, with the count of what is not shown and recall for the rest.
-  Wherever else a fact appears, it names its subject.
-- **Merging.** Two beliefs with different subjects never merge. With the same
-  subject, the *text* has to agree. Shared tags alone are never enough.
+  Wherever else a fact appears, it names its subject. The prompt also hides
+  near-duplicates (`context.ts`, word overlap above 0.70), and it compares neither
+  subject nor *not*: one of two people's identical facts is hidden, and so is one
+  of two that contradict each other. Both are held and can be recalled. Showing
+  subjects makes them differ, and the comparison has to know it.
+- **Merging** *(landed, P0)*. Two beliefs with different subjects never merge. With
+  the same subject, the *text* has to agree. Shared tags alone are never enough, and
+  nor are similar words. Subjects are compared as tagged: a fact repeated after two
+  referents were found to be the same someone is held twice until `about` resolves
+  to the anchor (*One key*, below).
 - **One key.** Conversations, acts, percepts in working memory, and the episodes
   made from them all carry `about`, resolved to the anchor. Then *what happened
   with this valve* is a question memory can answer, and [[KNOWN_ENTITY]]'s
@@ -449,14 +501,14 @@ Each lands alone, leaves the suite green, and is useful if the next never comes.
 
 | Phase | What | Done when |
 |---|---|---|
-| **P0** | **The merge defect (§3.1).** Beliefs merge on what they say, never on tags alone, and never across `keid:` tags | 4 facts in, 4 held, on both paths, through the real integrator. A fact told twice still reinforces. Belief count and prompt size compared before and after on a replayed run |
+| **P0** ✓ | **The merge defect (§3.1).** Landed 2026-12-10. Beliefs merge on what they say, never on tags alone, and never across `keid:` tags | 4 facts in, 4 held, on both paths, through the real integrator. A fact told twice still reinforces. Belief count and prompt size compared before and after on a replayed run |
 | **P1** | **Facts with subjects (§4.3).** `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
 | **P2** | **Kinds and relations (§4.2, §4.3).** `concept`, `is`, `relation`, revisable sentience | Both fixture worlds learn kinds from scratch, with nothing declared |
 | **P3** | **Signals about things (§4.4)**, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
 | **P4** | **The door and the position (§4.5, §4.6, §4.7)** | Both worlds described. A position changed while running. One worked example |
 | **P5** | **The view back to the host (§5)** | A host reads a disagreement between its record and the mind |
 
-P0 depends on nothing here and should not wait for agreement on the rest. P3 must
+P0 depended on nothing here and went first. P3 must
 not ship before P2: without kinds, every object that passes becomes something to
 be curious about.
 
@@ -499,6 +551,12 @@ nothing more from the engine, and the engine needs to know nothing about it.
 5. **What does one Will owe another about kinds?** Two Wills in one place may use
    one word for two things. Nothing here settles that, and P5 is where it would
    first be seen.
+6. **How does a mind say "I already believe that"?** A repeat reinforces only when
+   the sentence is the same, and real minds nearly always put it another way (2 in
+   231). No measure of text can tell a paraphrase from a contradiction. The mind
+   can, and it has its beliefs in view when it forms one. Letting it name the belief
+   it is repeating, as `sameAs` already does for people, is the likely answer. It
+   changes what the model is asked for, so it belongs to P1 or later.
 
 ---
 
