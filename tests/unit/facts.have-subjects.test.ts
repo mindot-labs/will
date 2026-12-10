@@ -341,7 +341,7 @@ describe('what is shown, and what is only counted', () => {
   } )
 } )
 
-describe('a belief is hidden only when one in view already says it', () => {
+describe('a belief is hidden only when one in view says the same', () => {
 
   const inView = async ( ...held: Belief[] ) => ( await shown( knowing( someone( MARA, { name: 'Mara' } ) ), held ) ).prompt
 
@@ -351,8 +351,11 @@ describe('a belief is hidden only when one in view already says it', () => {
     [ 'a number',            'the seed trays arrive at the gate on day 3 of the week', 'the seed trays arrive at the gate on day 5 of the week' ],
     [ 'one word',            'the north greenhouse heating fails when the outside temperature drops below zero', 'the south greenhouse heating fails when the outside temperature drops below zero' ],
     [ 'a word it adds',      'the pump starts in the morning', 'the pump only starts in the morning' ],
-    [ 'much that it leaves out', 'the pump starts when the tank is full and the red valve is open', 'the pump starts' ],
-    [ 'words that say little',   'I can do it', 'we would have had that' ],
+    [ 'what they leave out', 'the pump starts when the red valve is open', 'the pump starts' ],
+    [ 'a small word',        'Ines works for the north greenhouse', 'Ines works with the north greenhouse' ],
+    [ 'who it was done to',  'Ines was hired by Tomas', 'Ines hired Tomas' ],
+    [ 'when',                'the gate was locked', 'the gate is locked' ],
+    [ 'a mark that counts',  'the cold store is kept at -5', 'the cold store is kept at 5' ],
   ] )('two that differ in %s are both shown', async ( _, a, b ) => {
     const prompt = await inView( belief( a, { confidence: 0.6 } ), belief( b, { confidence: 0.5 } ) )
     expect( prompt ).toContain(`${ a } (confidence: 60%)`)      // whole: one may begin with the other
@@ -379,15 +382,22 @@ describe('a belief is hidden only when one in view already says it', () => {
     expect( entryOf( people, 'Mara').match( /manages/g ) ).toHaveLength( 2 )
   } )
 
-  it('a rewording is hidden, counted and still reachable — on a line as among my beliefs', async () => {
+  it('a name is left out of the comparison only where it begins the sentence', async () => {
+    const about = { about: [ MARA ] }
+    const { people } = await shown( knowing( someone( MARA, { name: 'Mara Voss' } ) ), [ belief('Mara thanked', about ), belief('thanked Mara', { ...about, id: 't' } ), belief('thanked', { ...about, id: 'u' } ), belief('Mara Voss thanked', { ...about, id: 'v' } ) ] )
+    expect( people.match( /thanked/g ) ).toHaveLength( 2 )
+    expect( people ).toContain('2 more not in view')
+  } )
+
+  it('a repeat is hidden, counted and still reachable — on a line as among my beliefs', async () => {
     const world = { category: 'world_fact' as const }
-    const held  = [ belief('is allergic to nuts', { about: [ MARA ], confidence: 0.7 } ), belief('Mara is also allergic to nuts', { id: 'r', about: [ MARA ] } ),
-                    belief('the pump starts in the morning', { ...world, confidence: 0.7 } ), belief('the pump, it starts in the morning', { ...world, id: 'q' } ) ]
+    const held  = [ belief('is allergic to nuts', { about: [ MARA ], confidence: 0.7 } ), belief('Mara is allergic to nuts.', { id: 'r', about: [ MARA ] } ),
+                    belief('the pump starts in the morning', { ...world, confidence: 0.7 } ), belief('The pump starts in the morning.', { ...world, id: 'q' } ) ]
     const { people, beliefs, context } = await shown( knowing( ...BOTH ), held )
     expect( people.match( /allergic/g ) ).toHaveLength( 1 )
     expect( people ).toContain('1 more not in view')
     expect( beliefs.match( /pump/g ) ).toHaveLength( 1 )
-    expect( context.outOfView!.beliefs.map( b => b.statement ) ).toEqual( [ 'Mara is also allergic to nuts', 'the pump, it starts in the morning' ] )
+    expect( context.outOfView!.beliefs.map( b => b.statement ) ).toEqual( [ 'Mara is allergic to nuts.', 'The pump starts in the morning.' ] )
   } )
 } )
 

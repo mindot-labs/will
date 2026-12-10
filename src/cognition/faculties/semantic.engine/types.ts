@@ -94,3 +94,30 @@ export function readSubjects( stored: { about?: unknown; tags?: unknown } ): { a
     ...( about.length > 0 ? { about: [ ...about ] } : {} ),
   }
 }
+
+/**
+ * A statement without what never changes its meaning: capitals, spacing, and the
+ * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
+ * -5, D-9, < 40) and stays.
+ */
+export function wordingOf( statement: string ): string {
+  return statement.toLowerCase().replace( /[.,;:!…]+(?=\s|$)/g, '').replace( /\s+/g, ' ').trim()
+}
+
+/**
+ * What makes two beliefs one: the same kind of belief, about the same someone or
+ * something, saying the same thing.
+ *
+ * Merging DROPS the incoming statement, and the prompt shows one of two that are the
+ * same, so it is allowed only when that loses nothing. Holding two ways of saying one
+ * thing costs a line; taking two different facts for one costs one of them.
+ *
+ * It used to go by shared tags, and four facts about two people were one. How alike
+ * the words are does not settle it either: overlap reads "is allergic to nuts" and "is
+ * not allergic to nuts" as the same sentence, and "Ines manages Mara" as its own
+ * reverse. Nor does leaving out the small words: "works for Ines" and "works with Ines"
+ * differ in nothing else. (ONTOLOGY P0, P1)
+ */
+export function identityOf( b: Pick<Belief, 'category' | 'statement' | 'about'>, says = wordingOf( b.statement ) ): string {
+  return [ b.category, ...[ ...( b.about ?? [] ) ].sort(), says ].join('\n')
+}

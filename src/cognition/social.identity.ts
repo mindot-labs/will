@@ -185,8 +185,8 @@ export type Resolver = ( ref: string ) => string | undefined
  * mind names people by it. It means them as long as they alone are reached there;
  * a room is a place with a dossier of its own, and never means who is in it.
  *
- * Last, the anchor this address WOULD mint, when it is held: an artifact carries
- * dossiers and not the alias table, and minting is deterministic.
+ * Last, the anchor this address WOULD mint, when it is held: an artifact from before
+ * they carried addresses has the dossiers alone, and minting is deterministic.
  *
  * Built once and asked many times; the tables are read on the first question.
  */

@@ -63,7 +63,7 @@
   people feel.
 - **Two beliefs that differ are both shown.** The prompt hid near-duplicates by how
   many words they shared, so it could hide *is not allergic to nuts* behind *is
-  allergic to nuts*. It now hides one only when another in view says all of it.
+  allergic to nuts*. It now hides one only when another in view says the same thing.
   Building the prompt's context took 0.9 s at 4,000 beliefs and takes under 2 ms.
 - **What was learned while reaching out is kept.** Beliefs formed in that focus were
   dropped with everything but the words said.

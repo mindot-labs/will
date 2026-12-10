@@ -10,7 +10,7 @@
 // in the same place whichever of them is thinking.
 
 import type { ExecutiveContext } from '#faculties/executive.engine/types'
-import type { Belief } from '#faculties/semantic.engine/types'
+import { identityOf, wordingOf, type Belief } from '#faculties/semantic.engine/types'
 import { resolveSubjects, type Resolver } from '#cognition/social.identity'
 
 type Shown  = ExecutiveContext['beliefs'][number]
@@ -30,13 +30,10 @@ const RECENCY_FLOOR     = 0.4
 /** What an active goal adds to a belief about its subject, or sharing its tag. */
 const GOAL_BOOST        = 1.4
 
-/** How much of a shown belief may be more than what the hidden one said. */
-const MOSTLY_SAID = 0.7
-
 export interface BeliefsView {
   /** What `## My Beliefs` shows, best first. */
   beliefs: Shown[]
-  /** What is in view nowhere, in the order it would have come, rewordings last. */
+  /** What is in view nowhere, in the order it would have come, repeats last. */
   beyond:  Shown[]
   /** The same people, with what is known about each. */
   people:  Person[]
@@ -76,7 +73,6 @@ export function viewBeliefs( o: {
     .sort( ( a, b ) => b.score - a.score )
     .map( r => r.view )
 
-  const alike  = rewordings( known )
   const shown  = new Set<Shown>()
   const theirs = new Map<string, Shown[]>()
   for( const b of ranked )
@@ -92,9 +88,13 @@ export function viewBeliefs( o: {
     const held = theirs.get( p.keid )
     if( !held ) return p
     const facts: Shown[] = []
+    const told  = new Set<string>()
     for( const b of held ){
       if( facts.length === ( o.withMe.has( p.keid ) ? FACTS_SHOWN_WITH : FACTS_SHOWN ) ) break
-      if( !facts.some( f => alike( f, b ) ) ) facts.push( b )
+      const says = saysOf( b, known )
+      if( told.has( says ) ) continue
+      told.add( says )
+      facts.push( b )
     }
     if( i < o.inView ){
       onLines.add( p.keid )
@@ -104,21 +104,24 @@ export function viewBeliefs( o: {
   } )
 
   const beliefs: Shown[] = []
-  const said   = new Set<Shown>()
-  const counts = new Map<string, number>()
+  const told    = new Set<string>()
+  const repeats = new Set<Shown>()
+  const counts  = new Map<string, number>()
   for( const b of ranked ){
     if( beliefs.length === BELIEFS_SHOWN ) break
     if( b.about?.some( id => onLines.has( id ) ) ) continue
     const count = counts.get( b.category ) ?? 0
     if( count === PER_CATEGORY_CAP ) continue
-    if( beliefs.some( s => alike( s, b ) ) ){ said.add( b ); continue }
+    const says = saysOf( b, known )
+    if( told.has( says ) ){ repeats.add( b ); continue }
+    told.add( says )
     counts.set( b.category, count + 1 )
     beliefs.push( b )
     shown.add( b )
   }
 
   const rest = ranked.filter( b => !shown.has( b ) )
-  return { beliefs, people, beyond: [ ...rest.filter( b => !said.has( b ) ), ...rest.filter( b => said.has( b ) ) ] }
+  return { beliefs, people, beyond: [ ...rest.filter( b => !repeats.has( b ) ), ...rest.filter( b => repeats.has( b ) ) ] }
 }
 
 /**
@@ -149,44 +152,17 @@ function names( statement: string, name: string ): boolean {
   return full.length > 0 && ( said.includes(` ${ full.join(' ') } `) || said.includes(` ${ full[ 0 ] } `) )
 }
 
-/** Words that carry a sentence and say nothing of their own. */
-const FILLER = new Set( ( 'a an the and or of to in on at by for with from that this these those is are was were be been being am '
-  + 'have has had do does did as it its i my me we our very just so also will would can could should' ).split(' ') )
-const DENIES = /^(?:no|not|never|none|nobody|nothing|neither|nor|without|cannot|.+n't)$/
-
 /**
- * Whether `other` says nothing that `shown` does not already say: the same kind of
- * belief, about the same someone, its words all there in the same order, the same
- * things denied, and little besides.
+ * What a belief says where it is shown. Two that say the same are shown once.
  *
- * It was the share of words in common, which reads "is allergic to nuts" and "is not
- * allergic to nuts" as one sentence, "Ines manages Mara" as its own reverse, and the
- * north greenhouse as the south one: each hid a belief nobody else had stated. It
- * compared every pair held, too; this is asked only against what is shown.
+ * The line has already named its one subject, so "Mara is allergic to nuts" and "is
+ * allergic to nuts" say the same there. Only a name that BEGINS the sentence goes:
+ * anywhere else it is part of what is said ("thanked Mara"). With two subjects, which
+ * comes first is what it says.
  */
-function rewordings( known: ReadonlyMap<string, Person> ): ( shown: Shown, other: Shown ) => boolean {
-  const read = new Map<Shown, { what: string; words: string[]; denied: number }>()
-  const of   = ( b: Shown ) => {
-    let r = read.get( b )
-    if( !r ){
-      const all   = words( b.statement )
-      const named = new Set( ( b.about ?? [] ).flatMap( id => words( known.get( id )?.name ?? '') ) )
-      r = {
-        what:   [ b.category, ...[ ...( b.about ?? [] ) ].sort() ].join('\n'),
-        // With one subject the line names them, so whether the sentence does too is
-        // no difference. With two, which comes first is what it says.
-        words:  all.filter( w => !FILLER.has( w ) && !DENIES.test( w ) && !( b.about?.length === 1 && named.has( w ) ) ),
-        denied: all.filter( w => DENIES.test( w ) ).length,
-      }
-      read.set( b, r )
-    }
-    return r
-  }
-  return ( shown, other ) => {
-    const a = of( shown ), b = of( other )
-    if( a.what !== b.what || a.denied !== b.denied || b.words.length === 0 || b.words.length < a.words.length * MOSTLY_SAID ) return false
-    let i = 0
-    for( const w of a.words ) if( w === b.words[ i ] ) i++
-    return i === b.words.length
-  }
+function saysOf( b: Shown, known: ReadonlyMap<string, Person> ): string {
+  const said = wordingOf( b.statement )
+  const name = wordingOf( ( b.about?.length === 1 && known.get( b.about[ 0 ]! )?.name ) || '')
+  const lead = [ name, name.split(' ')[ 0 ]! ].find( n => n && said.startsWith(`${ n } `) )
+  return identityOf( b as Belief, lead ? said.slice( lead.length + 1 ) : said )
 }

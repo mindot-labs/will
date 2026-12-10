@@ -172,13 +172,13 @@ Around that sit three smaller faults of the same kind:
 >
 > - One real mind's three old facts, in the old format, stood under two subjects and
 >   were about one person. Woken under this, all three are on that person's line.
-> - The beliefs shown did not change for any of the four minds when their logs were
->   replayed. The one that could be woken whole had a prompt 24 characters longer: the
->   names of two output blocks.
-> - Building the prompt's context took 905 ms at 4,000 beliefs and takes 1.6.
+> - With their logs replayed, three of the four minds show the same beliefs as before.
+>   The fourth shows as many, in 58 characters fewer. The one that could be woken whole
+>   had a prompt 24 characters longer: the names of two output blocks.
+> - Building the prompt's context took 905 ms at 4,000 beliefs and takes 1.1.
 >
 > `tests/unit/facts.have-subjects.test.ts` and `memory.has-subjects.test.ts` hold it,
-> reading the rendered line from a whole mind; 108 of 108 mutations are caught.
+> reading the rendered line from a whole mind; MUTCOUNT mutations are caught.
 >
 > **Two faults found beside it, fixed with it.**
 > - *How close the mind is to someone was never on their line.* The bond is saved as
@@ -386,16 +386,21 @@ that now say the same thing are one belief, with both their evidence.
 | A fact about anyone else | under `## My Beliefs`, beginning with their name |
 | The focus has no `beliefs` scope | the people, without the facts |
 
-**The duplicate filter** (`beliefs.view.ts`) hides a belief only when one in view
-already says all of it: the same category, about the same someone, its words all there
-in the same order, the same things denied, and little besides. Overlap, even measured
-in order, hid the south greenhouse behind the north one. On four real minds this hides
-3 of 504 where overlap hid 10, so a prompt may show a rewording or two more. That
-costs a line; the other mistake hides something nothing else in view has said. It
-still cannot tell when one added word changes the rest (*rarely eats here* can hide
-*eats here* in a long enough sentence), and what it hides is counted and can be asked
-for. It compares against what is shown and not everything held, so its cost stays
-small however much a mind knows.
+**The duplicate filter** is gone, and in its place is the store's own rule for when two
+beliefs are one (`identityOf`, §3.1): same category, same someone, same sentence. The
+prompt allows one difference more, the person's name at the start of the sentence,
+because their line has said it. Three ways of going by the words were tried, and each
+hid a fact nothing else in view had stated:
+
+| Going by | It hid |
+|---|---|
+| the share of words in common (what there was) | *is not allergic to nuts* behind *is allergic to nuts* |
+| the same, in order | the south greenhouse behind the north one |
+| all of the words but the small ones | *works with Ines* behind *works for Ines* |
+
+On four real minds the first hid 7 of 501 beliefs, every one a rewording. Those may now
+be shown, which costs a line each; §8.6 is the way to have them back. The filter
+compared every pair held, and this reads each belief once.
 
 **A goal lifts what is known about its subject**, and not about everybody. Every fact
 and every curiosity goal shared one tag, so one curiosity lifted them all.

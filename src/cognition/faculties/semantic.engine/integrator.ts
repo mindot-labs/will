@@ -29,7 +29,7 @@ import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { DEFAULT_BELIEF_DECAY_PER_SECOND, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
+import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
 import { SemanticClustering } from '#faculties/semantic.engine/clustering'
 import { episodeContentToText } from '#memory/vector.content'
 
@@ -650,8 +650,8 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    * seen again and the mind was surer.
    */
   private _integrateBelief( newBelief: Belief, cause = 'created', stated = newBelief.confidence ): Belief {
-    const says     = SemanticIntegrator._identity( newBelief )
-    const existing = this._beliefs.find( b => b.category === newBelief.category && SemanticIntegrator._identity( b ) === says )
+    const says     = identityOf( newBelief )
+    const existing = this._beliefs.find( b => b.category === newBelief.category && identityOf( b ) === says )
 
     if( existing ){
       const prev = existing.confidence
@@ -719,7 +719,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
     const held    = new Map<string, Belief>()
     const doubled = new Set<Belief>()
     for( const b of this._beliefs ){
-      const key   = SemanticIntegrator._identity( b )
+      const key   = identityOf( b )
       const first = held.get( key )
       if( !first ){ held.set( key, b ); continue }
       if( !moved.has( b ) && !moved.has( first ) ) continue
@@ -735,32 +735,6 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._leftoverCopies.push( b.id )
     }
     if( doubled.size > 0 ) this._beliefs = this._beliefs.filter( b => !doubled.has( b ) )
-  }
-
-  /**
-   * What makes two beliefs one: the same kind of belief, about the same someone or
-   * something, saying the same thing.
-   *
-   * Merging DROPS the incoming statement, so it is allowed only when that loses
-   * nothing. Holding two ways of saying one thing costs a line the prompt's own
-   * de-duplication hides; merging two different facts costs one of them for good.
-   *
-   * It used to go by shared tags, and four facts about two people were one. How
-   * alike the words are does not settle it either: overlap reads "is allergic to
-   * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
-   * Mara" as its own reverse. (ONTOLOGY P0)
-   */
-  private static _identity( b: Belief ): string {
-    return [ b.category, ...[ ...( b.about ?? [] ) ].sort(), SemanticIntegrator._wording( b ) ].join('\n')
-  }
-
-  /**
-   * A statement without what never changes its meaning: capitals, spacing, and the
-   * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
-   * -5, D-9, < 40) and stays.
-   */
-  private static _wording( b: Belief ): string {
-    return b.statement.toLowerCase().replace( /[.,;:!…]+(?=\s|$)/g, '').replace( /\s+/g, ' ').trim()
   }
 
   /**
