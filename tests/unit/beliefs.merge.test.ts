@@ -5,9 +5,9 @@
  * What the mind learned is what it holds (ONTOLOGY P0).
  *
  * Two beliefs merged when they shared a category and half their tags, whatever
- * they said. Every fact learned about anyone carries `social`, `known-entity` and
- * `keid:<id>`, so four facts about two people became ONE, with four supporting
- * episodes, and the other three were gone. In the logs of four real minds 429 of
+ * they said. Every fact learned about anyone carried `social`, `known-entity` and
+ * `keid:<id>` (its subject is `about` now), so four facts about two people became
+ * ONE, with four supporting episodes, and the other three were gone. In the logs of four real minds 429 of
  * 867 beliefs went that way; of the 231 that could be matched to what was said,
  * 2 were repeats.
  *
@@ -35,6 +35,7 @@ import { DefaultStateManager } from '#core/state.manager'
 import { createContext } from '#core/utils'
 import { setCompletionSource, clearCompletionSource, type LLMCompletionRecord } from '#core/completion.recorder'
 import { assembleMind } from '#stem/mind'
+import { mintReferentId } from '#cognition/social.identity'
 
 const ctx = createContext('sim', 'run', 42 )
 
@@ -60,13 +61,15 @@ const FOUR_FACTS: Learned = [
   { keid: 'web:77', name: 'Tomas', learned: [ 'repairs accordions' ] },
 ]
 const FOUR_HELD = [
-  'keid:web:42 is allergic to nuts', 'keid:web:42 lives by the sea',
-  'keid:web:42 studies coral reefs', 'keid:web:77 repairs accordions',
+  'web:42 is allergic to nuts', 'web:42 lives by the sea',
+  'web:42 studies coral reefs', 'web:77 repairs accordions',
 ]
+/** The same four once the mind has a record of both: filed under who they are. */
+const FOUR_KNOWN = FOUR_HELD.map( f => f.replace( /^\S+/, at => mintReferentId( at ) ) ).sort()
 
 const bySubject = ( si: SemanticIntegrator ) => si.getBeliefs()
-  .filter( b => b.tags.includes('known-entity') )
-  .map( b => `${ b.tags.find( t => t.startsWith('keid:') ) } ${ b.statement }`).sort()
+  .filter( b => b.about )
+  .map( b => `${ b.about!.join(' + ') } ${ b.statement }`).sort()
 
 const held = ( si: SemanticIntegrator ) => si.getBeliefs().map( b => b.statement ).sort()
 
@@ -148,8 +151,8 @@ describe('four facts in, four held', () => {
     await handle!.report( { type: 'message', payload: { content: 'hello' } } as never )
     await w.simulation.step( 4 )
     expect( heard ).toBe( 1 )                          // the conversation, and no one else, was told
-    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_HELD )
-    for( const b of w.cognition.semanticIntegrator.getBeliefs().filter( b => b.tags.includes('known-entity') ) )
+    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_KNOWN )
+    for( const b of w.cognition.semanticIntegrator.getBeliefs().filter( b => b.about ) )
       expect( b.supportingEpisodes ).toBe( 1 )         // nobody's evidence was counted towards another's
     expect( w.inState() ).toEqual( w.inMind() )
   } )
@@ -160,7 +163,7 @@ describe('four facts in, four held', () => {
     } ), 2 )
     await w.simulation.step( 24 )
     expect( w.asked() ).toBeGreaterThan( 2 )
-    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_HELD )
+    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_KNOWN )
     const gate = w.cognition.semanticIntegrator.getBeliefs().filter( b => b.statement.includes('north gate') )
     expect( gate ).toHaveLength( 1 )
     expect( gate[0]!.supportingEpisodes ).toBeGreaterThan( 1 )
@@ -184,7 +187,7 @@ describe('four facts in, four held', () => {
     si.onCognitiveEvent( facetSaid( { knownEntityUpdates: [
       { keid: 'web:42', learned: [ 'is allergic to nuts' ] }, { keid: 'web:77', learned: [ 'is allergic to nuts' ] },
     ] } ) )
-    expect( bySubject( si ) ).toEqual( [ 'keid:web:42 is allergic to nuts', 'keid:web:77 is allergic to nuts' ] )
+    expect( bySubject( si ) ).toEqual( [ 'web:42 is allergic to nuts', 'web:77 is allergic to nuts' ] )
   } )
 
   it('keeps a belief the model filed under nothing', () => {

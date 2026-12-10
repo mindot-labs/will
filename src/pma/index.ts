@@ -48,7 +48,8 @@ import {
   type CompetenceSnapshot,
 } from '#agency/competence.codec'
 import { mergeIdentity, composeIdentityPrompt, readPersona, IDENTITY_ENTITY_ID } from '#cognition/identity.entity'
-import type { Handle } from '#cognition/social.identity'
+import { ALIAS_TYPE, readAliases, canonicalOf, resolverOf, type Handle } from '#cognition/social.identity'
+import { readSubjects } from '#faculties/semantic.engine/types'
 
 // ── Schema version ─────────────────────────────────────────────
 // Bump this when any field is removed or semantically changed.
@@ -87,6 +88,8 @@ export interface PMABelief {
   confidence:         number
   supportingEpisodes: number
   tags:               string[]
+  /** Who or what it is about (see Belief). Absent in artifacts from before subjects, whose `keid:` tags say it. */
+  about?:             string[]
   /** The whole history — see BeliefHistoryEntry in semantic.engine/types.ts */
   history:            BeliefHistoryEntry[]
 }
@@ -205,6 +208,12 @@ export interface PMARelationshipStub {
     /** Where they are reached. Without it a re-embodied Will knew who someone was and could not address them. */
     handles?:             Handle[]
     suspectedSameAs?:     string[]
+    /**
+     * Every address that means them. Without it, someone the mind had concluded was the
+     * same person on two channels came back as two: the second address was a stranger's,
+     * and nothing known about them reached whoever spoke from it.
+     */
+    aliases?:             string[]
   }
 }
 
@@ -439,7 +448,7 @@ export class PMADistiller {
         category:           ( m['category']           as string )            ?? 'general',
         confidence:         ( m['confidence']         as number )            ?? 0.5,
         supportingEpisodes: ( m['supportingEpisodes'] as number )            ?? 0,
-        tags:               ( m['tags']               as string[] )          ?? [],
+        ...readSubjects( m ),
         history:            ( m['history']            as BeliefHistoryEntry[] ) ?? [],
       })
     }
@@ -491,6 +500,13 @@ export class PMADistiller {
     // Tracks the tick of the digest currently held per agent, so we keep only
     // the most recent conversation.exchange episode as `lastConversationDigest`.
     const digestTick = new Map<string, number>()
+    const who        = resolverOf( state.entities as never )
+    const aliases    = new Map<string, string[]>()
+    const table      = readAliases( state.entities as never )
+    for( const alias of [ ...table.keys() ].sort() ){
+      const keid = canonicalOf( table, alias )
+      aliases.set( keid, [ ...( aliases.get( keid ) ?? [] ), alias ] )
+    }
 
     for( const entity of state.entities.values() ){
       if( entity.type === 'attachment.bond'){
@@ -561,6 +577,7 @@ export class PMADistiller {
           resolutionConfidence: ( m['resolutionConfidence'] as number ) ?? 0,
           ...( Array.isArray( m['handles'] )         ? { handles:         m['handles']         as Handle[] } : {} ),
           ...( Array.isArray( m['suspectedSameAs'] ) ? { suspectedSameAs: m['suspectedSameAs'] as string[] } : {} ),
+          ...( aliases.has( keid ) ? { aliases: aliases.get( keid )! } : {} ),
         }
         stubs.set( keid, stub )
       }
@@ -572,8 +589,11 @@ export class PMADistiller {
       else if( entity.type === 'episodic_memory'
             && entity.metadata?.['sourceType'] === 'conversation.exchange'){
         const content = ( entity.metadata['content'] as Record<string, unknown> | undefined ) ?? {}
-        const keid = content['entityId'] as string | undefined
-        if( !keid ) continue
+        // Under the someone, not the address they spoke from: it made a second
+        // relationship of one person, holding nothing but their last words.
+        const from = content['entityId'] as string | undefined
+        if( !from ) continue
+        const keid = who( from ) ?? from
 
         const tick = ( content['tick'] as number | undefined )
           ?? ( entity.metadata['tick'] as number | undefined )
@@ -819,11 +839,12 @@ export class PMALoader {
     const sm = simulation.stateManager
     // What the woken state already holds — see "A woken state wins" above.
     const held = sm.snapshot().entities
+    const who  = resolverOf( held as never )
     const heardFrom = new Set<string>()
     for( const e of held.values() )
       if( e.type === 'episodic_memory' && e.metadata?.['sourceType'] === 'conversation.exchange'){
-        const who = ( e.metadata['content'] as Record<string, unknown> | undefined )?.['entityId']
-        if( typeof who === 'string') heardFrom.add( who )
+        const from = ( e.metadata['content'] as Record<string, unknown> | undefined )?.['entityId']
+        if( typeof from === 'string') heardFrom.add( who( from ) ?? from )
       }
     const seed = ( entity: Parameters<typeof sm.setEntity>[0] ): void => {
       if( !held.has( entity.id ) ) sm.setEntity( entity )
@@ -901,6 +922,7 @@ export class PMALoader {
         supportingEpisodes: b.supportingEpisodes,
         lastUpdatedAt:      0,
         tags:               b.tags,
+        ...( b.about ? { about: b.about } : {} ),
         history:            b.history,
       } ) )
     )
@@ -1069,6 +1091,14 @@ export class PMALoader {
             ...( rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {} ),
           },
         })
+        for( const alias of rel.dossier.aliases ?? [] )
+          seed({
+            id:        `kea-${ alias }`,
+            type:      ALIAS_TYPE,
+            createdAt: now,
+            updatedAt: now,
+            metadata:  { aliasKeid: alias, canonicalKeid: rel.keid },
+          })
       }
 
       // ── 8. Restore conversation context ─────────────────────
@@ -1080,7 +1110,7 @@ export class PMALoader {
       // Only for someone the woken state holds no conversation with: a snapshot
       // already carries the exchange itself, and seeding its digest again made a
       // second memory of the same conversation on every wake.
-      if( rel.lastConversationDigest && !heardFrom.has( rel.keid ) ){
+      if( rel.lastConversationDigest && !heardFrom.has( who( rel.keid ) ?? rel.keid ) ){
         sm.setEntity({
           id:        `wm-exchange-restored-${rel.keid}`,
           type:      'working_memory.item',
@@ -1090,7 +1120,8 @@ export class PMALoader {
             wmType:        'conversation.exchange',
             activation:    0.7,
             attendedCount: 2,
-            tags:          [ 'conversation', 'exchange', 'pma-restored', `entity:${rel.keid}` ],
+            tags:          [ 'conversation', 'exchange', 'pma-restored' ],
+            about:         [ rel.keid ],
             summary:       rel.lastConversationDigest,
             entityId:      rel.keid,
             entityName:    rel.agentName ?? rel.keid,

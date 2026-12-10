@@ -199,12 +199,27 @@ function extractBalancedArray( text: string, key: string ): string | null {
   return null
 }
 
-/** Every block name the reasoning field may carry, for stripping it back to prose. */
-const TAGGED_BLOCK_NAMES = [
+/**
+ * Every block the mind may write, whichever seat is thinking. The prompt names them
+ * from here: its closing list was typed out a second time, and what that left out —
+ * who it had learned about, what it had learned to do — was described above it and
+ * then not among what it was told it could use.
+ */
+export const OUTPUT_BLOCKS = [
   'PLANS', 'BELIEFS', 'INTROSPECTION', 'NARRATIVE', 'IDENTITY', 'KNOWN_ENTITIES',
-  'GOALS_NEW', 'GOALS_ABANDON', 'GOALS_REPRIORITIZE', 'EFFECTORS', 'SELF_OBS',
-  'SKILLS', 'RECALL', 'REPLY_TEXT', 'ACK',
+  'GOALS_NEW', 'GOALS_ABANDON', 'GOALS_REPRIORITIZE', 'SELF_OBS', 'SKILLS', 'RECALL',
 ] as const
+
+/**
+ * The ones a conversation's format names. Its JSON comes before the reply somebody is
+ * waiting for, so it is kept to what a conversation is for: getting to know them
+ * among it.
+ */
+export const CONVERSATION_BLOCKS: ReadonlyArray<typeof OUTPUT_BLOCKS[number]> =
+  [ 'BELIEFS', 'KNOWN_ENTITIES', 'GOALS_NEW', 'GOALS_ABANDON', 'SELF_OBS', 'RECALL' ]
+
+/** Every block name the reasoning field may carry, for stripping it back to prose. */
+const TAGGED_BLOCK_NAMES = [ ...OUTPUT_BLOCKS, 'EFFECTORS', 'REPLY_TEXT', 'ACK' ] as const
 
 /**
  * The sentence, with the structured payload taken back out of it.
@@ -239,21 +254,7 @@ function parseTaggedBlocks(
   text = minimal.reasoning,
 
   // Diagnostic logging — REPLY_TEXT is detected in parseResponse() directly
-  taggedTypes = [
-    'PLANS',
-    'BELIEFS',
-    'INTROSPECTION',
-    'NARRATIVE',
-    'IDENTITY',
-    'KNOWN_ENTITIES',
-    'GOALS_NEW',
-    'GOALS_ABANDON',
-    'GOALS_REPRIORITIZE',
-    'EFFECTORS',
-    'SELF_OBS',
-    'SKILLS',
-    'RECALL',
-  ],
+  taggedTypes = [ ...OUTPUT_BLOCKS, 'EFFECTORS' ],
   found = taggedTypes.filter( t => text.includes(`[${t}]`) )
   if( found.length > 0 ){
     const closed = found.map( t => `${t}: ${text.includes(`[/${t}]`) ? 'CLOSED' : 'UNCLOSED'}`).join(', ')

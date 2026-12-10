@@ -2533,6 +2533,12 @@ interface EpisodicMemory {
     retrievalCount: number;
     lastRetrievedAt: Tick | null;
     tags: string[];
+    /**
+     * Who or what it is about: anchors, where the mind has a record of them
+     * (ONTOLOGY §4.3). A field and not a tag, because dreaming passes tags from one
+     * episode to another, and whom something happened with must not travel that way.
+     */
+    about?: string[];
     sourceType: string;
     /** Wall-clock ms at the moment the episode was first consolidated. */
     createdAt: number;
@@ -2564,6 +2570,8 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
     private _store;
     private _storeMap;
     private _restored;
+    /** Who a reference means, as of the last tick — for what is remembered, and for what is asked. */
+    private _who;
     /** Ticks between full-store state syncs (captures decay / dream mutations).
      *  Must be ≤ SnapshotManager.persistInterval (default 15) so every persisted
      *  snapshot contains up-to-date episode values. */
@@ -2602,10 +2610,17 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
     snapshot(): Record<string, unknown>;
     react(_delta: Duration, tick: Tick, state: ReadonlySimulationState, context: SimulationContext): Promise<EngineResult>;
     /**
-     * Query episodic memory by tags, time range, or emotional context.
+     * Query episodic memory by who or what it is about, tags, time range, or
+     * emotional context.
      */
     query(filters: {
         tags?: string[];
+        /**
+         * Whom or what: an anchor, an address, or a name. Both sides are resolved as
+         * the question is asked, so an episode filed under someone since found to be
+         * somebody else already known answers for them.
+         */
+        about?: string[];
         fromTick?: Tick;
         toTick?: Tick;
         minEmotion?: string;
@@ -4131,6 +4146,11 @@ interface WMItem {
     createdAt: Tick;
     sourceEntityId?: string;
     tags: string[];
+    /**
+     * Who or what it is about (ONTOLOGY §4.3). Not `content.entityId`, which is the
+     * percept's own id and the handle recall finds it by.
+     */
+    about?: string[];
     /** A percept's salience when it arrived — breaks ties between equally active items. */
     salience?: number;
     /** The activation it was encoded with — what consolidation weighs (see _persistItems). */
@@ -4255,6 +4275,14 @@ interface Belief {
     supportingEpisodes: number;
     lastUpdatedAt: Tick;
     tags: string[];
+    /**
+     * Who or what it is about: anchors, where the mind has a record of them, else
+     * what it called them. Absent: the world at large, or the mind itself.
+     *
+     * An index and not the content. If it is wrong the mind has misfiled something
+     * it still knows; `statement` is the belief (ONTOLOGY §4.3).
+     */
+    about?: string[];
     /** Bounded trajectory of confidence changes. Max 20 entries; oldest dropped when full.
      *  Becomes a first-class PMM input — the causal story of how a belief formed. */
     history?: BeliefHistoryEntry[];
@@ -4364,6 +4392,12 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
      * starts again at 0, and _integrateBelief() keeps ids apart from restored ones.
      */
     private _idSeq;
+    /**
+     * Who a reference means, as of the last tick. A facet's facts arrive on the bus,
+     * between ticks, with no state in hand; one that resolves to nobody yet is tried
+     * again on the next react() (_followSubjects).
+     */
+    private _who;
     private _bus;
     private readonly _model;
     constructor(config?: SemanticIntegratorConfig);
@@ -4440,34 +4474,22 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
      */
     private _integrateBelief;
     /**
-     * Whether an incoming belief is one already held: same category, about the same
-     * someone or something, and saying the same thing.
+     * Keep each belief about whom it is about, as the mind now knows them.
      *
-     * Merging DROPS the incoming statement, so it is allowed only when that loses
-     * nothing. Holding two ways of saying one thing costs a line the prompt's own
-     * de-duplication hides; merging two different facts costs one of them for good.
-     *
-     * It used to go by shared tags, and four facts about two people were one. How
-     * alike the words are does not settle it either: overlap reads "is allergic to
-     * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
-     * Mara" as its own reverse. (ONTOLOGY P0)
+     * A name written before its owner was met, an address from before there were
+     * anchors, a referent since found to be someone already known: each resolves
+     * here, on the tick it can. Two beliefs may then turn out to be one — the same
+     * thing, learned about the same someone under two names — and become it, with
+     * the evidence and the history of both.
      */
-    private _shouldMerge;
-    /** Who or what a belief is about, as far as its tags say. */
-    private static _subject;
-    /**
-     * A statement without what never changes its meaning: capitals, spacing, and the
-     * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
-     * -5, D-9, < 40) and stays.
-     */
-    private static _wording;
+    private _followSubjects;
     /**
      * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
      * executive-integration path. A stored belief is a known prior state: its id
      * and final confidence must be preserved exactly. integrateExecutiveBelief()
-     * would corrupt a faithful reconstruction two ways: (a) _shouldMerge absorbs
-     * semantically-similar stored beliefs into one another, dropping ids and
-     * averaging confidence, and (b) it re-caps confidence by evidence count. The
+     * would corrupt a faithful reconstruction two ways: (a) it merges stored beliefs
+     * that say the same thing into one another, dropping ids and averaging
+     * confidence, and (b) it re-caps confidence by evidence count. The
      * live merge/decay dynamics resume once the Will ticks.
      */
     restoreBeliefs(beliefs: Belief[]): void;
@@ -5082,6 +5104,8 @@ interface ExecutiveOutputFull {
          */
         evidence: 'single_observation' | 'recurring_pattern' | 'strong_pattern';
         tags: string[];
+        /** Whom or what it is about, named as `knownEntityUpdates.keid` is. Absent: the world at large. */
+        about?: string[];
     }>;
     introspection?: {
         explanation: string;
@@ -5095,10 +5119,11 @@ interface ExecutiveOutputFull {
     identityUpdates?: IdentityUpdates;
     /**
      * What the Will consciously learned about the *others* it is dealing with (the analogue
-     * of identityUpdates, but about someone/something else). `keid` is the referent from the
-     * known-entity dossier / "## People I Know" context. `name` is a learned identifying
-     * name; `learned` are facts (→ keid-tagged social beliefs, so they ride the memory
-     * pipeline); `feeling` is a felt valence toward them (a bounded nudge).
+     * of identityUpdates, but about someone/something else). `keid` is who, in any way the
+     * mind can name them: a name, or an id it was shown (`resolveKeid` turns either into the
+     * anchor). `name` is a learned identifying name; `learned` are facts (→ beliefs about
+     * them, so they ride the memory pipeline); `feeling` is a felt valence toward them (a
+     * bounded nudge).
      */
     knownEntityUpdates?: Array<{
         keid: string;
@@ -6970,6 +6995,8 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     /** True after dossiers have been rehydrated from persisted state on first tick. */
     private _restored;
     private _pendingEncounters;
+    /** How many facts the mind holds about each referent, as of this tick. */
+    private _facts;
     private _pendingConscious;
     private _pendingOutcomes;
     /**
@@ -7020,8 +7047,24 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
      * away the second way to reach them.
      */
     private _fuse;
-    /** Resolution confidence: a learned name plus repeated encounters identify a referent. */
+    /**
+     * Resolution confidence: a learned name identifies a referent, and so does meeting them
+     * again and knowing something about them. A fact says as much as two meetings.
+     */
     private _resolution;
+    /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
+    private _known;
+    /**
+     * The someone the mind means by `ref` when it records what it learned of them — or a
+     * new someone, when it has never met who it means.
+     *
+     * Every address the mind is shown belongs to someone already held here, so a lone
+     * reference that finds nobody is a name it has heard, and that is what they are called.
+     * It was taken for an address: an anchor was minted for the word itself, with no name,
+     * so a person known as two was never noticed, and what was felt toward them was let go
+     * on the next tick. An address nobody was met at, with no name, says nothing to hold.
+     */
+    private _meant;
     /**
      * Fuse dossiers that have resolved to the same name into one canonical referent. Returns
      * true if any merge happened. Pure + deterministic.
@@ -9629,6 +9672,8 @@ interface PMABelief {
     confidence: number;
     supportingEpisodes: number;
     tags: string[];
+    /** Who or what it is about (see Belief). Absent in artifacts from before subjects, whose `keid:` tags say it. */
+    about?: string[];
     /** The whole history — see BeliefHistoryEntry in semantic.engine/types.ts */
     history: BeliefHistoryEntry[];
 }
@@ -9729,6 +9774,12 @@ interface PMARelationshipStub {
         /** Where they are reached. Without it a re-embodied Will knew who someone was and could not address them. */
         handles?: Handle[];
         suspectedSameAs?: string[];
+        /**
+         * Every address that means them. Without it, someone the mind had concluded was the
+         * same person on two channels came back as two: the second address was a stranger's,
+         * and nothing known about them reached whoever spoke from it.
+         */
+        aliases?: string[];
     };
 }
 /**

@@ -19,7 +19,6 @@
   empty, cut short or refused counted as a review that found nothing. It now
   reports `ran: false`, and its ceiling leaves room for a model that thinks.
 - **A provider's safety refusal is logged**, where it was an empty answer.
-
 - **A mind can run over several providers.** Checked by calling real servers on
   more than one wire, which no test had done:
   - A provider of the host's own is reachable: `llm.providers.<name>.wire` was
@@ -42,6 +41,36 @@
   and a call says whether the mind chose to deliberate (`LLMCallMeta.deliberate`,
   in the ledger and on a `RoutingRule`).
 - **An `apiKey` may be a function**, called for every request.
+
+- **A fact says whom it is about, and is found under them.** The prompt listed *is
+  allergic to nuts* among the mind's beliefs and nobody was named. What is known about
+  someone now stands on their own line in `## People I Know`, the strongest first, with
+  how much more there is; anywhere else a belief names its subject. Beliefs,
+  conversations, acts and what was noticed all carry `about`, resolved to the same
+  someone however they were referred to: an address, a name, a private thread. So
+  memory can answer *what happened with Mara*, and when two records turn out to be one
+  person, their facts and episodes are too. Whoever a call is with is always in view.
+  The instructions described the block for what was learned about people and the closing
+  list of blocks left it out, in both seats; it is on the list now.
+  **What changes for a host:** a learned fact has `about: [ … ]` and no longer the tags
+  `social`, `known-entity` and `keid:<id>`; the memory of a conversation or an act has
+  `about` and no longer `entity:<id>`. Snapshots and artifacts from before load, their
+  tags read as subjects. `EpisodicConsolidator.query` takes `about`.
+- **How close a mind is to someone reaches its thinking.** The bond was saved under one
+  name and read under another, so it was never on the person's line, and empathy was no
+  stronger for someone close than for a stranger. Now it is, as it was meant to be.
+  **What changes for a host:** a Will with strong bonds is moved more by how those
+  people feel.
+- **Two beliefs that differ are both shown.** The prompt hid near-duplicates by how
+  many words they shared, so it could hide *is not allergic to nuts* behind *is
+  allergic to nuts*. It now hides one only when another in view says the same thing.
+  Building the prompt's context took 0.9 s at 4,000 beliefs and takes under 2 ms.
+- **What was learned while reaching out is kept.** Beliefs formed in that focus were
+  dropped with everything but the words said.
+- **A name is not a second person.** Recording something about someone by name, where an
+  id was asked for, made an empty record for the name itself.
+- **Someone met on two channels stays one person in a new life.** The portable artifact
+  now carries every address that means them.
 - **What the mind learned is what it holds.** Two beliefs were merged when they
   shared a category and half their tags, whatever they said. Every fact about
   anyone carries the same two tags, so four facts about two people were held as

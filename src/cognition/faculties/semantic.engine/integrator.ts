@@ -24,10 +24,12 @@ import type { SessionLogger } from '#stem/tracts/session.logger'
 import type { CognitiveEngine } from '#cognition/types'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
-import { EVIDENCE_TO_COUNT } from '#faculties/executive.engine/commands'
+import { learnedBeliefs } from '#faculties/executive.engine/commands'
+import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
+import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { DEFAULT_BELIEF_DECAY_PER_SECOND, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
+import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
 import { SemanticClustering } from '#faculties/semantic.engine/clustering'
 import { episodeContentToText } from '#memory/vector.content'
 
@@ -70,6 +72,13 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    */
   private _idSeq = 0
 
+  /**
+   * Who a reference means, as of the last tick. A facet's facts arrive on the bus,
+   * between ticks, with no state in hand; one that resolves to nobody yet is tried
+   * again on the next react() (_followSubjects).
+   */
+  private _who: Resolver = () => undefined
+
   private _bus: CognitiveBus | null = null
 
   private readonly _model    = new GenerativeModel()
@@ -111,6 +120,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       storedConfidence:  result.confidence,
       supportingEpisodes: belief.supportingEpisodes,
       tags:              belief.tags,
+      about:             result.about,
       merged:            result !== incoming,
     })
   }
@@ -142,7 +152,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
         confidence:          m['lastUpdatedAt'] === undefined ? this._capConfidenceByEvidence( stated, episodes ) : stated,
         supportingEpisodes:  episodes,
         lastUpdatedAt:       ( m['lastUpdatedAt']      as number   ) ?? 0,
-        tags:                [ ...( ( m['tags']    as string[] )             ?? [] ) ],
+        ...readSubjects( m ),
         history:             [ ...( ( m['history'] as BeliefHistoryEntry[] ) ?? [] ) ],
       })
     }
@@ -190,11 +200,8 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
             completionType: string; completionCondition?: string
           }>
           goalsToAbandon?: Array<{ goalId: string; reason: string }>
-          newBeliefs?: Array<{
-            statement: string; category: string; confidence: number
-            evidence: 'single_observation' | 'recurring_pattern' | 'strong_pattern'; tags: string[]
-          }>
-          knownEntityUpdates?: Array<{ keid: string; name?: string; learned?: string[]; feeling?: number }>
+          newBeliefs?: ExecutiveOutputFull['newBeliefs']
+          knownEntityUpdates?: ExecutiveOutputFull['knownEntityUpdates']
           tick?: Tick
         }
 
@@ -203,34 +210,10 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
         // had just told it counted as the oldest thing it knew.
         const learnedAt = payload.tick ?? this._lastIntegrationTick
 
-        // Forward new beliefs to SemanticIntegrator
-        if( payload.newBeliefs )
-          for( const nb of payload.newBeliefs )
-            this.integrateExecutiveBelief({
-              id: `belief-facet-${( this._idSeq++ ).toString( 36 )}`,
-              statement: nb.statement,
-              category: nb.category as any,
-              confidence: nb.confidence,
-              supportingEpisodes: EVIDENCE_TO_COUNT[ nb.evidence ] ?? 1,
-              lastUpdatedAt: learnedAt,
-              tags: nb.tags ?? []
-            }, undefined, 'facet')
-
-        // Facts the facet learned about an other → keid-tagged social beliefs (the
-        // conversation-side analogue of the master's buildStateCommands path).
-        if( payload.knownEntityUpdates )
-          for( const u of payload.knownEntityUpdates )
-            for( const fact of u.learned ?? [] )
-              if( fact && u.keid && u.keid !== 'agent-self')
-                this.integrateExecutiveBelief({
-                  id: `belief-ke-facet-${( this._idSeq++ ).toString( 36 )}`,
-                  statement: fact,
-                  category: 'social_belief' as any,
-                  confidence: 0.7,
-                  supportingEpisodes: 1,
-                  lastUpdatedAt: learnedAt,
-                  tags: [ 'social', 'known-entity', `keid:${u.keid}` ]
-                }, undefined, 'facet')
+        // Through the same function as the executive's own cycle (learnedBeliefs).
+        for( const belief of learnedBeliefs( payload, learnedAt, this._who,
+          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`) )
+          this.integrateExecutiveBelief( belief, undefined, 'facet')
 
         break
       }
@@ -270,6 +253,9 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._restoreFromState( state )
       this._restored = true
     }
+
+    this._who = resolverOf( state.entities as never )
+    this._followSubjects( tick )
 
     const commands: StateCommands = { set: [], delete: [], metrics: [] }
 
@@ -336,6 +322,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
           // live reference would freeze the integrator's own working array and crash the
           // next in-place mutation (_recordHistory push/shift on a reinforced belief).
           tags:               [ ...belief.tags ],
+          ...( belief.about ? { about: [ ...belief.about ] } : {} ),
           history:            [ ...( belief.history ?? [] ) ],
         },
       })
@@ -663,7 +650,8 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    * seen again and the mind was surer.
    */
   private _integrateBelief( newBelief: Belief, cause = 'created', stated = newBelief.confidence ): Belief {
-    const existing = this._beliefs.find( b => this._shouldMerge( b, newBelief ) )
+    const says     = identityOf( newBelief )
+    const existing = this._beliefs.find( b => b.category === newBelief.category && identityOf( b ) === says )
 
     if( existing ){
       const prev = existing.confidence
@@ -709,51 +697,60 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
   }
 
   /**
-   * Whether an incoming belief is one already held: same category, about the same
-   * someone or something, and saying the same thing.
+   * Keep each belief about whom it is about, as the mind now knows them.
    *
-   * Merging DROPS the incoming statement, so it is allowed only when that loses
-   * nothing. Holding two ways of saying one thing costs a line the prompt's own
-   * de-duplication hides; merging two different facts costs one of them for good.
-   *
-   * It used to go by shared tags, and four facts about two people were one. How
-   * alike the words are does not settle it either: overlap reads "is allergic to
-   * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
-   * Mara" as its own reverse. (ONTOLOGY P0)
+   * A name written before its owner was met, an address from before there were
+   * anchors, a referent since found to be someone already known: each resolves
+   * here, on the tick it can. Two beliefs may then turn out to be one — the same
+   * thing, learned about the same someone under two names — and become it, with
+   * the evidence and the history of both.
    */
-  private _shouldMerge( existing: Belief, incoming: Belief ): boolean {
-    return existing.category === incoming.category
-        && SemanticIntegrator._subject( existing ) === SemanticIntegrator._subject( incoming )
-        && SemanticIntegrator._wording( existing ) === SemanticIntegrator._wording( incoming )
-  }
+  private _followSubjects( tick: Tick ): void {
+    const moved = new Set<Belief>()
+    for( const b of this._beliefs ){
+      if( !b.about ) continue
+      const now = resolveSubjects( b.about, this._who ) ?? b.about
+      if( now.length === b.about.length && now.every( ( id, i ) => id === b.about![ i ] ) ) continue
+      b.about = now
+      moved.add( b )
+    }
+    if( moved.size === 0 ) return
 
-  /** Who or what a belief is about, as far as its tags say. */
-  private static _subject( b: Belief ): string {
-    return b.tags.filter( t => t.startsWith('keid:') ).sort().join()
-  }
+    const held    = new Map<string, Belief>()
+    const doubled = new Set<Belief>()
+    for( const b of this._beliefs ){
+      const key   = identityOf( b )
+      const first = held.get( key )
+      if( !first ){ held.set( key, b ); continue }
+      if( !moved.has( b ) && !moved.has( first ) ) continue
 
-  /**
-   * A statement without what never changes its meaning: capitals, spacing, and the
-   * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
-   * -5, D-9, < 40) and stays.
-   */
-  private static _wording( b: Belief ): string {
-    return b.statement.toLowerCase().replace( /[.,;:!…]+(?=\s|$)/g, '').replace( /\s+/g, ' ').trim()
+      const prev = first.confidence
+      first.supportingEpisodes += b.supportingEpisodes
+      first.confidence          = Math.max( prev, b.confidence )
+      first.lastUpdatedAt       = Math.max( first.lastUpdatedAt, b.lastUpdatedAt )
+      first.tags                = [ ...new Set( [ ...first.tags, ...b.tags ] ) ]
+      first.history             = [ ...( first.history ?? [] ), ...( b.history ?? [] ) ].sort( ( x, y ) => x.tick - y.tick )
+      SemanticIntegrator._recordHistory( first, tick, prev, 'reinforced')
+      doubled.add( b )
+      this._leftoverCopies.push( b.id )
+    }
+    if( doubled.size > 0 ) this._beliefs = this._beliefs.filter( b => !doubled.has( b ) )
   }
 
   /**
    * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
    * executive-integration path. A stored belief is a known prior state: its id
    * and final confidence must be preserved exactly. integrateExecutiveBelief()
-   * would corrupt a faithful reconstruction two ways: (a) _shouldMerge absorbs
-   * semantically-similar stored beliefs into one another, dropping ids and
-   * averaging confidence, and (b) it re-caps confidence by evidence count. The
+   * would corrupt a faithful reconstruction two ways: (a) it merges stored beliefs
+   * that say the same thing into one another, dropping ids and averaging
+   * confidence, and (b) it re-caps confidence by evidence count. The
    * live merge/decay dynamics resume once the Will ticks.
    */
   restoreBeliefs( beliefs: Belief[] ): void {
     for( const b of beliefs )
       this._beliefs.push({
         ...b,
+        ...readSubjects( b ),
         confidence: Math.max( 0, Math.min( 1, b.confidence ) ),
         history: ( b.history && b.history.length > 0 )
           ? [ ...b.history ]

@@ -117,7 +117,7 @@ describe('PMA — conversation digest restore (§8 load)', () => {
     expect( md.wmType ).toBe('conversation.exchange')
     expect( md.summary ).toBe('we agreed to meet Friday')
     expect( md.tags ).toContain('pma-restored')
-    expect( md.tags ).toContain('entity:alice')
+    expect( md.about ).toEqual( [ 'alice' ] )
     expect( md.entityId ).toBe('alice')
   } )
 } )

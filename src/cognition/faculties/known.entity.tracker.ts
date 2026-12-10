@@ -38,7 +38,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { Percept } from '#senses/index'
 import { GenerativeModel } from '#cognition/generative.model'
 import {
-  isReferentId, mintReferentId, canonicalOf, withHandle, type Handle,
+  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, type Handle,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
 
@@ -164,6 +164,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     threadName?: string
   }> = []
   // Buffered from known.entity.learned (the conscious / reasoning write-path, Phase 2.2).
+  /** How many facts the mind holds about each referent, as of this tick. */
+  private _facts = new Map<string, number>()
   private _pendingConscious: Array<{
     keid: string; name?: string; feeling?: number
     /** "This is the same someone as that." The mind settling an identity itself. */
@@ -345,14 +347,15 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // Drain conscious updates — a name learned in reasoning, and a felt valence (eased
     // toward, not slammed). A known someone can exist here with no perceptual encounter.
     for( const u of this._pendingConscious.splice( 0 ) ){
-      const d = this._getOrCreate( u.keid, 'audition', tick )   // a known *someone*
+      const d = this._meant( u.keid, u.name, tick )
+      if( !d ) continue
 
       // "These two are the same person." The mind settling a doubt the heuristic
       // was not entitled to settle — it has reasons a name-match does not, usually
       // because somebody just told it. Allowed to fuse two ESTABLISHED referents,
       // which is exactly what `_recognise` refuses to do on its own.
       if( u.sameAs ){
-        const other = this._dossiers.get( canonicalOf( this._aliases, u.sameAs ) )
+        const other = this._known( u.sameAs )
         if( other && other.keid !== d.keid ) this._fuse( d, other, commands )
       }
 
@@ -378,6 +381,26 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       touched = true
     }
 
+    // What the mind has learned about each referent, from the beliefs it holds. Read
+    // here and not counted as facts arrive: a fact can fade, be let go, or turn out to
+    // be about somebody else, and then it no longer tells anyone apart. A belief with no
+    // `lastUpdatedAt` is a copy on its way to being one (semantic.engine/integrator).
+    const facts = new Map<string, number>()
+    for( const e of state.entities.values() ){
+      if( e.type !== 'belief' || e.metadata?.['lastUpdatedAt'] === undefined ) continue
+      const about = e.metadata['about']
+      if( !Array.isArray( about ) ) continue
+      for( const id of about as string[] ){
+        const keid = canonicalOf( this._aliases, id )
+        facts.set( keid, ( facts.get( keid ) ?? 0 ) + 1 )
+      }
+    }
+    const before = this._facts
+    this._facts  = facts
+    for( const d of this._dossiers.values() )
+      if( ( before.get( d.keid ) ?? 0 ) !== ( facts.get( d.keid ) ?? 0 ) )
+        d.resolutionConfidence = this._resolution( d )
+
     // Recognition (Phase 5): two referents the Will has resolved to the *same name* are very
     // likely the same someone — fuse them. Human-mind-like: provisional (two people *can*
     // share a name — it may be wrong) and reversible (the alias entity can be removed);
@@ -394,9 +417,11 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
     // Forgetting (Phase 4): an unidentified blip that has faded out of familiarity is let
     // go — dropped from memory and the persisted entity deleted. A named/resolved entity is
-    // identity-constitutive and kept (it rides the attachment×salience PMA, not forgotten).
+    // identity-constitutive and kept (it rides the attachment×salience PMA, not forgotten),
+    // and so is someone the mind still knows something about: their fact would be left with
+    // nobody to belong to.
     for( const d of [ ...this._dossiers.values() ] )
-      if( d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION ){
+      if( d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get( d.keid ) ){
         this._dossiers.delete( d.keid )
         commands.delete!.push(`ke-${d.keid}`)
       }
@@ -435,7 +460,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // (high familiarity × low resolution); near-zero for strangers (unfamiliar) and for the
     // well-known (resolved). The aggregate is the strongest such case — GoalManager turns a
     // sustained drive into an epistemic "get to know them" goal that resolves as the Will
-    // learns (keid-tagged beliefs raise resolution, lowering the drive — a clean loop).
+    // learns: what it is told about them raises resolution, which lowers the drive.
     let curiosity = 0
     for( const d of this._dossiers.values() )
       curiosity = Math.max( curiosity, d.familiarity * ( 1 - d.resolutionConfidence ) )
@@ -542,9 +567,40 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       metadata: { aliasKeid: alias.keid, canonicalKeid: canon.keid } })
   }
 
-  /** Resolution confidence: a learned name plus repeated encounters identify a referent. */
+  /**
+   * Resolution confidence: a learned name identifies a referent, and so does meeting them
+   * again and knowing something about them. A fact says as much as two meetings.
+   */
   private _resolution( d: KnownEntity ): number {
-    return Math.min( 1, ( d.name ? 0.4 : 0 ) + Math.min( 0.6, d.encounterCount * 0.05 ) )
+    const facts = this._facts.get( d.keid ) ?? 0
+    return Math.min( 1, ( d.name ? 0.4 : 0 ) + Math.min( 0.6, d.encounterCount * 0.05 + facts * 0.1 ) )
+  }
+
+  /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
+  private _known( ref: string ): KnownEntity | undefined {
+    const keid = referentResolver( this._aliases, this._dossiers.values() )( ref )
+    return keid ? this._dossiers.get( keid ) : undefined
+  }
+
+  /**
+   * The someone the mind means by `ref` when it records what it learned of them — or a
+   * new someone, when it has never met who it means.
+   *
+   * Every address the mind is shown belongs to someone already held here, so a lone
+   * reference that finds nobody is a name it has heard, and that is what they are called.
+   * It was taken for an address: an anchor was minted for the word itself, with no name,
+   * so a person known as two was never noticed, and what was felt toward them was let go
+   * on the next tick. An address nobody was met at, with no name, says nothing to hold.
+   */
+  private _meant( ref: string, name: string | undefined, tick: Tick ): KnownEntity | undefined {
+    const held = this._known( ref )
+    if( held ) return held
+    if( name && name.trim().toLowerCase() !== ref.trim().toLowerCase() ) return this._getOrCreate( ref, 'audition', tick )
+    if( ref.includes(':') ) return undefined
+
+    const d = this._getOrCreate( mintReferentId( ref.trim().toLowerCase() ), 'audition', tick )
+    d.name ??= ref.trim()
+    return d
   }
 
   /**

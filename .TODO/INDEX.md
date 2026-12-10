@@ -256,5 +256,5 @@ released in v0.11.0 · designed 2026-07-08 and settled against the engine 2026-1
 
 **2026-12-10 · DESIGNED** · [ONTOLOGY — how a mind comes to know what kind of world it is in](ONTOLOGY.md)
 
-P0 landed, P1–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; §3.1 is fixed, and nothing else from §4 on exists in the engine
+P0 and P1 landed, P2–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; §3.1 and §3.2 are fixed, and of §4 only the `about` of §4.3 exists in the engine
 

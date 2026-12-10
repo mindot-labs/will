@@ -1,5 +1,5 @@
-import { d8 as Will } from '../../will-BaR6p-s1.js';
-import { C as ChannelBridge } from '../../types-fwpUdXzz.js';
+import { d8 as Will } from '../../will-BbDcWjHa.js';
+import { C as ChannelBridge } from '../../types-7XanDU4k.js';
 
 interface WaLikeMessage {
     key: {

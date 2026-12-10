@@ -162,49 +162,118 @@ export function canonicalOf( aliases: ReadonlyMap<string, string>, keid: string 
   }
 }
 
+/** A reference, resolved to the anchor it means — or undefined when it means nobody known. */
+export type Resolver = ( ref: string ) => string | undefined
+
 /**
- * Resolve anything the mind might name — an anchor, a transport address, or a
- * learned name — to the anchor.
+ * Resolve anything the mind might name — an anchor, a transport address, a
+ * learned name, or a private thread — to the anchor.
  *
  * ONE resolver, because there were two and they disagreed:
  * `extractKnownEntities` folded aliases (so the prompt showed one person) while
  * `resolveKnownEntity` did not (so willing a reach-out to that same person could
  * resolve to a keid that had been merged away, and the intention evaporated).
- * Same question, two answers, in the same tick.
+ * Same question, two answers, in the same tick. Facts then had none at all: they
+ * were filed under whatever the model typed, and one person's six facts stood
+ * under their address and their first name, never under them.
  *
- * Name matching stays last and exact. It is the weakest evidence here — two
- * people genuinely can share a name — and the KnownEntityTracker's recognition
- * pass already guards fusing them.
+ * Name matching comes after ids and is exact. It is the weakest evidence here —
+ * two people genuinely can share a name — and the KnownEntityTracker's
+ * recognition pass already guards fusing them.
+ *
+ * A private thread is the one id `## People I Know` shows for a person, so the
+ * mind names people by it. It means them as long as they alone are reached there;
+ * a room is a place with a dossier of its own, and never means who is in it.
+ *
+ * Last, the anchor this address WOULD mint, when it is held: an artifact from before
+ * they carried addresses has the dossiers alone, and minting is deterministic.
+ *
+ * Built once and asked many times; the tables are read on the first question.
  */
-export function resolveKeid(
-  entities: ReadonlyMap<string, EntityLike>,
-  ref:      string,
-): string | undefined {
-  const needle = ref.trim().toLowerCase()
-  if( !needle ) return undefined
+export function referentResolver(
+  aliases: ReadonlyMap<string, string>,
+  known:   Iterable<{ keid: string; name?: string; handles?: readonly Handle[] }>,
+): Resolver {
+  const held    = new Set<string>()
+  const byWord  = new Map<string, string>()
+  const threads = new Map<string, string | null>()   // null: more than one someone there
+  const spelled = new Map<string, string>()
+  let   read    = false
 
-  const aliases = readAliases( entities )
+  const first = ( key: string, keid: string ): void => { if( key && !byWord.has( key ) ) byWord.set( key, keid ) }
+  const readTables = (): void => {
+    read = true
+    for( const k of known ){
+      held.add( k.keid )
+      first( k.keid.toLowerCase(), k.keid )
+      first( k.name?.trim().toLowerCase() ?? '', k.keid )
+      for( const h of k.handles ?? [] ){
+        if( h?.kind === 'room' || typeof h?.keid !== 'string') continue
+        const at = h.keid.toLowerCase()
+        threads.set( at, threads.has( at ) && threads.get( at ) !== k.keid ? null : k.keid )
+      }
+    }
+    for( const alias of aliases.keys() )
+      if( !spelled.has( alias.toLowerCase() ) ) spelled.set( alias.toLowerCase(), alias )
+  }
 
-  // An anchor or an address named directly.
-  const direct = canonicalOf( aliases, ref.trim() )
-  for( const [ , e ] of entities )
-    if( e.type === DOSSIER_TYPE && str( meta( e )['keid'] ) === direct ) return direct
+  return ref => {
+    const raw = ref.trim()
+    if( !raw ) return undefined
+    if( !read ) readTables()
 
-  // Otherwise a keid or a name, case-insensitively, in stable entity order.
+    const direct = canonicalOf( aliases, raw )
+    if( held.has( direct ) ) return direct
+
+    const needle = raw.toLowerCase()
+    const found  = byWord.get( needle ) ?? threads.get( needle )
+    if( found ) return canonicalOf( aliases, found )
+
+    // A known alias whose dossier was absorbed — still a real reference to someone.
+    const alias = spelled.get( needle )
+    if( alias ) return canonicalOf( aliases, alias )
+
+    const minted = canonicalOf( aliases, mintReferentId( raw ) )
+    return held.has( minted ) ? minted : undefined
+  }
+}
+
+/** The resolver over what is in state. State is not read until something is asked. */
+export function resolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolver {
+  let over: Resolver | undefined
+  return ref => ( over ??= referentResolver( readAliases( entities ), dossiersOf( entities ) ) )( ref )
+}
+
+function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ keid: string; name?: string; handles?: readonly Handle[] }> {
   for( const [ , e ] of entities ){
     if( e.type !== DOSSIER_TYPE ) continue
     const m    = meta( e )
     const keid = str( m['keid'] )
     if( !keid ) continue
-    if( keid.toLowerCase() === needle ) return canonicalOf( aliases, keid )
-    if( str( m['name'] )?.toLowerCase() === needle ) return canonicalOf( aliases, keid )
+    const name = str( m['name'] )
+    yield { keid, ...( name ? { name } : {} ), ...( Array.isArray( m['handles'] ) ? { handles: m['handles'] as Handle[] } : {} ) }
   }
+}
 
-  // A known alias whose dossier was absorbed — still a real reference to someone.
-  for( const [ alias, canon ] of aliases )
-    if( alias.toLowerCase() === needle ) return canon
+/** One question of it. To ask several, hold a `resolverOf`. */
+export function resolveKeid( entities: ReadonlyMap<string, EntityLike>, ref: string ): string | undefined {
+  return resolverOf( entities )( ref )
+}
 
-  return undefined
+/**
+ * Who or what something is about, each as the anchor it means and each once, in
+ * the order given. A reference that means nobody yet stays as it was written: it
+ * is tried again later, so a name heard before its owner is met finds them.
+ *
+ * Takes what a model or an old record may hold — a bare string, a list with holes
+ * — and gives undefined for nothing at all, which is the world at large. The mind
+ * itself is never a subject here: what it holds about itself is a self-belief.
+ */
+export function resolveSubjects( refs: unknown, resolve: Resolver ): string[] | undefined {
+  const named = ( Array.isArray( refs ) ? refs : [ refs ] )
+    .filter( ( r ): r is string => typeof r === 'string' && r.trim().length > 0 && r.trim() !== 'agent-self')
+  const about = [ ...new Set( named.map( r => resolve( r ) ?? r.trim() ) ) ]
+  return about.length > 0 ? about : undefined
 }
 
 /** The name the mind has learned for this referent, or undefined — never a placeholder. */

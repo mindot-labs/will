@@ -219,11 +219,11 @@ describe('buildStateCommands — known-entity updates (Phase 2.2)', () => {
     knownEntityUpdates: [ { keid: 'web:42', name: 'Mara', learned: [ 'studies coral reefs' ], feeling: 0.3 } ],
   } as ExecutiveOutputFull )
 
-  it('turns learned facts into keid-tagged social beliefs (pure; effect → integrator)', () => {
+  it('turns learned facts into social beliefs about them (pure; effect → integrator)', () => {
     const log = freshLog(); const summarizer = new ExecutiveSummarizer()
     const { commands, effects } = buildStateCommands( keOutput(), footprintAt( 7 ), emptyState(), makeDeps( log, summarizer ), [] )
 
-    const belief = commands.set!.find( e => e.type === 'belief' && ( e.metadata?.tags as string[] | undefined )?.includes('keid:web:42') )
+    const belief = commands.set!.find( e => e.type === 'belief' && ( e.metadata?.about as string[] | undefined )?.includes('web:42') )
     expect( belief ).toBeDefined()
     expect( belief!.metadata!.category ).toBe('social_belief')
     expect( log.beliefs ).toEqual( [] )            // pure — not applied during the build

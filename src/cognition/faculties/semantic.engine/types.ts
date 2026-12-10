@@ -63,7 +63,61 @@ export interface Belief {
   supportingEpisodes: number
   lastUpdatedAt: Tick
   tags: string[]
+  /**
+   * Who or what it is about: anchors, where the mind has a record of them, else
+   * what it called them. Absent: the world at large, or the mind itself.
+   *
+   * An index and not the content. If it is wrong the mind has misfiled something
+   * it still knows; `statement` is the belief (ONTOLOGY §4.3).
+   */
+  about?: string[]
   /** Bounded trajectory of confidence changes. Max 20 entries; oldest dropped when full.
    *  Becomes a first-class PMM input — the causal story of how a belief formed. */
   history?: BeliefHistoryEntry[]
+}
+
+/**
+ * A stored belief's subjects and tags. Before `about`, a fact carried its subject
+ * as a tag — `keid:` and whatever the model had typed — beside `social` and
+ * `known-entity`, which every fact carried and so told none from another. Those are
+ * read as subjects and not kept, or one belief would name its subject twice and
+ * differently.
+ */
+export function readSubjects( stored: { about?: unknown; tags?: unknown } ): { about?: string[]; tags: string[] } {
+  const tags  = Array.isArray( stored.tags ) ? stored.tags as string[] : []
+  const about = Array.isArray( stored.about )
+    ? stored.about as string[]
+    : tags.filter( t => t.startsWith('keid:') ).map( t => t.slice( 'keid:'.length ) ).filter( Boolean )
+  const marked = tags.includes('known-entity')
+  return {
+    tags: tags.filter( t => !t.startsWith('keid:') && !( marked && ( t === 'known-entity' || t === 'social' ) ) ),
+    ...( about.length > 0 ? { about: [ ...about ] } : {} ),
+  }
+}
+
+/**
+ * A statement without what never changes its meaning: capitals, spacing, and the
+ * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
+ * -5, D-9, < 40) and stays.
+ */
+export function wordingOf( statement: string ): string {
+  return statement.toLowerCase().replace( /[.,;:!…]+(?=\s|$)/g, '').replace( /\s+/g, ' ').trim()
+}
+
+/**
+ * What makes two beliefs one: the same kind of belief, about the same someone or
+ * something, saying the same thing.
+ *
+ * Merging DROPS the incoming statement, and the prompt shows one of two that are the
+ * same, so it is allowed only when that loses nothing. Holding two ways of saying one
+ * thing costs a line; taking two different facts for one costs one of them.
+ *
+ * It used to go by shared tags, and four facts about two people were one. How alike
+ * the words are does not settle it either: overlap reads "is allergic to nuts" and "is
+ * not allergic to nuts" as the same sentence, and "Ines manages Mara" as its own
+ * reverse. Nor does leaving out the small words: "works for Ines" and "works with Ines"
+ * differ in nothing else. (ONTOLOGY P0, P1)
+ */
+export function identityOf( b: Pick<Belief, 'category' | 'statement' | 'about'>, says = wordingOf( b.statement ) ): string {
+  return [ b.category, ...[ ...( b.about ?? [] ) ].sort(), says ].join('\n')
 }
