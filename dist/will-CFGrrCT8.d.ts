@@ -3797,10 +3797,18 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
     private _sessionLogger;
     private _restored;
     /**
+     * Ids of beliefs that arrived and were already held. The executive writes its own
+     * copy of each belief it forms, and that copy must commit with the cycle or not at
+     * all (FN11), so by the time a belief is merged here its copy is in state. Left
+     * there it was read as a belief by everything that reads state, and a restart
+     * brought it back as a second one. Removed on the next react().
+     */
+    private _leftoverCopies;
+    /**
      * Monotonic suffix counter for belief ids. Replaces Math.random() AND the
      * former `Date.now()` component so the same seed+inputs reproduce the same
-     * belief ids on replay (R2). Combined with the id prefix it is unique per
-     * engine instance, which is sufficient for belief ids.
+     * belief ids on replay (R2). Unique per engine instance only: a woken mind
+     * starts again at 0, and _integrateBelief() keeps ids apart from restored ones.
      */
     private _idSeq;
     private _bus;
@@ -3817,16 +3825,21 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
      */
     integrateExecutiveBelief(belief: Belief, tick?: number, cause?: string): void;
     /**
+     * Rehydrate _beliefs from 'belief' entities in state.
+     * Called once on the first tick after a snapshot restore so that beliefs
+     * formed in previous sessions survive a server restart.
+     *
+     * A belief this store held comes back as it was. One it never took in carries no
+     * `lastUpdatedAt`: it is the executive's own copy (see _leftoverCopies), with
+     * whatever number the model typed — 85 has been seen — so it enters the way any
+     * belief does, at what its evidence supports.
+     */
+    private _restoreFromState;
+    /**
      * Evidence-based confidence ceiling.
      * Thin evidence cannot support high confidence regardless of how the executive reasons.
      * Mirrors how scientific confidence scales with replications, not just reasoning quality.
      */
-    /**
-     * Rehydrate _beliefs from 'belief' entities in state.
-     * Called once on the first tick after a snapshot restore so that beliefs
-     * formed in previous sessions survive a server restart.
-     */
-    private _restoreFromState;
     private _capConfidenceByEvidence;
     subscribes(): string[];
     publishes(): CognitiveEventSchema[];
@@ -3864,22 +3877,37 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
      * is why a cap looked necessary. The run says everything the steps did.
      */
     private static _recordHistory;
+    /**
+     * @param stated — the confidence the belief was stated with, before its own
+     * evidence capped it. A repeat moves a belief halfway to what the mind now says of
+     * it: up only as far as ALL the evidence supports, down only when it is said with
+     * less confidence than it is held. Judged by its own one sighting, a fact told
+     * twenty times never moved, and a firm belief fell (0.82 → 0.71) each time it was
+     * seen again and the mind was surer.
+     */
     private _integrateBelief;
     /**
-     * Determines whether two beliefs are similar enough to merge.
+     * Whether an incoming belief is one already held: same category, about the same
+     * someone or something, and saying the same thing.
      *
-     * Primary gate: same category + at least one shared substantive tag.
-     * If tags overlap by ≥ 50%, we trust the category+tag match and skip
-     * text comparison — this prevents Jaccard word-overlap from merging
-     * semantically unrelated beliefs that share filler words.
-     * Weak tag overlap falls back to stop-word-filtered content similarity.
+     * Merging DROPS the incoming statement, so it is allowed only when that loses
+     * nothing. Holding two ways of saying one thing costs a line the prompt's own
+     * de-duplication hides; merging two different facts costs one of them for good.
+     *
+     * It used to go by shared tags, and four facts about two people were one. How
+     * alike the words are does not settle it either: overlap reads "is allergic to
+     * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
+     * Mara" as its own reverse. (ONTOLOGY P0)
      */
     private _shouldMerge;
+    /** Who or what a belief is about, as far as its tags say. */
+    private static _subject;
     /**
-     * Jaccard similarity on content words — stop words stripped before comparison
-     * so common filler ("I", "my", "the", "have") can't drive false merges.
+     * A statement without what never changes its meaning: capitals, spacing, and the
+     * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
+     * -5, D-9, < 40) and stays.
      */
-    private _contentSimilarity;
+    private static _wording;
     /**
      * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
      * executive-integration path. A stored belief is a known prior state: its id
