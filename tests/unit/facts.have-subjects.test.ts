@@ -355,8 +355,8 @@ describe('a belief is hidden only when one in view already says it', () => {
     [ 'words that say little',   'I can do it', 'we would have had that' ],
   ] )('two that differ in %s are both shown', async ( _, a, b ) => {
     const prompt = await inView( belief( a, { confidence: 0.6 } ), belief( b, { confidence: 0.5 } ) )
-    expect( prompt ).toContain( a )
-    expect( prompt ).toContain( b )
+    expect( prompt ).toContain(`${ a } (confidence: 60%)`)      // whole: one may begin with the other
+    expect( prompt ).toContain(`${ b } (confidence: 50%)`)
   } )
 
   it('the same words of another kind are both shown', async () => {
