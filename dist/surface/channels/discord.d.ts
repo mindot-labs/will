@@ -1,5 +1,5 @@
-import { d5 as Will } from '../../will-C9Ege0jp.js';
-import { C as ChannelBridge } from '../../types-Dpd-vOGd.js';
+import { W as Will } from '../../will-DhVFBOY5.js';
+import { C as ChannelBridge } from '../../types--2Tg1xrz.js';
 
 interface DiscordLikeChannel {
     send(content: string): Promise<unknown>;
