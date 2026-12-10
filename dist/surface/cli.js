@@ -2850,6 +2850,7 @@ var TokenTracker = class {
   _emitCostEvents;
   _costWarningThreshold;
   _prices;
+  _providerPrices;
   // All recorded usage for the simulation run
   _usageLog = [];
   // Running totals
@@ -2888,6 +2889,7 @@ var TokenTracker = class {
     this._emitCostEvents = config.emitCostEvents ?? true;
     this._costWarningThreshold = config.costWarningThresholdUsd ?? 0.05;
     this._prices = config.prices;
+    this._providerPrices = config.providerPrices ?? {};
     this._ledgerPath = config.ledgerDir ? `${config.ledgerDir}/token-report.jsonl` : null;
   }
   // ── Public API: record usage ──────────────────────────────
@@ -2896,13 +2898,14 @@ var TokenTracker = class {
    * Called by LLMDirector.call after each completion (src/llm/index.ts).
    */
   recordUsage(usage) {
-    const pricing = resolvePricing(usage.model, this._prices);
+    const pricing = resolvePricing(usage.model, this._providerPrices[usage.provider ?? ""] ?? this._prices);
     const cacheRead = usage.cacheReadTokens ?? 0;
     const cacheWrite = usage.cacheWriteTokens ?? 0;
-    if (!pricing && !_unpricedWarned.has(usage.model)) {
-      _unpricedWarned.add(usage.model);
+    const unpriced = usage.provider ? `${usage.provider}/${usage.model}` : usage.model;
+    if (!pricing && !_unpricedWarned.has(unpriced)) {
+      _unpricedWarned.add(unpriced);
       logger.warn(
-        `[tokens] no price for "${usage.model}" \u2014 reporting cost 0 for it. Supply one via llm.providers.<provider>.prices to get cost telemetry.`
+        `[tokens] no price for "${unpriced}" \u2014 reporting cost 0 for it. Supply one via llm.providers.<provider>.prices to get cost telemetry.`
       );
     }
     const costUsd = pricing ? usage.promptTokens / 1e6 * pricing.input + usage.completionTokens / 1e6 * pricing.output + // `?? fallback` rather than `||`: a stated 0 is a real rate (free cache
@@ -2963,6 +2966,7 @@ var TokenTracker = class {
       // Undefined stays undefined — see TokenUsage.demand. A consumer that
       // coerces this to 0 has silently invented a measurement.
       demand: full.demand,
+      ...full.deliberate !== void 0 ? { deliberate: full.deliberate } : {},
       latencyMs: full.latencyMs,
       ...full.truncated ? { truncated: true } : {}
     };
@@ -3376,6 +3380,7 @@ function matches(rule, meta3) {
   if (rule.attribute !== void 0 && rule.attribute !== meta3.attribute) return false;
   if (rule.process !== void 0 && rule.process !== meta3.process) return false;
   if (rule.function !== void 0 && rule.function !== meta3.function) return false;
+  if (rule.deliberate !== void 0 && rule.deliberate !== meta3.deliberate) return false;
   const bounded = rule.minDemand !== void 0 || rule.maxDemand !== void 0;
   if (bounded) {
     const d = meta3.demand;
@@ -3485,29 +3490,28 @@ function isRetryableError(err) {
   return isRateLimitError(err);
 }
 async function withGate(fn, label, gate = llmGate) {
-  let attempt = 0;
-  while (true) {
+  return withRetry(async () => {
     const release = await gate.acquire();
-    let retryDelay = null;
     try {
-      const result = await fn();
-      return result;
-    } catch (err) {
-      if (isRetryableError(err) && attempt < maxRetries()) {
-        attempt++;
-        const base = baseDelayMs();
-        retryDelay = Math.min(
-          6e4,
-          base * Math.pow(2, attempt) + Math.random() * (base / 2)
-        );
-      } else throw err;
+      return await fn();
     } finally {
       release();
     }
-    logger.warn(
-      `[LLMGate] ${label} transient error \u2014 retry ${attempt}/${maxRetries()} in ${Math.round(retryDelay)}ms  (running=${gate.running} queued=${gate.queued})`
-    );
-    await new Promise((r) => setTimeout(r, retryDelay));
+  }, label);
+}
+async function withRetry(fn, label, mayRetry = () => true) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isRetryableError(err) || attempt >= maxRetries() || !mayRetry(attempt)) throw err;
+      attempt++;
+    }
+    const base = baseDelayMs();
+    const delay = Math.min(6e4, base * Math.pow(2, attempt) + Math.random() * (base / 2));
+    logger.warn(`[LLMGate] ${label} transient error \u2014 retry ${attempt}/${maxRetries()} in ${Math.round(delay)}ms`);
+    await new Promise((r) => setTimeout(r, delay));
   }
 }
 
@@ -3561,16 +3565,16 @@ var KNOWN_PROVIDERS = {
   glm: { wire: "anthropic", baseUrl: "https://api.z.ai/api/anthropic/v1" },
   // ── OpenAI wire ─────────────────────────────────────────────
   openai: { wire: "openai", baseUrl: "https://api.openai.com/v1" },
-  deepseek: { wire: "openai", baseUrl: "https://api.deepseek.com/v1" },
+  deepseek: { wire: "openai", baseUrl: "https://api.deepseek.com/v1", ceilingField: "max_tokens" },
   moonshot: { wire: "openai", baseUrl: "https://api.moonshot.ai/v1" },
   qwen: { wire: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
   xai: { wire: "openai", baseUrl: "https://api.x.ai/v1" },
   minimax: { wire: "openai", baseUrl: "https://api.minimax.io/v1" },
-  mistral: { wire: "openai", baseUrl: "https://api.mistral.ai/v1" },
+  mistral: { wire: "openai", baseUrl: "https://api.mistral.ai/v1", ceilingField: "max_tokens", noStreamOptions: true },
   // Local runtimes. The port is the project default; a host that moved it sets
   // `baseUrl`. Both still want an `apiKey` — any non-empty string will do,
   // since neither checks it.
-  ollama: { wire: "openai", baseUrl: "http://localhost:11434/v1" },
+  ollama: { wire: "openai", baseUrl: "http://localhost:11434/v1", ceilingField: "max_tokens" },
   vllm: { wire: "openai", baseUrl: "http://localhost:8000/v1" },
   // ── Google wire ─────────────────────────────────────────────
   // Gemini also exposes an OpenAI-compatible surface; this client speaks the
@@ -3601,6 +3605,9 @@ function knownWireFor(provider) {
 }
 function defaultBaseFor(provider) {
   return KNOWN_PROVIDERS[provider]?.baseUrl;
+}
+async function resolveApiKey(key) {
+  return typeof key === "function" ? await key() : key;
 }
 function anthropicWireHeaders(provider, apiKey) {
   return {
@@ -3661,6 +3668,24 @@ function foldStreamUsage(acc, u) {
   if (u.cache_creation_input_tokens) acc.cacheWriteTok = u.cache_creation_input_tokens;
   return acc;
 }
+var STREAM_ERROR_STATUS = {
+  invalid_request_error: 400,
+  authentication_error: 401,
+  permission_error: 403,
+  rate_limit_error: 429,
+  api_error: 500,
+  overloaded_error: 529
+};
+function openAITokens(u) {
+  const read = u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_hit_tokens ?? 0;
+  const write = u?.prompt_tokens_details?.cache_write_tokens ?? 0;
+  return {
+    inputTok: Math.max(0, (u?.prompt_tokens ?? 0) - read - write),
+    outputTok: u?.completion_tokens ?? 0,
+    cacheReadTok: read,
+    cacheWriteTok: write
+  };
+}
 var BACKGROUND_DEMAND = 0.1;
 var DEFAULT_CALL_META = { category: "executive", attribute: "master", process: "decision", function: "-" };
 function resolveEndpoint(spec) {
@@ -3689,6 +3714,7 @@ var LLMDirector = class {
   _maxOutputTokens;
   _contextWindow;
   _contextWindows;
+  _providerWindows;
   _apiKey;
   _provider;
   _sessionLogger;
@@ -3712,6 +3738,7 @@ var LLMDirector = class {
     this._maxOutputTokens = config.maxOutputTokens;
     this._contextWindow = config.contextWindow;
     this._contextWindows = config.contextWindows ?? {};
+    this._providerWindows = config.providerWindows ?? {};
     this._apiKey = config.apiKey;
     this._provider = config.provider;
     this._sessionLogger = config.sessionLogger;
@@ -3734,10 +3761,10 @@ var LLMDirector = class {
     }));
   }
   /** The endpoint with what the host declared for its model, when it declared any. */
-  _withRequestFields(ep) {
+  _withRequestFields(ep, over) {
     const table = this._requestFields[ep.provider] ?? {};
     const fields = table[ep.model] ?? Object.entries(table).find(([k]) => normalizeModelKey(k) === normalizeModelKey(ep.model))?.[1];
-    return fields ? { ...ep, requestFields: fields } : ep;
+    return fields || over ? { ...ep, requestFields: { ...fields, ...over } } : ep;
   }
   /**
    * The window and output ceiling of the model THIS call will be routed to —
@@ -3747,7 +3774,7 @@ var LLMDirector = class {
    */
   callLimits(meta3) {
     const ep = meta3 ? this._resolveEndpoint(meta3) : this._defaultEndpoint;
-    const windows = this._contextWindows;
+    const windows = this._providerWindows[ep.provider] ?? this._contextWindows;
     const declared = windows[ep.model] ?? Object.entries(windows).find(([k]) => normalizeModelKey(k) === normalizeModelKey(ep.model))?.[1] ?? (ep === this._defaultEndpoint ? this._contextWindow : void 0);
     return { contextWindow: declared ?? DEFAULT_CONTEXT_WINDOW, maxOutputTokens: ep.maxOutputTokens };
   }
@@ -3780,6 +3807,7 @@ var LLMDirector = class {
       return this._defaultEndpoint;
     }
     try {
+      if (route.requestFields) assertRequestFields({ [provider]: { [route.model]: route.requestFields } });
       return this._withRequestFields(resolveEndpoint({
         provider,
         model: route.model,
@@ -3787,7 +3815,7 @@ var LLMDirector = class {
         baseUrl: route.baseUrl ?? cred.baseUrl,
         wire: cred.wire,
         maxOutputTokens: route.maxOutputTokens ?? this._defaultEndpoint.maxOutputTokens
-      }));
+      }), route.requestFields);
     } catch (err) {
       this._warnRouteOnce(
         `resolve:${provider}`,
@@ -3865,8 +3893,8 @@ var LLMDirector = class {
   // ── Chunk streaming ─────────────────────────────────────────
   /**
    * Stream tokens from the LLM. Calls `onChunk` for each text delta as it
-   * arrives, then returns the full result once the stream is done.
-   * Currently Anthropic only — other providers fall back to a single-chunk call.
+   * arrives, then returns the full result once the stream is done. The Anthropic
+   * and OpenAI wires stream; Google's answers whole, in one chunk.
    */
   async callStream(systemPrompt, userMessage, tick, onChunk, temperature, meta3 = DEFAULT_CALL_META) {
     const start = Date.now();
@@ -3883,20 +3911,25 @@ var LLMDirector = class {
       this._recordCompletion(systemPrompt, userMessage, tick, result2, Date.now() - start, true, ep);
       return result2;
     }
-    const result = await this._chainingFailure(
+    let spoke = false;
+    const say = (chunk) => {
+      spoke = true;
+      onChunk(chunk);
+    };
+    const { result, served } = await this._chainingFailure(
       systemPrompt,
       userMessage,
       tick,
       start,
       ep,
-      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, t) : (async () => {
-        const r = await this._callProvider(ep, systemPrompt, userMessage, t);
-        onChunk(r.text);
-        return r;
-      })())
+      () => this._orDefault(ep, () => !spoke, (at) => withRetry(
+        () => this._withTemperature(at, temperature, (t) => this._stream(at, systemPrompt, userMessage, say, t)),
+        `executive/stream:${meta3.function}`,
+        (made) => !spoke && (at === this._defaultEndpoint || made < 1)
+      ))
     );
-    this._track(result, meta3, tick, Date.now() - start, this._estPromptTokens(systemPrompt, userMessage), ep);
-    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - start, false, ep);
+    this._track(result, meta3, tick, Date.now() - start, this._estPromptTokens(systemPrompt, userMessage), served);
+    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - start, false, served);
     return result;
   }
   /**
@@ -3922,6 +3955,7 @@ var LLMDirector = class {
       // The router's own input, kept alongside its output. Without this the
       // ledger records WHERE a call went and never WHY.
       demand: meta3.demand,
+      ...meta3.deliberate !== void 0 ? { deliberate: meta3.deliberate } : {},
       promptTokens: result.inputTok,
       completionTokens: result.outputTok,
       totalTokens: result.inputTok + result.outputTok,
@@ -4056,6 +4090,73 @@ var LLMDirector = class {
     return getCompletionSource(this._willId)?.nextCompletion(tick, systemPrompt, userMessage);
   }
   async _callAnthropicStream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    let fullText = "";
+    let stopReason;
+    const tokens = { inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0 };
+    await this._readEvents(
+      ep,
+      "Anthropic stream",
+      `${this._resolvedBase(ep)}/messages`,
+      anthropicWireHeaders(ep.provider, await resolveApiKey(ep.apiKey)),
+      {
+        ...ep.requestFields,
+        model: ep.model,
+        max_tokens: ep.maxOutputTokens,
+        ...temperature !== void 0 ? { temperature } : {},
+        stream: true,
+        system: this._systemField(systemPrompt),
+        messages: [{ role: "user", content: userMessage }]
+      },
+      (raw) => {
+        const ev = raw;
+        if (ev.type === "message_start" && ev.message?.usage)
+          foldStreamUsage(tokens, ev.message.usage);
+        else if (ev.type === "content_block_delta" && ev.delta?.text) {
+          fullText += ev.delta.text;
+          onChunk(ev.delta.text);
+        } else if (ev.type === "message_delta") {
+          if (ev.usage) foldStreamUsage(tokens, ev.usage);
+          if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
+        }
+      }
+    );
+    return { text: fullText, ...tokens, ...stopped(stopReason, "max_tokens") };
+  }
+  async _callOpenAIStream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    let text = "";
+    let stopReason;
+    let usage;
+    await this._readEvents(
+      ep,
+      "OpenAI stream",
+      `${this._resolvedBase(ep)}/chat/completions`,
+      { "Content-Type": "application/json", "Authorization": `Bearer ${await resolveApiKey(ep.apiKey)}` },
+      {
+        ...this._openAIBody(ep, systemPrompt, userMessage, temperature),
+        stream: true,
+        // Without this most providers send no usage with a stream, and the call
+        // would be recorded as free.
+        ...KNOWN_PROVIDERS[ep.provider]?.noStreamOptions ? {} : { stream_options: { include_usage: true } }
+      },
+      (raw) => {
+        const ev = raw;
+        const c = ev.choices?.[0];
+        if (c?.delta?.content) {
+          text += c.delta.content;
+          onChunk(c.delta.content);
+        }
+        if (c?.finish_reason) stopReason = c.finish_reason;
+        if (ev.usage) usage = ev.usage;
+      }
+    );
+    return { text, ...openAITokens(usage), ...stopped(stopReason, "length") };
+  }
+  /**
+   * POST, and hand each server-sent event to `onEvent` as it arrives. An error
+   * the provider sends inside the stream is thrown: skipped, it left half a
+   * reply that read as a whole one.
+   */
+  async _readEvents(ep, label, url, headers, body, onEvent) {
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), this._timeoutMs);
     const restartDeadline = () => {
@@ -4064,20 +4165,7 @@ var LLMDirector = class {
     };
     let res;
     try {
-      res = await fetch(`${this._resolvedBase(ep)}/messages`, {
-        method: "POST",
-        headers: anthropicWireHeaders(ep.provider, ep.apiKey),
-        body: JSON.stringify({
-          ...ep.requestFields,
-          model: ep.model,
-          max_tokens: ep.maxOutputTokens,
-          ...temperature !== void 0 ? { temperature } : {},
-          stream: true,
-          system: this._systemField(systemPrompt),
-          messages: [{ role: "user", content: userMessage }]
-        }),
-        signal: controller.signal
-      });
+      res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
     } catch (err) {
       clearTimeout(timer);
       if (controller.signal.aborted)
@@ -4086,19 +4174,11 @@ var LLMDirector = class {
     }
     if (!res.ok) {
       clearTimeout(timer);
-      throw new LLMHttpError("Anthropic stream", res.status, await res.text());
+      throw new LLMHttpError(label, res.status, await res.text());
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let fullText = "";
-    let stopReason;
-    const tokens = {
-      inputTok: 0,
-      outputTok: 0,
-      cacheReadTok: 0,
-      cacheWriteTok: 0
-    };
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -4108,25 +4188,23 @@ var LLMDirector = class {
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
         for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const raw = line.slice(6).trim();
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
           if (raw === "[DONE]") break;
+          let ev;
           try {
-            const ev = JSON.parse(raw);
-            if (ev.type === "message_start" && ev.message?.usage)
-              foldStreamUsage(tokens, ev.message.usage);
-            else if (ev.type === "content_block_delta" && ev.delta?.text) {
-              fullText += ev.delta.text;
-              onChunk(ev.delta.text);
-            } else if (ev.type === "message_delta") {
-              if (ev.usage) foldStreamUsage(tokens, ev.usage);
-              if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
-            }
+            ev = JSON.parse(raw);
           } catch {
+            continue;
           }
+          const error = ev?.error;
+          if (error) throw new LLMHttpError(label, STREAM_ERROR_STATUS[error.type ?? ""] ?? 500, raw);
+          onEvent(ev);
         }
       }
     } catch (err) {
+      reader.cancel().catch(() => {
+      });
       if (controller.signal.aborted)
         throw new Error(`LLM stream to ${ep.provider} stalled \u2014 no data for ${this._timeoutMs}ms`);
       throw err;
@@ -4134,7 +4212,6 @@ var LLMDirector = class {
       clearTimeout(timer);
       reader.releaseLock();
     }
-    return { text: fullText, ...tokens, ...stopped(stopReason, "max_tokens") };
   }
   /**
    * Call the LLM directly via fetch — no SDK, no middleware.
@@ -4154,17 +4231,56 @@ var LLMDirector = class {
       this._recordCompletion(systemPrompt, userMessage, tick, result2, Date.now() - llmStart, true, ep);
       return result2;
     }
-    const result = await this._chainingFailure(systemPrompt, userMessage, tick, llmStart, ep, () => withGate(
-      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, () => {
-      }, t) : this._callProvider(ep, systemPrompt, userMessage, t)),
-      `executive/direct:${meta3.function}`,
-      // A reply to a waiting person takes the reserved lane; everything the
-      // mind is doing for itself shares the general one. See `gateFor`.
-      gateFor(meta3.function)
-    ));
-    this._track(result, meta3, tick, Date.now() - llmStart, this._estPromptTokens(systemPrompt, userMessage), ep);
-    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, ep);
+    const { result, served } = await this._chainingFailure(
+      systemPrompt,
+      userMessage,
+      tick,
+      llmStart,
+      ep,
+      () => this._orDefault(ep, () => true, (at) => withGate(
+        () => this._withTemperature(at, temperature, (t) => at.wire === "anthropic" ? this._callAnthropicStream(at, systemPrompt, userMessage, () => {
+        }, t) : this._callProvider(at, systemPrompt, userMessage, t)),
+        `executive/direct:${meta3.function}`,
+        // A reply to a waiting person takes the reserved lane; everything the
+        // mind is doing for itself shares the general one. See `gateFor`.
+        gateFor(meta3.function)
+      ))
+    );
+    this._track(result, meta3, tick, Date.now() - llmStart, this._estPromptTokens(systemPrompt, userMessage), served);
+    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, served);
     return result;
+  }
+  /**
+   * Make a call where it was routed, or at the Will's default model when that
+   * place cannot answer: down past its retries, a model retired, a key refused.
+   * A route is a preference, and a mind must not fall silent for one. The
+   * endpoint that answered is returned, because the record and the bill say
+   * what happened and not what was meant to.
+   *
+   * The default failing too fails the call, as it would with no router. A route
+   * to the default's own model moves only when its request was refused (400): the
+   * fields it adds are what differs, and a busy provider is busy for both.
+   */
+  async _orDefault(ep, mayMove, call) {
+    try {
+      return { result: await call(ep), served: ep };
+    } catch (err) {
+      const home = this._defaultEndpoint;
+      const same = ep.provider === home.provider && ep.model === home.model && ep.baseUrl === home.baseUrl && !(err instanceof LLMHttpError && err.status === 400);
+      if (ep === home || same || !mayMove()) throw err;
+      logger.warn(
+        `[llm.routing] ${ep.provider}/${ep.model} could not answer \u2014 using the default model, ${home.provider}/${home.model}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return { result: await call(home), served: home };
+    }
+  }
+  /** Stream a reply on whichever wire it goes; one that cannot stream answers in one chunk. */
+  async _stream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    if (ep.wire === "anthropic") return this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, temperature);
+    if (ep.wire === "openai") return this._callOpenAIStream(ep, systemPrompt, userMessage, onChunk, temperature);
+    const r = await this._callProvider(ep, systemPrompt, userMessage, temperature);
+    onChunk(r.text);
+    return r;
   }
   /**
    * Make a call with its temperature, or without one where the model takes none.
@@ -4209,12 +4325,12 @@ var LLMDirector = class {
    * after _timeoutMs and surfaced as a clear error instead of hanging forever.
    * Mirrors the embedder hardening in vector.embedder.ts.
    */
-  async _fetchWithTimeout(url, init) {
+  async _fetchWithTimeout(ep, url, init) {
     try {
       return await fetch(url, { ...init, signal: AbortSignal.timeout(this._timeoutMs) });
     } catch (err) {
       if (err instanceof Error && err.name === "TimeoutError")
-        throw new Error(`LLM request to ${this._provider} timed out after ${this._timeoutMs}ms`);
+        throw new Error(`LLM request to ${ep.provider} timed out after ${this._timeoutMs}ms`);
       throw err;
     }
   }
@@ -4237,9 +4353,9 @@ var LLMDirector = class {
       system: this._systemField(systemPrompt),
       messages: [{ role: "user", content: userMessage }]
     };
-    const res = await this._fetchWithTimeout(`${this._resolvedBase(ep)}/messages`, {
+    const res = await this._fetchWithTimeout(ep, `${this._resolvedBase(ep)}/messages`, {
       method: "POST",
-      headers: anthropicWireHeaders(ep.provider, ep.apiKey),
+      headers: anthropicWireHeaders(ep.provider, await resolveApiKey(ep.apiKey)),
       body: JSON.stringify(body)
     });
     if (!res.ok)
@@ -4254,22 +4370,25 @@ var LLMDirector = class {
       ...stopped(data.stop_reason, "max_tokens")
     };
   }
-  async _callOpenAI(ep, systemPrompt, userMessage, temperature) {
-    const body = {
+  _openAIBody(ep, systemPrompt, userMessage, temperature) {
+    return {
       ...ep.requestFields,
       model: ep.model,
-      max_completion_tokens: ep.maxOutputTokens,
+      [KNOWN_PROVIDERS[ep.provider]?.ceilingField ?? "max_completion_tokens"]: ep.maxOutputTokens,
       ...temperature !== void 0 ? { temperature } : {},
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userMessage }
       ]
     };
-    const res = await this._fetchWithTimeout(`${this._resolvedBase(ep)}/chat/completions`, {
+  }
+  async _callOpenAI(ep, systemPrompt, userMessage, temperature) {
+    const body = this._openAIBody(ep, systemPrompt, userMessage, temperature);
+    const res = await this._fetchWithTimeout(ep, `${this._resolvedBase(ep)}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Bearer ${ep.apiKey}`
+        "Authorization": `Bearer ${await resolveApiKey(ep.apiKey)}`
       },
       body: JSON.stringify(body)
     });
@@ -4278,8 +4397,7 @@ var LLMDirector = class {
     const data = await res.json(), text = data.choices[0]?.message?.content ?? "";
     return {
       text,
-      inputTok: data.usage.prompt_tokens,
-      outputTok: data.usage.completion_tokens,
+      ...openAITokens(data.usage),
       ...stopped(data.choices[0]?.finish_reason, "length")
     };
   }
@@ -4294,12 +4412,13 @@ var LLMDirector = class {
       }
     };
     const res = await this._fetchWithTimeout(
+      ep,
       `${this._resolvedBase(ep)}/models/${ep.model}:generateContent`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": ep.apiKey
+          "x-goog-api-key": await resolveApiKey(ep.apiKey)
         },
         body: JSON.stringify(body)
       }
@@ -4307,11 +4426,15 @@ var LLMDirector = class {
     if (!res.ok)
       throw new LLMHttpError("Google API", res.status, await res.text());
     const data = await res.json();
+    const used = data.usageMetadata, cached = used?.cachedContentTokenCount ?? 0;
     const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
     return {
       text,
-      inputTok: data.usageMetadata?.promptTokenCount ?? 0,
-      outputTok: data.usageMetadata?.candidatesTokenCount ?? 0,
+      // Google counts cached input inside the prompt, and leaves thinking out of
+      // the answer's count though it bills it as output.
+      inputTok: Math.max(0, (used?.promptTokenCount ?? 0) - cached),
+      outputTok: (used?.candidatesTokenCount ?? 0) + (used?.thoughtsTokenCount ?? 0),
+      cacheReadTok: cached,
       ...stopped(data.candidates?.[0]?.finishReason, "MAX_TOKENS")
     };
   }
@@ -5118,7 +5241,7 @@ var OpenAICompatibleEmbedder = class {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...this._apiKey ? { "Authorization": `Bearer ${this._apiKey}` } : {}
+          ...this._apiKey ? { "Authorization": `Bearer ${await resolveApiKey(this._apiKey)}` } : {}
         },
         body: JSON.stringify({
           model: this.modelName,
@@ -16908,7 +17031,8 @@ ${this._facetReasoningHistory.join("\n")}` : "";
         process: "ideation",
         function: reportFocus.function ?? "-",
         scope: this.facetId,
-        demand: processSelection.effortScore
+        demand: processSelection.effortScore,
+        deliberate: true
       };
       const { message: ideationUserMessage } = fitToBudget(this._callView(ideationMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
         context: execContext,
@@ -16946,7 +17070,8 @@ ${this._facetReasoningHistory.join("\n")}` : "";
       // in the by-function cost breakdown. The typed axes caught it.
       function: reportFocus.function ?? "-",
       scope: this.facetId,
-      demand: processSelection.effortScore
+      demand: processSelection.effortScore,
+      deliberate: processSelection.process === "deliberate"
     };
     const fitted = fitToBudget(this._callView(facetMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
       context: execContext,
@@ -17772,6 +17897,7 @@ var ExecutiveEngine = class extends AsyncEngine {
    */
   _buildDirector(model) {
     const provider = this._requireProvider();
+    const entry = this._llm?.credentials?.[provider];
     return new LLMDirector({
       willId: this._willId,
       model,
@@ -17781,11 +17907,11 @@ var ExecutiveEngine = class extends AsyncEngine {
       // ANTHROPIC_API_KEY for every provider, so a Will pointed elsewhere sent
       // Anthropic's key to a stranger. This one can only ever read the key
       // belonging to the provider actually configured.
-      apiKey: this._llm?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv(provider) ?? "",
+      apiKey: this._llm?.apiKey ?? entry?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv(provider) ?? "",
       provider,
       // Optional base-URL override (e.g. Ollama / Azure / self-hosted). Unset →
       // the director uses the provider's official endpoint.
-      baseUrl: this._llm?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
+      baseUrl: this._llm?.baseUrl ?? entry?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
       timeoutMs: this._llm?.timeoutMs ?? (process.env.WILL_LLM_TIMEOUT_MS ? parseInt(process.env.WILL_LLM_TIMEOUT_MS) : void 0),
       sessionLogger: this._sessionLogger,
       mock: this._testMode,
@@ -17802,10 +17928,11 @@ var ExecutiveEngine = class extends AsyncEngine {
       ...this._llm?.router ? { router: this._llm.router } : {},
       // Dialect for the default provider — required for anything outside the
       // known set, so the engine never guesses how to talk to an endpoint.
-      ...this._llm?.wire ? { wire: this._llm.wire } : {},
+      ...this._llm?.wire ?? entry?.wire ? { wire: this._llm?.wire ?? entry.wire } : {},
       // What fits a call — host-declared, matched per routed model (LOSSLESS P5a).
       ...this._llm?.contextWindow ? { contextWindow: this._llm.contextWindow } : {},
       ...this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {},
+      ...this._llm?.providerWindows ? { providerWindows: this._llm.providerWindows } : {},
       // What the host adds to each model's requests, in the provider's own words.
       ...this._llm?.requestFields ? { requestFields: this._llm.requestFields } : {}
     });
@@ -18205,7 +18332,7 @@ var ExecutiveEngine = class extends AsyncEngine {
     let ideationCandidates;
     if (processSelection.process === "deliberate" && this._llmDirector) {
       const ideationStart = wallClock();
-      const ideationMeta = { category: "executive", attribute: "master", process: "ideation", function: "-", demand: processSelection.effortScore };
+      const ideationMeta = { category: "executive", attribute: "master", process: "ideation", function: "-", demand: processSelection.effortScore, deliberate: true };
       const { message: ideationUserMessage } = fitToBudget(this._callView(ideationMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
         context: execContext,
         state,
@@ -18237,7 +18364,7 @@ var ExecutiveEngine = class extends AsyncEngine {
       process: processSelection.process,
       candidateCount: ideationCandidates?.length ?? 0
     });
-    const masterMeta = { category: "executive", attribute: "master", process: "decision", function: "-", demand: processSelection.effortScore };
+    const masterMeta = { category: "executive", attribute: "master", process: "decision", function: "-", demand: processSelection.effortScore, deliberate: processSelection.process === "deliberate" };
     const fitted = fitToBudget(this._callView(masterMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
       context: execContext,
       state,
@@ -27458,13 +27585,22 @@ function providerRequestFields(providers) {
     if (entry?.requestFields) out[name] = entry.requestFields;
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function byProvider(providers, field) {
+  const out = {};
+  for (const [name, entry] of Object.entries(providers ?? {})) {
+    const value = entry?.[field];
+    if (value) out[name] = value;
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
 function providerCredentials(providers) {
   const out = {};
   for (const [name, entry] of Object.entries(providers)) {
     if (!entry?.apiKey) continue;
     out[name] = {
       apiKey: entry.apiKey,
-      ...entry.baseUrl ? { baseUrl: entry.baseUrl } : {}
+      ...entry.baseUrl ? { baseUrl: entry.baseUrl } : {},
+      ...entry.wire ? { wire: entry.wire } : {}
     };
   }
   return out;
@@ -27629,6 +27765,7 @@ function _constructCognition({ simulation, willId, config, randomSeed, executive
     // (it never enters state), so this can differ run to run without touching
     // determinism.
     prices: mergeProviderPrices(config.llm?.providers),
+    providerPrices: byProvider(config.llm?.providers, "prices") ?? {},
     emitCostEvents: true,
     costWarningThresholdUsd: 0.02,
     // Records reach the consumer via TokenTracker.onRecord → the stem bridges
@@ -27681,6 +27818,7 @@ function _constructCognition({ simulation, willId, config, randomSeed, executive
     ...config.llm,
     ...config.llm.providers ? { credentials: providerCredentials(config.llm.providers) } : {},
     ...mergeProviderWindows(config.llm.providers) ? { contextWindows: mergeProviderWindows(config.llm.providers) } : {},
+    ...byProvider(config.llm.providers, "contextWindows") ? { providerWindows: byProvider(config.llm.providers, "contextWindows") } : {},
     ...requestFields ? { requestFields } : {},
     router: chainRouters(config.llm.router, roleRouter)
   } : roleRouter ? { router: roleRouter } : null;
