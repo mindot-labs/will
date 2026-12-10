@@ -20,6 +20,10 @@
   a true record was reported as diverging. A recall now reads and marks in the
   step that chains it: `semanticQuery` takes that work as an optional third
   argument.
+- **A quick answer to an escalation is no longer lost.** Answers were applied
+  before new asks were raised, so a yes given in the same tick as its ask found
+  nothing to answer: it was dropped, and the act was refused as unanswered when
+  its hold ran out. The answer now waits for the ask.
 
 ## 0.11.0 — 2026-11-09 · the mind is given the whole, and can prove what it did with it
 

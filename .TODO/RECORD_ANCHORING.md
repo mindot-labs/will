@@ -368,8 +368,8 @@ bites: it reads the episode store and marks what it surfaced, and each mark
 changes the strength the next recall shows. `EpisodicConsolidator.semanticQuery`
 takes that work as its third argument and runs it as the answer lands. Done
 after the `await`, as it was until 2026-12-10, a mind on a busy machine could
-read the store before or after another recall's marks, and about one true
-record in eight failed to replay under load
+read the store before or after another recall's marks, and a true record could
+fail to replay (6 runs of 48 with 16 at once)
 (`tests/unit/recall.landing.test.ts`).
 
 The sources the replay registers are the existing seams. The completion,
