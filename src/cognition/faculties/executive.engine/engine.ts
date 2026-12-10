@@ -72,7 +72,7 @@ import {
 import { LLMDirector } from '#llm/index'
 import { MOCK_PROVIDER, MOCK_MODEL } from '#llm/index'
 import { getCompletionSource } from '#core/completion.recorder'
-import { providerKeyFromEnv, type LLMProvider, type LLMCallMeta, type ProviderCredential, type LLMWire } from '#llm/index'
+import { providerKeyFromEnv, type LLMProvider, type LLMCallMeta, type ProviderCredential, type LLMWire, type RequestFieldsTable } from '#llm/index'
 import type { ModelRouter } from '#llm/routing'
 import { buildFallbackOutput, parseResponse } from '#faculties/executive.engine/parser'
 import { selectProcess, ideationTemperature, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
@@ -192,7 +192,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
    */
   private _modelId: string | null = null
   /** Per-Will LLM transport overrides (config.llm) — env fallbacks apply per field. */
-  private _llm: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number> } | null = null
+  private _llm: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null = null
   private _workingMemory: WorkingMemory | null = null
   private _goalManager: GoalManager | null = null
   private _episodicConsolidator: EpisodicConsolidator | null = null
@@ -404,7 +404,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
   get modelId(): string | null { return this._modelId }
 
   /** Per-Will LLM transport overrides (config.llm). Set before the first tick. */
-  set llm( c: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number> } | null ){ this._llm = c }
+  set llm( c: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null ){ this._llm = c }
 
   // ── Public surface ─────────────────────────────────────────
 
@@ -507,6 +507,8 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       // What fits a call — host-declared, matched per routed model (LOSSLESS P5a).
       ...( this._llm?.contextWindow  ? { contextWindow:  this._llm.contextWindow  } : {} ),
       ...( this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {} ),
+      // What the host adds to each model's requests, in the provider's own words.
+      ...( this._llm?.requestFields  ? { requestFields:  this._llm.requestFields  } : {} ),
     } )
   }
 

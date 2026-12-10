@@ -107,6 +107,9 @@ export async function checkIdentityCoherence(
   }
 
   const issues = parseIssues( text )
+  // No verdict is not a clean one: an answer cut short, refused or spent on
+  // thinking used to pass as a persona with nothing wrong with it.
+  if( !issues ) return { ok: true, ran: false, issues: [], raw: `review gave no verdict: ${ text.slice( 0, 200 ) || '(empty)' }` }
   return { ok: !issues.some( i => i.severity === 'error'), ran: true, issues, raw: text }
 }
 
@@ -125,7 +128,8 @@ export async function reviewIdentityCoherence(
   const director = new LLMDirector({
     willId:          opts.willId ?? 'identity-coherence',
     model,
-    maxOutputTokens: 512,
+    // A ceiling, not a cost. 512 left no room for a model that thinks first.
+    maxOutputTokens: 4096,
     // Provider-agnostic key only — the old chain ended at ANTHROPIC_API_KEY,
     // so a Will pointed at another vendor would have sent it an Anthropic key.
     apiKey:          process.env.WILL_LLM_API_KEY ?? '',
@@ -141,16 +145,17 @@ export async function reviewIdentityCoherence(
 
 // ── parsing ────────────────────────────────────────────────────
 
-function parseIssues( text: string ): CoherenceIssue[] {
+/** The review's issues, or null when the text holds no verdict. */
+function parseIssues( text: string ): CoherenceIssue[] | null {
   const start = text.indexOf('{')
   const end   = text.lastIndexOf('}')
-  if( start < 0 || end <= start ) return []
+  if( start < 0 || end <= start ) return null
 
   let obj: { issues?: unknown }
   try { obj = JSON.parse( text.slice( start, end + 1 ) ) }
-  catch { return [] }
+  catch { return null }
 
-  if( !Array.isArray( obj.issues ) ) return []
+  if( !Array.isArray( obj.issues ) ) return null
 
   const out: CoherenceIssue[] = []
   for( const raw of obj.issues ){
