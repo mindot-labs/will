@@ -43,11 +43,16 @@ describe('identity coherence (LLM review)', () => {
     expect( r.issues ).toEqual( [] )
   } )
 
-  it('is robust to malformed output (no crash, no false issues)', async () => {
-    const r = await checkIdentityCoherence( { identity: identity() }, textReviewer('not json at all') )
-    expect( r.ran ).toBe( true )
-    expect( r.ok ).toBe( true )
-    expect( r.issues ).toEqual( [] )
+  it('an answer with no verdict in it is not a clean review', async () => {
+    // Empty is what a model that spent its whole ceiling on thinking sends, and
+    // what one that refused does. Each used to pass as a persona with no faults.
+    for( const text of [ 'not json at all', '', '{"issues":[{"sev', '{"verdict":"fine"}' ] ){
+      const r = await checkIdentityCoherence( { identity: identity() }, textReviewer( text ) )
+      expect( r.ran, text ).toBe( false )
+      expect( r.ok, text ).toBe( true )          // advisory: it never blocks creation
+      expect( r.issues, text ).toEqual( [] )
+      expect( r.raw, text ).toContain('no verdict')
+    }
   } )
 
   it('fails open when the reviewer throws (ran=false, never blocks creation)', async () => {

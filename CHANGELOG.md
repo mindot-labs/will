@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A host says what to add to a model's requests.** `llm.providers.<name>
+  .requestFields`, by model id, in the provider's own words: how long it thinks
+  before it answers, most of all. They follow the model, not the Will, because
+  one Claude model's way of switching thinking off is an error on every other.
+  They are on the completion's record. A field the engine writes is refused when
+  the Will is built.
+- **A model that takes no temperature still deliberates.** Newer models (Claude
+  since Opus 4.7) refuse any sampling temperature, and the propose pass sends
+  one. The refusal was swallowed, so on those models a Will never had options to
+  weigh and nothing said so. The engine now learns it from the first refusal and
+  calls without one, and a propose pass that fails is logged. On those models
+  the `creativity` trait no longer widens the options; the prompt still asks
+  for them.
+- **A persona review with no verdict is not a clean one.** An answer that was
+  empty, cut short or refused counted as a review that found nothing. It now
+  reports `ran: false`, and its ceiling leaves room for a model that thinks.
+- **A provider's safety refusal is logged**, where it was an empty answer.
+
 - **Storage keeps the last few snapshots, not every one.** Every persist wrote
   the whole mind to a new file and nothing deleted the old ones: an always-awake
   Will added about 1,700 a day, over 1 GB. The last `maxPersistedSnapshots`

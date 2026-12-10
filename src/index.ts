@@ -81,6 +81,8 @@ export {
   type LLMWire,
   type LLMCallMeta,
   type ProviderCredential,
+  type RequestFields,
+  type RequestFieldsTable,
 } from '#llm/index'
 
 // External transport — the unified bidirectional envelope channel between a Will

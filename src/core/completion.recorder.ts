@@ -22,6 +22,8 @@ export interface LLMCompletionRecord {
   provider: string
   model: string
   maxOutputTokens: number
+  /** What the host added to the request for this model, when it did. */
+  requestFields?: Record<string, unknown>
   systemPrompt: string
   userMessage: string
   text: string

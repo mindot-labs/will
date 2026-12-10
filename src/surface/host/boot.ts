@@ -138,7 +138,7 @@ async function preflightLLM( anatomy: string ): Promise<void> {
   const model = process.env.WILL_LLM_MODEL
   if( !model ){
     console.error(`[will] WILL_LLM_MODEL is not set. The engine has no default model —`)
-    console.error('[will] pick one for your provider (e.g. WILL_LLM_MODEL=claude-sonnet-4-5-20250929).')
+    console.error('[will] pick one for your provider (e.g. WILL_LLM_MODEL=claude-sonnet-5-5).')
     process.exit( 2 )
   }
 

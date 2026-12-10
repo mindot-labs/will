@@ -16,6 +16,7 @@
  * prompt-building, decision call (with its own streaming/logging), and parsing.
  */
 
+import { logger } from '#core/logger'
 import type { LLMDirector, LLMCallMeta } from '#llm/index'
 import type { IdeationCandidate } from '#faculties/executive.engine/types'
 import { parseIdeation } from '#faculties/executive.engine/parser'
@@ -54,7 +55,11 @@ export async function proposeCandidates( params: ProposeParams ): Promise<Ideati
     const candidates = parseIdeation( result.text ).candidates
     return candidates.length > 0 ? candidates : undefined
   }
-  catch {
-    return undefined  // degrade to System 1 — never let a flaky propose pass break a tick
+  catch( err ){
+    // Degrade to System 1: a flaky propose pass must never break a tick. But say
+    // so: a model that refuses this call every time is a mind that has stopped
+    // deliberating, and swallowing it made that look like nothing at all.
+    logger.warn(`[executive] propose pass failed, deciding without options: ${ err instanceof Error ? err.message : String( err ) }`)
+    return undefined
   }
 }
