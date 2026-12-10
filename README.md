@@ -575,6 +575,7 @@ Traits seed the PersonaPrior as a *starting disposition*, not a fixed personalit
 | `llm.router` | — | `NULL_ROUTER` | A `ModelRouter` choosing a model per call from the call's attribution and `demand`. Chains ahead of the compiled role map. See [Different models for different thinking](#different-models-for-different-thinking) |
 | `persistentMemory` | ✅ | — | Persist snapshots so beliefs/goals/narrative survive restarts |
 | `snapshotInterval` | ✅ | — | Ticks between in-memory snapshots |
+| `maxPersistedSnapshots` | — | `5` | How many persisted snapshots to keep. Older ones are deleted once a newer one is written, so a mind that runs for months takes the space of a few. `Infinity` keeps every one. See [What storage keeps](#what-storage-keeps) |
 | `profile` | — | `null` | World profile preset (effectors + environment context). Merged with `allowedGenericEffectors` |
 | `allowedGenericEffectors` | — | `null` | Comms effectors to grant (`listen`/`talk`/`text`/`gesture`/`broadcast`). None by default |
 | `initialGoals` | — | `[]` | Goals seeded before tick 1. Omit to let the Will derive its own |
@@ -584,9 +585,18 @@ Traits seed the PersonaPrior as a *starting disposition*, not a fixed personalit
 | `maxTicks` | — | `0` | Stop after N ticks. `0` = run forever |
 | `randomSeed` / `clock` | — | wall-time | Set both for deterministic record-and-replay runs |
 | `transport` | — | — | Prebuilt `ExternalTransport` for the host-peer delivery path (else outbox polling) |
-| `snapshotStorage` | — | filesystem | Custom `StorageAdapter` (e.g. Postgres) for stateless deployments |
+| `snapshotStorage` | — | filesystem | Custom `StorageAdapter` (e.g. Postgres) for stateless deployments. Without a `delete` method every snapshot is kept |
 | `vectorMemoryAdapter` / `disableVectorMemory` | — | env HNSW | Inject a vector store (e.g. pgvector), or turn semantic memory off |
 | `testMode` | — | `false` | Mock LLM — zero cost, deterministic. For tests / playground |
+
+### What storage keeps
+
+Each persist writes the whole mind to `snapshot-<tick>.json` and then points `latest.json` at it. The last `maxPersistedSnapshots` stay and older ones are deleted, in an order that is safe to interrupt anywhere: the new snapshot is named in `kept.json`, written, pointed at, and only then is the oldest deleted. A crash before the pointer moves resumes from the previous snapshot, and the next run deletes whatever the crash left behind.
+
+Two things are never deleted:
+
+- **A mind that could not be loaded.** If `latest.json` or its snapshot cannot be read, the Will starts blank and keeps its own count. The old snapshots stay until you remove them; to go back to one, stop the Will and point `latest.json` at it (`{"path":"…/snapshot-00020005.json","tick":20005}`).
+- **Snapshots written by 0.11 or earlier.** `kept.json` does not name them. Nothing reads them, so with the Will stopped you can delete all but the one `latest.json` names.
 
 ---
 

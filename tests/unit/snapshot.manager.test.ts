@@ -206,6 +206,9 @@ describe('SnapshotManager — only the last few persisted snapshots are kept', (
       const storage = new MemoryStorage()
       await persist( manager( storage, limit ), [ 1, 2, 3, 4, 5, 6, 7, 8 ] )
       expect( kept( storage ) ).toEqual( left )
+      // kept.json is as bounded as what it names: the last few, and the one it was about to delete.
+      const named = storage.files.get('/snaps/kept.json')
+      expect( named === undefined ? 0 : JSON.parse( named ).ticks.length ).toBe( limit === Infinity ? 0 : left.length + 1 )
     }
   } )
 
