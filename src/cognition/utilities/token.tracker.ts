@@ -224,6 +224,8 @@ export interface TokenUsage {
    * confidence under exactly the analysis this exists to enable.
    */
   demand?: number
+  /** Whether the mind chose to deliberate. Absent where no such choice was made. */
+  deliberate?: boolean
 
   // ── 5-axis cost attribution ──────────────────────────────
   category:  LLMCallCategory
@@ -270,6 +272,12 @@ export interface TokenTrackerConfig {
    * fallback table. Omitted ⇒ fallback only.
    */
   prices?: PriceTable
+  /**
+   * The same prices by provider. One that states its own is priced from them and
+   * nothing else: two vendors serve one model at very different prices, and a
+   * model it left out is unpriced, not somebody else's price.
+   */
+  providerPrices?: Partial<Record<string, PriceTable>>
   /** Whether to emit cost events */
   emitCostEvents?: boolean
   /** Cost threshold for warning events */
@@ -290,6 +298,7 @@ export class TokenTracker implements SimulationEngine {
   private _emitCostEvents: boolean
   private _costWarningThreshold: number
   private _prices: PriceTable | undefined
+  private _providerPrices: Partial<Record<string, PriceTable>>
 
   // All recorded usage for the simulation run
   private _usageLog: TokenUsage[] = []
@@ -335,6 +344,7 @@ export class TokenTracker implements SimulationEngine {
     this._emitCostEvents        = config.emitCostEvents        ?? true
     this._costWarningThreshold  = config.costWarningThresholdUsd ?? 0.05
     this._prices                = config.prices
+    this._providerPrices        = config.providerPrices ?? {}
     this._ledgerPath = config.ledgerDir ? `${config.ledgerDir}/token-report.jsonl` : null
   }
 
@@ -345,16 +355,17 @@ export class TokenTracker implements SimulationEngine {
    * Called by LLMDirector.call after each completion (src/llm/index.ts).
    */
   recordUsage( usage: RecordUsageInput ): void {
-    const pricing    = resolvePricing( usage.model, this._prices )
+    const pricing    = resolvePricing( usage.model, this._providerPrices[ usage.provider ?? '' ] ?? this._prices )
     const cacheRead  = usage.cacheReadTokens  ?? 0
     const cacheWrite = usage.cacheWriteTokens ?? 0
 
-    // No price ⇒ cost 0 and `priced: false`. Warn once per model id so an
+    // No price ⇒ cost 0 and `priced: false`. Warn once per provider and model so an
     // unconfigured provider is visible without flooding the log.
-    if( !pricing && !_unpricedWarned.has( usage.model ) ){
-      _unpricedWarned.add( usage.model )
+    const unpriced = usage.provider ? `${ usage.provider }/${ usage.model }` : usage.model
+    if( !pricing && !_unpricedWarned.has( unpriced ) ){
+      _unpricedWarned.add( unpriced )
       logger.warn(
-        `[tokens] no price for "${usage.model}" — reporting cost 0 for it. ` +
+        `[tokens] no price for "${unpriced}" — reporting cost 0 for it. ` +
         `Supply one via llm.providers.<provider>.prices to get cost telemetry.`
       )
     }
@@ -433,6 +444,7 @@ export class TokenTracker implements SimulationEngine {
       // Undefined stays undefined — see TokenUsage.demand. A consumer that
       // coerces this to 0 has silently invented a measurement.
       demand:        full.demand,
+      ...( full.deliberate !== undefined ? { deliberate: full.deliberate } : {} ),
       latencyMs:     full.latencyMs,
       ...( full.truncated ? { truncated: true } : {} ),
     }

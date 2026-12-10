@@ -2235,8 +2235,8 @@ var AccessGrants = class {
     this._granted.delete(name);
   }
   /** Replace the entire grant set (runtime reconfiguration). */
-  setAllowed(names) {
-    this._granted = new Set((names ?? []).filter((n) => EXPLICIT_EFFECTORS.has(n)));
+  setAllowed(names2) {
+    this._granted = new Set((names2 ?? []).filter((n) => EXPLICIT_EFFECTORS.has(n)));
   }
   /** The currently granted explicit effectors. */
   granted() {
@@ -2850,6 +2850,7 @@ var TokenTracker = class {
   _emitCostEvents;
   _costWarningThreshold;
   _prices;
+  _providerPrices;
   // All recorded usage for the simulation run
   _usageLog = [];
   // Running totals
@@ -2888,6 +2889,7 @@ var TokenTracker = class {
     this._emitCostEvents = config.emitCostEvents ?? true;
     this._costWarningThreshold = config.costWarningThresholdUsd ?? 0.05;
     this._prices = config.prices;
+    this._providerPrices = config.providerPrices ?? {};
     this._ledgerPath = config.ledgerDir ? `${config.ledgerDir}/token-report.jsonl` : null;
   }
   // ── Public API: record usage ──────────────────────────────
@@ -2896,13 +2898,14 @@ var TokenTracker = class {
    * Called by LLMDirector.call after each completion (src/llm/index.ts).
    */
   recordUsage(usage) {
-    const pricing = resolvePricing(usage.model, this._prices);
+    const pricing = resolvePricing(usage.model, this._providerPrices[usage.provider ?? ""] ?? this._prices);
     const cacheRead = usage.cacheReadTokens ?? 0;
     const cacheWrite = usage.cacheWriteTokens ?? 0;
-    if (!pricing && !_unpricedWarned.has(usage.model)) {
-      _unpricedWarned.add(usage.model);
+    const unpriced = usage.provider ? `${usage.provider}/${usage.model}` : usage.model;
+    if (!pricing && !_unpricedWarned.has(unpriced)) {
+      _unpricedWarned.add(unpriced);
       logger.warn(
-        `[tokens] no price for "${usage.model}" \u2014 reporting cost 0 for it. Supply one via llm.providers.<provider>.prices to get cost telemetry.`
+        `[tokens] no price for "${unpriced}" \u2014 reporting cost 0 for it. Supply one via llm.providers.<provider>.prices to get cost telemetry.`
       );
     }
     const costUsd = pricing ? usage.promptTokens / 1e6 * pricing.input + usage.completionTokens / 1e6 * pricing.output + // `?? fallback` rather than `||`: a stated 0 is a real rate (free cache
@@ -2963,6 +2966,7 @@ var TokenTracker = class {
       // Undefined stays undefined — see TokenUsage.demand. A consumer that
       // coerces this to 0 has silently invented a measurement.
       demand: full.demand,
+      ...full.deliberate !== void 0 ? { deliberate: full.deliberate } : {},
       latencyMs: full.latencyMs,
       ...full.truncated ? { truncated: true } : {}
     };
@@ -3376,6 +3380,7 @@ function matches(rule, meta3) {
   if (rule.attribute !== void 0 && rule.attribute !== meta3.attribute) return false;
   if (rule.process !== void 0 && rule.process !== meta3.process) return false;
   if (rule.function !== void 0 && rule.function !== meta3.function) return false;
+  if (rule.deliberate !== void 0 && rule.deliberate !== meta3.deliberate) return false;
   const bounded = rule.minDemand !== void 0 || rule.maxDemand !== void 0;
   if (bounded) {
     const d = meta3.demand;
@@ -3485,29 +3490,28 @@ function isRetryableError(err) {
   return isRateLimitError(err);
 }
 async function withGate(fn, label, gate = llmGate) {
-  let attempt = 0;
-  while (true) {
+  return withRetry(async () => {
     const release = await gate.acquire();
-    let retryDelay = null;
     try {
-      const result = await fn();
-      return result;
-    } catch (err) {
-      if (isRetryableError(err) && attempt < maxRetries()) {
-        attempt++;
-        const base = baseDelayMs();
-        retryDelay = Math.min(
-          6e4,
-          base * Math.pow(2, attempt) + Math.random() * (base / 2)
-        );
-      } else throw err;
+      return await fn();
     } finally {
       release();
     }
-    logger.warn(
-      `[LLMGate] ${label} transient error \u2014 retry ${attempt}/${maxRetries()} in ${Math.round(retryDelay)}ms  (running=${gate.running} queued=${gate.queued})`
-    );
-    await new Promise((r) => setTimeout(r, retryDelay));
+  }, label);
+}
+async function withRetry(fn, label, mayRetry = () => true) {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isRetryableError(err) || attempt >= maxRetries() || !mayRetry(attempt)) throw err;
+      attempt++;
+    }
+    const base = baseDelayMs();
+    const delay = Math.min(6e4, base * Math.pow(2, attempt) + Math.random() * (base / 2));
+    logger.warn(`[LLMGate] ${label} transient error \u2014 retry ${attempt}/${maxRetries()} in ${Math.round(delay)}ms`);
+    await new Promise((r) => setTimeout(r, delay));
   }
 }
 
@@ -3561,16 +3565,16 @@ var KNOWN_PROVIDERS = {
   glm: { wire: "anthropic", baseUrl: "https://api.z.ai/api/anthropic/v1" },
   // ── OpenAI wire ─────────────────────────────────────────────
   openai: { wire: "openai", baseUrl: "https://api.openai.com/v1" },
-  deepseek: { wire: "openai", baseUrl: "https://api.deepseek.com/v1" },
+  deepseek: { wire: "openai", baseUrl: "https://api.deepseek.com/v1", ceilingField: "max_tokens" },
   moonshot: { wire: "openai", baseUrl: "https://api.moonshot.ai/v1" },
   qwen: { wire: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" },
   xai: { wire: "openai", baseUrl: "https://api.x.ai/v1" },
   minimax: { wire: "openai", baseUrl: "https://api.minimax.io/v1" },
-  mistral: { wire: "openai", baseUrl: "https://api.mistral.ai/v1" },
+  mistral: { wire: "openai", baseUrl: "https://api.mistral.ai/v1", ceilingField: "max_tokens", noStreamOptions: true },
   // Local runtimes. The port is the project default; a host that moved it sets
   // `baseUrl`. Both still want an `apiKey` — any non-empty string will do,
   // since neither checks it.
-  ollama: { wire: "openai", baseUrl: "http://localhost:11434/v1" },
+  ollama: { wire: "openai", baseUrl: "http://localhost:11434/v1", ceilingField: "max_tokens" },
   vllm: { wire: "openai", baseUrl: "http://localhost:8000/v1" },
   // ── Google wire ─────────────────────────────────────────────
   // Gemini also exposes an OpenAI-compatible surface; this client speaks the
@@ -3601,6 +3605,9 @@ function knownWireFor(provider) {
 }
 function defaultBaseFor(provider) {
   return KNOWN_PROVIDERS[provider]?.baseUrl;
+}
+async function resolveApiKey(key) {
+  return typeof key === "function" ? await key() : key;
 }
 function anthropicWireHeaders(provider, apiKey) {
   return {
@@ -3661,6 +3668,24 @@ function foldStreamUsage(acc, u) {
   if (u.cache_creation_input_tokens) acc.cacheWriteTok = u.cache_creation_input_tokens;
   return acc;
 }
+var STREAM_ERROR_STATUS = {
+  invalid_request_error: 400,
+  authentication_error: 401,
+  permission_error: 403,
+  rate_limit_error: 429,
+  api_error: 500,
+  overloaded_error: 529
+};
+function openAITokens(u) {
+  const read = u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_hit_tokens ?? 0;
+  const write = u?.prompt_tokens_details?.cache_write_tokens ?? 0;
+  return {
+    inputTok: Math.max(0, (u?.prompt_tokens ?? 0) - read - write),
+    outputTok: u?.completion_tokens ?? 0,
+    cacheReadTok: read,
+    cacheWriteTok: write
+  };
+}
 var BACKGROUND_DEMAND = 0.1;
 var DEFAULT_CALL_META = { category: "executive", attribute: "master", process: "decision", function: "-" };
 function resolveEndpoint(spec) {
@@ -3689,6 +3714,7 @@ var LLMDirector = class {
   _maxOutputTokens;
   _contextWindow;
   _contextWindows;
+  _providerWindows;
   _apiKey;
   _provider;
   _sessionLogger;
@@ -3712,6 +3738,7 @@ var LLMDirector = class {
     this._maxOutputTokens = config.maxOutputTokens;
     this._contextWindow = config.contextWindow;
     this._contextWindows = config.contextWindows ?? {};
+    this._providerWindows = config.providerWindows ?? {};
     this._apiKey = config.apiKey;
     this._provider = config.provider;
     this._sessionLogger = config.sessionLogger;
@@ -3734,10 +3761,10 @@ var LLMDirector = class {
     }));
   }
   /** The endpoint with what the host declared for its model, when it declared any. */
-  _withRequestFields(ep) {
+  _withRequestFields(ep, over) {
     const table = this._requestFields[ep.provider] ?? {};
     const fields = table[ep.model] ?? Object.entries(table).find(([k]) => normalizeModelKey(k) === normalizeModelKey(ep.model))?.[1];
-    return fields ? { ...ep, requestFields: fields } : ep;
+    return fields || over ? { ...ep, requestFields: { ...fields, ...over } } : ep;
   }
   /**
    * The window and output ceiling of the model THIS call will be routed to —
@@ -3747,7 +3774,7 @@ var LLMDirector = class {
    */
   callLimits(meta3) {
     const ep = meta3 ? this._resolveEndpoint(meta3) : this._defaultEndpoint;
-    const windows = this._contextWindows;
+    const windows = this._providerWindows[ep.provider] ?? this._contextWindows;
     const declared = windows[ep.model] ?? Object.entries(windows).find(([k]) => normalizeModelKey(k) === normalizeModelKey(ep.model))?.[1] ?? (ep === this._defaultEndpoint ? this._contextWindow : void 0);
     return { contextWindow: declared ?? DEFAULT_CONTEXT_WINDOW, maxOutputTokens: ep.maxOutputTokens };
   }
@@ -3780,6 +3807,7 @@ var LLMDirector = class {
       return this._defaultEndpoint;
     }
     try {
+      if (route.requestFields) assertRequestFields({ [provider]: { [route.model]: route.requestFields } });
       return this._withRequestFields(resolveEndpoint({
         provider,
         model: route.model,
@@ -3787,7 +3815,7 @@ var LLMDirector = class {
         baseUrl: route.baseUrl ?? cred.baseUrl,
         wire: cred.wire,
         maxOutputTokens: route.maxOutputTokens ?? this._defaultEndpoint.maxOutputTokens
-      }));
+      }), route.requestFields);
     } catch (err) {
       this._warnRouteOnce(
         `resolve:${provider}`,
@@ -3865,8 +3893,8 @@ var LLMDirector = class {
   // ── Chunk streaming ─────────────────────────────────────────
   /**
    * Stream tokens from the LLM. Calls `onChunk` for each text delta as it
-   * arrives, then returns the full result once the stream is done.
-   * Currently Anthropic only — other providers fall back to a single-chunk call.
+   * arrives, then returns the full result once the stream is done. The Anthropic
+   * and OpenAI wires stream; Google's answers whole, in one chunk.
    */
   async callStream(systemPrompt, userMessage, tick, onChunk, temperature, meta3 = DEFAULT_CALL_META) {
     const start = Date.now();
@@ -3883,20 +3911,25 @@ var LLMDirector = class {
       this._recordCompletion(systemPrompt, userMessage, tick, result2, Date.now() - start, true, ep);
       return result2;
     }
-    const result = await this._chainingFailure(
+    let spoke = false;
+    const say = (chunk) => {
+      spoke = true;
+      onChunk(chunk);
+    };
+    const { result, served } = await this._chainingFailure(
       systemPrompt,
       userMessage,
       tick,
       start,
       ep,
-      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, t) : (async () => {
-        const r = await this._callProvider(ep, systemPrompt, userMessage, t);
-        onChunk(r.text);
-        return r;
-      })())
+      () => this._orDefault(ep, () => !spoke, (at) => withRetry(
+        () => this._withTemperature(at, temperature, (t) => this._stream(at, systemPrompt, userMessage, say, t)),
+        `executive/stream:${meta3.function}`,
+        (made) => !spoke && (at === this._defaultEndpoint || made < 1)
+      ))
     );
-    this._track(result, meta3, tick, Date.now() - start, this._estPromptTokens(systemPrompt, userMessage), ep);
-    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - start, false, ep);
+    this._track(result, meta3, tick, Date.now() - start, this._estPromptTokens(systemPrompt, userMessage), served);
+    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - start, false, served);
     return result;
   }
   /**
@@ -3922,6 +3955,7 @@ var LLMDirector = class {
       // The router's own input, kept alongside its output. Without this the
       // ledger records WHERE a call went and never WHY.
       demand: meta3.demand,
+      ...meta3.deliberate !== void 0 ? { deliberate: meta3.deliberate } : {},
       promptTokens: result.inputTok,
       completionTokens: result.outputTok,
       totalTokens: result.inputTok + result.outputTok,
@@ -4056,6 +4090,73 @@ var LLMDirector = class {
     return getCompletionSource(this._willId)?.nextCompletion(tick, systemPrompt, userMessage);
   }
   async _callAnthropicStream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    let fullText = "";
+    let stopReason;
+    const tokens = { inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0 };
+    await this._readEvents(
+      ep,
+      "Anthropic stream",
+      `${this._resolvedBase(ep)}/messages`,
+      anthropicWireHeaders(ep.provider, await resolveApiKey(ep.apiKey)),
+      {
+        ...ep.requestFields,
+        model: ep.model,
+        max_tokens: ep.maxOutputTokens,
+        ...temperature !== void 0 ? { temperature } : {},
+        stream: true,
+        system: this._systemField(systemPrompt),
+        messages: [{ role: "user", content: userMessage }]
+      },
+      (raw) => {
+        const ev = raw;
+        if (ev.type === "message_start" && ev.message?.usage)
+          foldStreamUsage(tokens, ev.message.usage);
+        else if (ev.type === "content_block_delta" && ev.delta?.text) {
+          fullText += ev.delta.text;
+          onChunk(ev.delta.text);
+        } else if (ev.type === "message_delta") {
+          if (ev.usage) foldStreamUsage(tokens, ev.usage);
+          if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
+        }
+      }
+    );
+    return { text: fullText, ...tokens, ...stopped(stopReason, "max_tokens") };
+  }
+  async _callOpenAIStream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    let text = "";
+    let stopReason;
+    let usage;
+    await this._readEvents(
+      ep,
+      "OpenAI stream",
+      `${this._resolvedBase(ep)}/chat/completions`,
+      { "Content-Type": "application/json", "Authorization": `Bearer ${await resolveApiKey(ep.apiKey)}` },
+      {
+        ...this._openAIBody(ep, systemPrompt, userMessage, temperature),
+        stream: true,
+        // Without this most providers send no usage with a stream, and the call
+        // would be recorded as free.
+        ...KNOWN_PROVIDERS[ep.provider]?.noStreamOptions ? {} : { stream_options: { include_usage: true } }
+      },
+      (raw) => {
+        const ev = raw;
+        const c = ev.choices?.[0];
+        if (c?.delta?.content) {
+          text += c.delta.content;
+          onChunk(c.delta.content);
+        }
+        if (c?.finish_reason) stopReason = c.finish_reason;
+        if (ev.usage) usage = ev.usage;
+      }
+    );
+    return { text, ...openAITokens(usage), ...stopped(stopReason, "length") };
+  }
+  /**
+   * POST, and hand each server-sent event to `onEvent` as it arrives. An error
+   * the provider sends inside the stream is thrown: skipped, it left half a
+   * reply that read as a whole one.
+   */
+  async _readEvents(ep, label, url, headers, body, onEvent) {
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), this._timeoutMs);
     const restartDeadline = () => {
@@ -4064,20 +4165,7 @@ var LLMDirector = class {
     };
     let res;
     try {
-      res = await fetch(`${this._resolvedBase(ep)}/messages`, {
-        method: "POST",
-        headers: anthropicWireHeaders(ep.provider, ep.apiKey),
-        body: JSON.stringify({
-          ...ep.requestFields,
-          model: ep.model,
-          max_tokens: ep.maxOutputTokens,
-          ...temperature !== void 0 ? { temperature } : {},
-          stream: true,
-          system: this._systemField(systemPrompt),
-          messages: [{ role: "user", content: userMessage }]
-        }),
-        signal: controller.signal
-      });
+      res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
     } catch (err) {
       clearTimeout(timer);
       if (controller.signal.aborted)
@@ -4086,19 +4174,11 @@ var LLMDirector = class {
     }
     if (!res.ok) {
       clearTimeout(timer);
-      throw new LLMHttpError("Anthropic stream", res.status, await res.text());
+      throw new LLMHttpError(label, res.status, await res.text());
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let fullText = "";
-    let stopReason;
-    const tokens = {
-      inputTok: 0,
-      outputTok: 0,
-      cacheReadTok: 0,
-      cacheWriteTok: 0
-    };
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -4108,25 +4188,23 @@ var LLMDirector = class {
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
         for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const raw = line.slice(6).trim();
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
           if (raw === "[DONE]") break;
+          let ev;
           try {
-            const ev = JSON.parse(raw);
-            if (ev.type === "message_start" && ev.message?.usage)
-              foldStreamUsage(tokens, ev.message.usage);
-            else if (ev.type === "content_block_delta" && ev.delta?.text) {
-              fullText += ev.delta.text;
-              onChunk(ev.delta.text);
-            } else if (ev.type === "message_delta") {
-              if (ev.usage) foldStreamUsage(tokens, ev.usage);
-              if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
-            }
+            ev = JSON.parse(raw);
           } catch {
+            continue;
           }
+          const error = ev?.error;
+          if (error) throw new LLMHttpError(label, STREAM_ERROR_STATUS[error.type ?? ""] ?? 500, raw);
+          onEvent(ev);
         }
       }
     } catch (err) {
+      reader.cancel().catch(() => {
+      });
       if (controller.signal.aborted)
         throw new Error(`LLM stream to ${ep.provider} stalled \u2014 no data for ${this._timeoutMs}ms`);
       throw err;
@@ -4134,7 +4212,6 @@ var LLMDirector = class {
       clearTimeout(timer);
       reader.releaseLock();
     }
-    return { text: fullText, ...tokens, ...stopped(stopReason, "max_tokens") };
   }
   /**
    * Call the LLM directly via fetch — no SDK, no middleware.
@@ -4154,17 +4231,56 @@ var LLMDirector = class {
       this._recordCompletion(systemPrompt, userMessage, tick, result2, Date.now() - llmStart, true, ep);
       return result2;
     }
-    const result = await this._chainingFailure(systemPrompt, userMessage, tick, llmStart, ep, () => withGate(
-      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, () => {
-      }, t) : this._callProvider(ep, systemPrompt, userMessage, t)),
-      `executive/direct:${meta3.function}`,
-      // A reply to a waiting person takes the reserved lane; everything the
-      // mind is doing for itself shares the general one. See `gateFor`.
-      gateFor(meta3.function)
-    ));
-    this._track(result, meta3, tick, Date.now() - llmStart, this._estPromptTokens(systemPrompt, userMessage), ep);
-    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, ep);
+    const { result, served } = await this._chainingFailure(
+      systemPrompt,
+      userMessage,
+      tick,
+      llmStart,
+      ep,
+      () => this._orDefault(ep, () => true, (at) => withGate(
+        () => this._withTemperature(at, temperature, (t) => at.wire === "anthropic" ? this._callAnthropicStream(at, systemPrompt, userMessage, () => {
+        }, t) : this._callProvider(at, systemPrompt, userMessage, t)),
+        `executive/direct:${meta3.function}`,
+        // A reply to a waiting person takes the reserved lane; everything the
+        // mind is doing for itself shares the general one. See `gateFor`.
+        gateFor(meta3.function)
+      ))
+    );
+    this._track(result, meta3, tick, Date.now() - llmStart, this._estPromptTokens(systemPrompt, userMessage), served);
+    this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, served);
     return result;
+  }
+  /**
+   * Make a call where it was routed, or at the Will's default model when that
+   * place cannot answer: down past its retries, a model retired, a key refused.
+   * A route is a preference, and a mind must not fall silent for one. The
+   * endpoint that answered is returned, because the record and the bill say
+   * what happened and not what was meant to.
+   *
+   * The default failing too fails the call, as it would with no router. A route
+   * to the default's own model moves only when its request was refused (400): the
+   * fields it adds are what differs, and a busy provider is busy for both.
+   */
+  async _orDefault(ep, mayMove, call) {
+    try {
+      return { result: await call(ep), served: ep };
+    } catch (err) {
+      const home = this._defaultEndpoint;
+      const same = ep.provider === home.provider && ep.model === home.model && ep.baseUrl === home.baseUrl && !(err instanceof LLMHttpError && err.status === 400);
+      if (ep === home || same || !mayMove()) throw err;
+      logger.warn(
+        `[llm.routing] ${ep.provider}/${ep.model} could not answer \u2014 using the default model, ${home.provider}/${home.model}: ${err instanceof Error ? err.message : String(err)}`
+      );
+      return { result: await call(home), served: home };
+    }
+  }
+  /** Stream a reply on whichever wire it goes; one that cannot stream answers in one chunk. */
+  async _stream(ep, systemPrompt, userMessage, onChunk, temperature) {
+    if (ep.wire === "anthropic") return this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, temperature);
+    if (ep.wire === "openai") return this._callOpenAIStream(ep, systemPrompt, userMessage, onChunk, temperature);
+    const r = await this._callProvider(ep, systemPrompt, userMessage, temperature);
+    onChunk(r.text);
+    return r;
   }
   /**
    * Make a call with its temperature, or without one where the model takes none.
@@ -4209,12 +4325,12 @@ var LLMDirector = class {
    * after _timeoutMs and surfaced as a clear error instead of hanging forever.
    * Mirrors the embedder hardening in vector.embedder.ts.
    */
-  async _fetchWithTimeout(url, init) {
+  async _fetchWithTimeout(ep, url, init) {
     try {
       return await fetch(url, { ...init, signal: AbortSignal.timeout(this._timeoutMs) });
     } catch (err) {
       if (err instanceof Error && err.name === "TimeoutError")
-        throw new Error(`LLM request to ${this._provider} timed out after ${this._timeoutMs}ms`);
+        throw new Error(`LLM request to ${ep.provider} timed out after ${this._timeoutMs}ms`);
       throw err;
     }
   }
@@ -4237,9 +4353,9 @@ var LLMDirector = class {
       system: this._systemField(systemPrompt),
       messages: [{ role: "user", content: userMessage }]
     };
-    const res = await this._fetchWithTimeout(`${this._resolvedBase(ep)}/messages`, {
+    const res = await this._fetchWithTimeout(ep, `${this._resolvedBase(ep)}/messages`, {
       method: "POST",
-      headers: anthropicWireHeaders(ep.provider, ep.apiKey),
+      headers: anthropicWireHeaders(ep.provider, await resolveApiKey(ep.apiKey)),
       body: JSON.stringify(body)
     });
     if (!res.ok)
@@ -4254,22 +4370,25 @@ var LLMDirector = class {
       ...stopped(data.stop_reason, "max_tokens")
     };
   }
-  async _callOpenAI(ep, systemPrompt, userMessage, temperature) {
-    const body = {
+  _openAIBody(ep, systemPrompt, userMessage, temperature) {
+    return {
       ...ep.requestFields,
       model: ep.model,
-      max_completion_tokens: ep.maxOutputTokens,
+      [KNOWN_PROVIDERS[ep.provider]?.ceilingField ?? "max_completion_tokens"]: ep.maxOutputTokens,
       ...temperature !== void 0 ? { temperature } : {},
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userMessage }
       ]
     };
-    const res = await this._fetchWithTimeout(`${this._resolvedBase(ep)}/chat/completions`, {
+  }
+  async _callOpenAI(ep, systemPrompt, userMessage, temperature) {
+    const body = this._openAIBody(ep, systemPrompt, userMessage, temperature);
+    const res = await this._fetchWithTimeout(ep, `${this._resolvedBase(ep)}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Bearer ${ep.apiKey}`
+        "Authorization": `Bearer ${await resolveApiKey(ep.apiKey)}`
       },
       body: JSON.stringify(body)
     });
@@ -4278,8 +4397,7 @@ var LLMDirector = class {
     const data = await res.json(), text = data.choices[0]?.message?.content ?? "";
     return {
       text,
-      inputTok: data.usage.prompt_tokens,
-      outputTok: data.usage.completion_tokens,
+      ...openAITokens(data.usage),
       ...stopped(data.choices[0]?.finish_reason, "length")
     };
   }
@@ -4294,12 +4412,13 @@ var LLMDirector = class {
       }
     };
     const res = await this._fetchWithTimeout(
+      ep,
       `${this._resolvedBase(ep)}/models/${ep.model}:generateContent`,
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": ep.apiKey
+          "x-goog-api-key": await resolveApiKey(ep.apiKey)
         },
         body: JSON.stringify(body)
       }
@@ -4307,11 +4426,15 @@ var LLMDirector = class {
     if (!res.ok)
       throw new LLMHttpError("Google API", res.status, await res.text());
     const data = await res.json();
+    const used = data.usageMetadata, cached = used?.cachedContentTokenCount ?? 0;
     const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
     return {
       text,
-      inputTok: data.usageMetadata?.promptTokenCount ?? 0,
-      outputTok: data.usageMetadata?.candidatesTokenCount ?? 0,
+      // Google counts cached input inside the prompt, and leaves thinking out of
+      // the answer's count though it bills it as output.
+      inputTok: Math.max(0, (used?.promptTokenCount ?? 0) - cached),
+      outputTok: (used?.candidatesTokenCount ?? 0) + (used?.thoughtsTokenCount ?? 0),
+      cacheReadTok: cached,
       ...stopped(data.candidates?.[0]?.finishReason, "MAX_TOKENS")
     };
   }
@@ -5118,7 +5241,7 @@ var OpenAICompatibleEmbedder = class {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...this._apiKey ? { "Authorization": `Bearer ${this._apiKey}` } : {}
+          ...this._apiKey ? { "Authorization": `Bearer ${await resolveApiKey(this._apiKey)}` } : {}
         },
         body: JSON.stringify({
           model: this.modelName,
@@ -5573,7 +5696,10 @@ function buildConversationExchange(input) {
       wmType: "conversation.exchange",
       activation,
       attendedCount,
-      tags: ["conversation", "exchange", `entity:${entityId}`],
+      tags: ["conversation", "exchange"],
+      // The address they spoke from. It becomes the someone when it becomes a memory
+      // (EpisodicConsolidator), which has the state to say who that is.
+      about: [entityId],
       // Whole. This label is what recall renders for the exchange, so a cut here
       // was a cut of her memory of the conversation, 100 characters a side.
       summary: userMessage ? `${name}: "${userMessage}" \u2192 "${willReply}"` : `I \u2192 ${name}: "${willReply}"`,
@@ -7638,7 +7764,8 @@ function actMemoryEntity(recordId, r, targetName, kind) {
       activation,
       encoding: activation,
       attendedCount,
-      tags: ["action", r.status, `act:${r.type}`, ...r.targetEntityId ? [`entity:${r.targetEntityId}`] : []],
+      tags: ["action", r.status, `act:${r.type}`],
+      ...r.targetEntityId ? { about: [r.targetEntityId] } : {},
       summary,
       actionType: r.type,
       status: r.status,
@@ -7754,6 +7881,146 @@ function endogenousTypes(engines) {
         (extra ??= /* @__PURE__ */ new Set()).add(t);
   if (!extra) return MIND_OWN_ENTITY_TYPES;
   return /* @__PURE__ */ new Set([...MIND_OWN_ENTITY_TYPES, ...extra]);
+}
+
+// src/cognition/social.identity.ts
+var REFERENT_PREFIX = "ke:";
+var ALIAS_TYPE = "known-entity-alias";
+var DOSSIER_TYPE = "known-entity";
+function isReferentId(id) {
+  return id.startsWith(REFERENT_PREFIX);
+}
+function mintReferentId(seedKeid) {
+  return `${REFERENT_PREFIX}${fnv1a(seedKeid).toString(36)}`;
+}
+function meta(e) {
+  const m = e.metadata;
+  if (!m) return {};
+  return m instanceof Map ? Object.fromEntries(m) : m;
+}
+function str(v) {
+  return typeof v === "string" && v.length > 0 ? v : void 0;
+}
+function readAliases(entities) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [, e] of entities) {
+    if (e.type !== ALIAS_TYPE) continue;
+    const m = meta(e);
+    const a = str(m["aliasKeid"]);
+    const c = str(m["canonicalKeid"]);
+    if (a && c) out.set(a, c);
+  }
+  return out;
+}
+function canonicalOf(aliases, keid) {
+  const seen = /* @__PURE__ */ new Set();
+  let id = keid;
+  while (true) {
+    const next = aliases.get(id);
+    if (!next || next === id || seen.has(next)) return id;
+    seen.add(id);
+    id = next;
+  }
+}
+function referentResolver(aliases, known) {
+  const held = /* @__PURE__ */ new Set();
+  const byWord = /* @__PURE__ */ new Map();
+  const threads = /* @__PURE__ */ new Map();
+  const spelled = /* @__PURE__ */ new Map();
+  let read = false;
+  const first = (key, keid) => {
+    if (key && !byWord.has(key)) byWord.set(key, keid);
+  };
+  const readTables = () => {
+    read = true;
+    for (const k of known) {
+      held.add(k.keid);
+      first(k.keid.toLowerCase(), k.keid);
+      first(k.name?.trim().toLowerCase() ?? "", k.keid);
+      for (const h of k.handles ?? []) {
+        if (h?.kind === "room" || typeof h?.keid !== "string") continue;
+        const at = h.keid.toLowerCase();
+        threads.set(at, threads.has(at) && threads.get(at) !== k.keid ? null : k.keid);
+      }
+    }
+    for (const alias of aliases.keys())
+      if (!spelled.has(alias.toLowerCase())) spelled.set(alias.toLowerCase(), alias);
+  };
+  return (ref) => {
+    const raw = ref.trim();
+    if (!raw) return void 0;
+    if (!read) readTables();
+    const direct = canonicalOf(aliases, raw);
+    if (held.has(direct)) return direct;
+    const needle = raw.toLowerCase();
+    const found = byWord.get(needle) ?? threads.get(needle);
+    if (found) return canonicalOf(aliases, found);
+    const alias = spelled.get(needle);
+    if (alias) return canonicalOf(aliases, alias);
+    const minted = canonicalOf(aliases, mintReferentId(raw));
+    return held.has(minted) ? minted : void 0;
+  };
+}
+function resolverOf(entities) {
+  let over;
+  return (ref) => (over ??= referentResolver(readAliases(entities), dossiersOf(entities)))(ref);
+}
+function* dossiersOf(entities) {
+  for (const [, e] of entities) {
+    if (e.type !== DOSSIER_TYPE) continue;
+    const m = meta(e);
+    const keid = str(m["keid"]);
+    if (!keid) continue;
+    const name = str(m["name"]);
+    yield { keid, ...name ? { name } : {}, ...Array.isArray(m["handles"]) ? { handles: m["handles"] } : {} };
+  }
+}
+function resolveKeid(entities, ref) {
+  return resolverOf(entities)(ref);
+}
+function resolveSubjects(refs, resolve2) {
+  const named = (Array.isArray(refs) ? refs : [refs]).filter((r) => typeof r === "string" && r.trim().length > 0 && r.trim() !== "agent-self");
+  const about = [...new Set(named.map((r) => resolve2(r) ?? r.trim()))];
+  return about.length > 0 ? about : void 0;
+}
+function nameOf(entities, referentId) {
+  for (const [, e] of entities) {
+    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
+    return str(meta(e)["name"])?.trim() || void 0;
+  }
+  return void 0;
+}
+function handlesOf(entities, referentId) {
+  for (const [, e] of entities) {
+    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
+    const raw = meta(e)["handles"];
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((h) => h && typeof h.keid === "string").sort((a, b) => (b.lastAnsweredTick ?? -1) - (a.lastAnsweredTick ?? -1) || (b.lastUsedTick ?? -1) - (a.lastUsedTick ?? -1) || (a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0));
+  }
+  return [];
+}
+function addressesOf(entities, referentId) {
+  const aliases = readAliases(entities);
+  return [...aliases.entries()].filter(([, canonical2]) => canonical2 === referentId).map(([alias]) => alias).sort();
+}
+function defaultHandle(handles) {
+  if (handles.length === 0) return void 0;
+  const answered = handles.filter((h) => h.lastAnsweredTick !== void 0);
+  const pool = answered.length > 0 ? answered : handles;
+  return pool.find((h) => h.kind === "dm") ?? pool[0];
+}
+function withHandle(handles, next) {
+  const out = handles.filter((h) => h.keid !== next.keid);
+  const old = handles.find((h) => h.keid === next.keid);
+  out.push(old ? {
+    ...old,
+    ...next,
+    // Never let a fresh sighting erase evidence the old record already held.
+    lastUsedTick: next.lastUsedTick ?? old.lastUsedTick,
+    lastAnsweredTick: next.lastAnsweredTick ?? old.lastAnsweredTick,
+    tags: [.../* @__PURE__ */ new Set([...old.tags ?? [], ...next.tags ?? []])]
+  } : next);
+  return out.sort((a, b) => a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0);
 }
 
 // src/cognition/faculties/exteroception.ts
@@ -7880,6 +8147,7 @@ var Exteroception = class {
     const percepts = [];
     const currentIds = /* @__PURE__ */ new Set();
     const mine = this._endogenous();
+    const who = resolverOf(state.entities);
     for (const [id, entity] of state.entities) {
       currentIds.add(id);
       if (mine.has(entity.type)) {
@@ -7896,7 +8164,7 @@ var Exteroception = class {
           category: entity.type,
           summary: this._summarizeEntity(entity, "appeared"),
           matchText: this._matchText(entity),
-          ...this._valenceOf(id, state)
+          ...this._valenceOf(id, state, who)
         });
       } else if (content !== previous.content) {
         percepts.push({
@@ -7906,7 +8174,7 @@ var Exteroception = class {
           category: entity.type,
           summary: this._summarizeEntity(entity, "modified"),
           matchText: this._matchText(entity),
-          ...this._valenceOf(id, state)
+          ...this._valenceOf(id, state, who)
         });
       }
       this._previousEntityVersions.set(id, { at: entity.updatedAt, type: entity.type, content });
@@ -7949,12 +8217,13 @@ var Exteroception = class {
    * pre-seam behaviour.
    */
   /** Spread-friendly form of `_valenceFor` for percept construction. */
-  _valenceOf(entityId, state) {
-    const v = this._valenceFor(entityId, state);
+  _valenceOf(entityId, state, who) {
+    const v = this._valenceFor(entityId, state, who);
     return v ? { valence: v.valence, valenceSource: v.source } : {};
   }
-  _valenceFor(entityId, state) {
-    const dossier = state.entities.get(`ke-${entityId}`);
+  _valenceFor(entityId, state, who) {
+    const keid = who(entityId);
+    const dossier = keid ? state.entities.get(`ke-${keid}`) : void 0;
     const felt = dossier?.metadata?.["valence"];
     if (typeof felt === "number" && Number.isFinite(felt))
       return { valence: felt, source: "entity" };
@@ -8267,104 +8536,6 @@ var Interoception = class {
     return stale;
   }
 };
-
-// src/cognition/social.identity.ts
-var REFERENT_PREFIX = "ke:";
-var ALIAS_TYPE = "known-entity-alias";
-var DOSSIER_TYPE = "known-entity";
-function isReferentId(id) {
-  return id.startsWith(REFERENT_PREFIX);
-}
-function mintReferentId(seedKeid) {
-  return `${REFERENT_PREFIX}${fnv1a(seedKeid).toString(36)}`;
-}
-function meta(e) {
-  const m = e.metadata;
-  if (!m) return {};
-  return m instanceof Map ? Object.fromEntries(m) : m;
-}
-function str(v) {
-  return typeof v === "string" && v.length > 0 ? v : void 0;
-}
-function readAliases(entities) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [, e] of entities) {
-    if (e.type !== ALIAS_TYPE) continue;
-    const m = meta(e);
-    const a = str(m["aliasKeid"]);
-    const c = str(m["canonicalKeid"]);
-    if (a && c) out.set(a, c);
-  }
-  return out;
-}
-function canonicalOf(aliases, keid) {
-  const seen = /* @__PURE__ */ new Set();
-  let id = keid;
-  while (true) {
-    const next = aliases.get(id);
-    if (!next || next === id || seen.has(next)) return id;
-    seen.add(id);
-    id = next;
-  }
-}
-function resolveKeid(entities, ref) {
-  const needle = ref.trim().toLowerCase();
-  if (!needle) return void 0;
-  const aliases = readAliases(entities);
-  const direct = canonicalOf(aliases, ref.trim());
-  for (const [, e] of entities)
-    if (e.type === DOSSIER_TYPE && str(meta(e)["keid"]) === direct) return direct;
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE) continue;
-    const m = meta(e);
-    const keid = str(m["keid"]);
-    if (!keid) continue;
-    if (keid.toLowerCase() === needle) return canonicalOf(aliases, keid);
-    if (str(m["name"])?.toLowerCase() === needle) return canonicalOf(aliases, keid);
-  }
-  for (const [alias, canon] of aliases)
-    if (alias.toLowerCase() === needle) return canon;
-  return void 0;
-}
-function nameOf(entities, referentId) {
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
-    return str(meta(e)["name"])?.trim() || void 0;
-  }
-  return void 0;
-}
-function handlesOf(entities, referentId) {
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
-    const raw = meta(e)["handles"];
-    if (!Array.isArray(raw)) return [];
-    return raw.filter((h) => h && typeof h.keid === "string").sort((a, b) => (b.lastAnsweredTick ?? -1) - (a.lastAnsweredTick ?? -1) || (b.lastUsedTick ?? -1) - (a.lastUsedTick ?? -1) || (a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0));
-  }
-  return [];
-}
-function addressesOf(entities, referentId) {
-  const aliases = readAliases(entities);
-  return [...aliases.entries()].filter(([, canonical2]) => canonical2 === referentId).map(([alias]) => alias).sort();
-}
-function defaultHandle(handles) {
-  if (handles.length === 0) return void 0;
-  const answered = handles.filter((h) => h.lastAnsweredTick !== void 0);
-  const pool = answered.length > 0 ? answered : handles;
-  return pool.find((h) => h.kind === "dm") ?? pool[0];
-}
-function withHandle(handles, next) {
-  const out = handles.filter((h) => h.keid !== next.keid);
-  const old = handles.find((h) => h.keid === next.keid);
-  out.push(old ? {
-    ...old,
-    ...next,
-    // Never let a fresh sighting erase evidence the old record already held.
-    lastUsedTick: next.lastUsedTick ?? old.lastUsedTick,
-    lastAnsweredTick: next.lastAnsweredTick ?? old.lastAnsweredTick,
-    tags: [.../* @__PURE__ */ new Set([...old.tags ?? [], ...next.tags ?? []])]
-  } : next);
-  return out.sort((a, b) => a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0);
-}
 
 // src/cognition/faculties/social.perception.ts
 var SocialPerception = class {
@@ -10650,6 +10821,7 @@ var WorkingMemory = class {
     }
     for (const id of this._consideredPercepts)
       if (!present.has(id)) this._consideredPercepts.delete(id);
+    const who = resolverOf(state.entities);
     fresh.sort((a, b) => b.salience - a.salience || (a.entity.id < b.entity.id ? -1 : a.entity.id > b.entity.id ? 1 : 0));
     for (const { entity, summary, salience } of fresh) {
       if (this._items.length >= this._modulatedCapacity) {
@@ -10679,6 +10851,8 @@ var WorkingMemory = class {
         attendedAt: [],
         createdAt: tick,
         sourceEntityId: entity.id,
+        // What it was about was dropped here, so a memory of it could not say.
+        about: resolveSubjects(entity.metadata?.entityId, who),
         tags: ["percept", ...entity.metadata?.tags ?? []],
         salience
       });
@@ -10769,6 +10943,7 @@ var WorkingMemory = class {
           encoding: item.encoding ?? item.activation,
           attendedCount: item.attendedAt.length,
           tags: item.tags,
+          ...item.about ? { about: [...item.about] } : {},
           tick
         }
       });
@@ -10808,6 +10983,10 @@ function getRecallSource(willId) {
 function sourceIdentity(id) {
   return id;
 }
+function subjectsOfContent(sourceType, content) {
+  const c = content && typeof content === "object" ? content : {};
+  return sourceType === "conversation.exchange" ? c["entityId"] : sourceType === "action.outcome" ? c["targetEntityId"] : void 0;
+}
 var EpisodicConsolidator = class {
   name = "episodic-consolidator";
   _consolidationThreshold;
@@ -10816,6 +10995,8 @@ var EpisodicConsolidator = class {
   _store = [];
   _storeMap = /* @__PURE__ */ new Map();
   _restored = false;
+  /** Who a reference means, as of the last tick — for what is remembered, and for what is asked. */
+  _who = () => void 0;
   /** Ticks between full-store state syncs (captures decay / dream mutations).
    *  Must be ≤ SnapshotManager.persistInterval (default 15) so every persisted
    *  snapshot contains up-to-date episode values. */
@@ -10905,6 +11086,7 @@ var EpisodicConsolidator = class {
   }
   async react(_delta, tick, state, context) {
     this._readConfigFromState(state);
+    this._who = resolverOf(state.entities);
     if (!this._restored) {
       await this._restoreFromState(state);
       this._restored = true;
@@ -10930,6 +11112,7 @@ var EpisodicConsolidator = class {
         return "attempted";
       };
       const now = state.time;
+      const about = resolveSubjects(candidate.about, this._who);
       const episode = {
         id: `episodic-${tick}-${consolidated}`,
         timestamp: tick,
@@ -10940,6 +11123,7 @@ var EpisodicConsolidator = class {
         retrievalCount: 0,
         lastRetrievedAt: null,
         tags: candidate.tags,
+        ...about ? { about } : {},
         sourceType: candidate.type,
         sourceId: candidate.id,
         createdAt: now,
@@ -11004,12 +11188,17 @@ var EpisodicConsolidator = class {
   }
   // ── Public API ───────────────────────────────────────────
   /**
-   * Query episodic memory by tags, time range, or emotional context.
+   * Query episodic memory by who or what it is about, tags, time range, or
+   * emotional context.
    */
   query(filters) {
     let results = [...this._store];
     if (filters.tags?.length)
       results = results.filter((m) => filters.tags.some((t) => m.tags.includes(t)));
+    if (filters.about?.length) {
+      const asked = new Set(resolveSubjects(filters.about, this._who));
+      results = results.filter((m) => m.about?.some((id) => asked.has(this._who(id) ?? id)));
+    }
     if (filters.fromTick !== void 0)
       results = results.filter((m) => m.timestamp >= filters.fromTick);
     if (filters.toTick !== void 0)
@@ -11267,6 +11456,7 @@ var EpisodicConsolidator = class {
         retrievalCount: episode.retrievalCount,
         lastRetrievedAt: episode.lastRetrievedAt,
         tags: episode.tags,
+        ...episode.about ? { about: episode.about } : {},
         sourceType: episode.sourceType,
         ...episode.sourceId !== void 0 ? { sourceId: episode.sourceId } : {},
         tick: episode.timestamp,
@@ -11284,6 +11474,7 @@ var EpisodicConsolidator = class {
     for (const entity of state.entities.values()) {
       if (entity.type !== "episodic_memory") continue;
       const m = entity.metadata ?? {};
+      const about = resolveSubjects(m["about"] ?? subjectsOfContent(m["sourceType"], m["content"]), this._who);
       const episode = {
         id: entity.id,
         timestamp: m["tick"] ?? 0,
@@ -11294,6 +11485,7 @@ var EpisodicConsolidator = class {
         retrievalCount: m["retrievalCount"] ?? 0,
         lastRetrievedAt: m["lastRetrievedAt"] ?? null,
         tags: m["tags"] ?? [],
+        ...about ? { about } : {},
         sourceType: m["sourceType"] ?? "percept",
         ...typeof m["sourceId"] === "string" ? { sourceId: m["sourceId"] } : {},
         createdAt: m["createdAt"] ?? entity.createdAt
@@ -11341,7 +11533,8 @@ var EpisodicConsolidator = class {
           entity.metadata?.activation ?? 0
         ),
         attendedCount: entity.metadata?.attendedCount ?? 0,
-        tags: entity.metadata?.tags ?? []
+        tags: entity.metadata?.tags ?? [],
+        about: entity.metadata?.about
       });
     }
     candidates.sort((a, b) => b.activation - a.activation);
@@ -11383,23 +11576,15 @@ function buildStateCommands(output, footprint, state, deps, recentActionTypes) {
   const ideo = buildIdeomotorIntents(output, state, footprint);
   commands.set.push(...ideo.set);
   commands.delete.push(...ideo.delete);
-  if (output.newBeliefs && deps.semanticIntegrator) {
+  if (deps.semanticIntegrator) {
     const integrator = deps.semanticIntegrator;
-    for (let idx = 0; idx < output.newBeliefs.length; idx++) {
-      const nb = output.newBeliefs[idx];
-      const belief = {
-        // FN12: deterministic id from the sim clock (tickObserved) + batch index,
-        // not Date.now()+Math.random() — so the same seed+inputs reproduce the
-        // same entity graph on replay.
-        id: `belief-executive-${footprint.tickObserved}-${idx}`,
-        statement: nb.statement,
-        category: nb.category,
-        // Belief['category'] — 'world_fact' | 'self_belief' | 'social_belief' | 'causal_rule' | 'pattern'
-        confidence: nb.confidence,
-        supportingEpisodes: EVIDENCE_TO_COUNT[nb.evidence] ?? 1,
-        lastUpdatedAt: footprint.tickObserved,
-        tags: nb.tags ?? []
-      };
+    const learned = learnedBeliefs(
+      output,
+      footprint.tickObserved,
+      resolverOf(state.entities),
+      (kind, n) => `belief-${kind === "fact" ? "ke" : "executive"}-${footprint.tickObserved}-${n}`
+    );
+    for (const belief of learned) {
       effects.push(() => integrator.integrateExecutiveBelief(belief, footprint.tickObserved));
       commands.set.push({
         id: belief.id,
@@ -11409,37 +11594,16 @@ function buildStateCommands(output, footprint, state, deps, recentActionTypes) {
           category: belief.category,
           confidence: belief.confidence,
           supportingEpisodes: belief.supportingEpisodes,
-          tags: belief.tags
+          tags: belief.tags,
+          ...belief.about ? { about: belief.about } : {}
         }
       });
     }
   }
   if (output.knownEntityUpdates && output.knownEntityUpdates.length > 0) {
-    const integrator = deps.semanticIntegrator;
     const bus = deps.bus;
-    output.knownEntityUpdates.forEach((u, ui) => {
+    output.knownEntityUpdates.forEach((u) => {
       if (!u.keid || u.keid === "agent-self") return;
-      const facts = u.learned ?? [];
-      facts.forEach((fact, fi) => {
-        if (!fact || !integrator) return;
-        const belief = {
-          id: `belief-ke-${footprint.tickObserved}-${ui}-${fi}`,
-          statement: fact,
-          category: "social_belief",
-          confidence: 0.7,
-          supportingEpisodes: 1,
-          lastUpdatedAt: footprint.tickObserved,
-          tags: ["social", "known-entity", `keid:${u.keid}`]
-        };
-        effects.push(() => integrator.integrateExecutiveBelief(belief, footprint.tickObserved));
-        commands.set.push({ id: belief.id, type: "belief", metadata: {
-          statement: belief.statement,
-          category: belief.category,
-          confidence: belief.confidence,
-          supportingEpisodes: belief.supportingEpisodes,
-          tags: belief.tags
-        } });
-      });
       if (bus && (u.name || u.feeling != null || u.sameAs))
         effects.push(() => bus.publish({
           type: "known.entity.learned",
@@ -11577,6 +11741,40 @@ var COMMUNICATE_ACTION_TYPES = /* @__PURE__ */ new Set([
 ]);
 var WORDS_ARG_KEYS = /* @__PURE__ */ new Set(["content", "message", "text", "body"]);
 var ADDRESS_ARG_KEYS = /* @__PURE__ */ new Set(["to", "recipient", "target", "targetEntityId", "entityId"]);
+var listed = (v) => Array.isArray(v) ? v : v === void 0 || v === null ? [] : [v];
+function learnedBeliefs(learned, tick, resolve2, id) {
+  const out = [];
+  const add = (b, subjects) => {
+    const about = resolveSubjects(subjects, resolve2);
+    out.push({ ...b, lastUpdatedAt: tick, ...about ? { about } : {} });
+  };
+  listed(learned.newBeliefs).forEach((nb, i) => {
+    if (!nb?.statement) return;
+    add({
+      id: id("belief", `${i}`),
+      statement: nb.statement,
+      category: nb.category,
+      confidence: nb.confidence,
+      supportingEpisodes: EVIDENCE_TO_COUNT[nb.evidence] ?? 1,
+      tags: nb.tags ?? []
+    }, nb.about);
+  });
+  listed(learned.knownEntityUpdates).forEach((u, ui) => {
+    if (!u?.keid || u.keid === "agent-self") return;
+    listed(u.learned).forEach((fact, fi) => {
+      if (!fact) return;
+      add({
+        id: id("fact", `${ui}-${fi}`),
+        statement: fact,
+        category: "social_belief",
+        confidence: 0.7,
+        supportingEpisodes: 1,
+        tags: []
+      }, u.keid);
+    });
+  });
+  return out;
+}
 function resolveKnownEntity(target, state) {
   return resolveKeid(state.entities, target);
 }
@@ -11786,6 +11984,15 @@ function inferPredictedDomains(output) {
 
 // src/cognition/faculties/semantic.engine/types.ts
 var DEFAULT_BELIEF_DECAY_PER_SECOND = (0.3 - 0.12) / (3 * 86400);
+function readSubjects(stored) {
+  const tags = Array.isArray(stored.tags) ? stored.tags : [];
+  const about = Array.isArray(stored.about) ? stored.about : tags.filter((t) => t.startsWith("keid:")).map((t) => t.slice("keid:".length)).filter(Boolean);
+  const marked = tags.includes("known-entity");
+  return {
+    tags: tags.filter((t) => !t.startsWith("keid:") && !(marked && (t === "known-entity" || t === "social"))),
+    ...about.length > 0 ? { about: [...about] } : {}
+  };
+}
 
 // src/cognition/faculties/semantic.engine/integrator.ts
 var SemanticIntegrator = class _SemanticIntegrator {
@@ -11818,6 +12025,12 @@ var SemanticIntegrator = class _SemanticIntegrator {
    * starts again at 0, and _integrateBelief() keeps ids apart from restored ones.
    */
   _idSeq = 0;
+  /**
+   * Who a reference means, as of the last tick. A facet's facts arrive on the bus,
+   * between ticks, with no state in hand; one that resolves to nobody yet is tried
+   * again on the next react() (_followSubjects).
+   */
+  _who = () => void 0;
   _bus = null;
   _model = new GenerativeModel();
   constructor(config = {}) {
@@ -11861,6 +12074,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
       storedConfidence: result.confidence,
       supportingEpisodes: belief.supportingEpisodes,
       tags: belief.tags,
+      about: result.about,
       merged: result !== incoming
     });
   }
@@ -11888,7 +12102,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
         confidence: m["lastUpdatedAt"] === void 0 ? this._capConfidenceByEvidence(stated, episodes) : stated,
         supportingEpisodes: episodes,
         lastUpdatedAt: m["lastUpdatedAt"] ?? 0,
-        tags: [...m["tags"] ?? []],
+        ...readSubjects(m),
         history: [...m["history"] ?? []]
       });
     }
@@ -11926,31 +12140,13 @@ var SemanticIntegrator = class _SemanticIntegrator {
       case "executive.facet.progress": {
         const payload = e.payload;
         const learnedAt = payload.tick ?? this._lastIntegrationTick;
-        if (payload.newBeliefs)
-          for (const nb of payload.newBeliefs)
-            this.integrateExecutiveBelief({
-              id: `belief-facet-${(this._idSeq++).toString(36)}`,
-              statement: nb.statement,
-              category: nb.category,
-              confidence: nb.confidence,
-              supportingEpisodes: EVIDENCE_TO_COUNT[nb.evidence] ?? 1,
-              lastUpdatedAt: learnedAt,
-              tags: nb.tags ?? []
-            }, void 0, "facet");
-        if (payload.knownEntityUpdates) {
-          for (const u of payload.knownEntityUpdates)
-            for (const fact of u.learned ?? [])
-              if (fact && u.keid && u.keid !== "agent-self")
-                this.integrateExecutiveBelief({
-                  id: `belief-ke-facet-${(this._idSeq++).toString(36)}`,
-                  statement: fact,
-                  category: "social_belief",
-                  confidence: 0.7,
-                  supportingEpisodes: 1,
-                  lastUpdatedAt: learnedAt,
-                  tags: ["social", "known-entity", `keid:${u.keid}`]
-                }, void 0, "facet");
-        }
+        for (const belief of learnedBeliefs(
+          payload,
+          learnedAt,
+          this._who,
+          (kind) => `belief-${kind === "fact" ? "ke-facet" : "facet"}-${(this._idSeq++).toString(36)}`
+        ))
+          this.integrateExecutiveBelief(belief, void 0, "facet");
         break;
       }
     }
@@ -11975,6 +12171,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
       this._restoreFromState(state);
       this._restored = true;
     }
+    this._who = resolverOf(state.entities);
+    this._followSubjects(tick);
     const commands = { set: [], delete: [], metrics: [] };
     if (this._episodicConsolidator && this._shouldRunHeuristic(tick)) {
       const newBeliefs = await this._heuristicPatternDetection(tick, state);
@@ -12013,6 +12211,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
           // live reference would freeze the integrator's own working array and crash the
           // next in-place mutation (_recordHistory push/shift on a reinforced belief).
           tags: [...belief.tags],
+          ...belief.about ? { about: [...belief.about] } : {},
           history: [...belief.history ?? []]
         }
       });
@@ -12245,7 +12444,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
    * seen again and the mind was surer.
    */
   _integrateBelief(newBelief, cause = "created", stated = newBelief.confidence) {
-    const existing = this._beliefs.find((b) => this._shouldMerge(b, newBelief));
+    const says = _SemanticIntegrator._identity(newBelief);
+    const existing = this._beliefs.find((b) => b.category === newBelief.category && _SemanticIntegrator._identity(b) === says);
     if (existing) {
       const prev = existing.confidence;
       existing.supportingEpisodes += newBelief.supportingEpisodes;
@@ -12273,8 +12473,49 @@ var SemanticIntegrator = class _SemanticIntegrator {
     return newBelief;
   }
   /**
-   * Whether an incoming belief is one already held: same category, about the same
-   * someone or something, and saying the same thing.
+   * Keep each belief about whom it is about, as the mind now knows them.
+   *
+   * A name written before its owner was met, an address from before there were
+   * anchors, a referent since found to be someone already known: each resolves
+   * here, on the tick it can. Two beliefs may then turn out to be one — the same
+   * thing, learned about the same someone under two names — and become it, with
+   * the evidence and the history of both.
+   */
+  _followSubjects(tick) {
+    const moved = /* @__PURE__ */ new Set();
+    for (const b of this._beliefs) {
+      if (!b.about) continue;
+      const now = resolveSubjects(b.about, this._who) ?? b.about;
+      if (now.length === b.about.length && now.every((id, i) => id === b.about[i])) continue;
+      b.about = now;
+      moved.add(b);
+    }
+    if (moved.size === 0) return;
+    const held = /* @__PURE__ */ new Map();
+    const doubled = /* @__PURE__ */ new Set();
+    for (const b of this._beliefs) {
+      const key = _SemanticIntegrator._identity(b);
+      const first = held.get(key);
+      if (!first) {
+        held.set(key, b);
+        continue;
+      }
+      if (!moved.has(b) && !moved.has(first)) continue;
+      const prev = first.confidence;
+      first.supportingEpisodes += b.supportingEpisodes;
+      first.confidence = Math.max(prev, b.confidence);
+      first.lastUpdatedAt = Math.max(first.lastUpdatedAt, b.lastUpdatedAt);
+      first.tags = [.../* @__PURE__ */ new Set([...first.tags, ...b.tags])];
+      first.history = [...first.history ?? [], ...b.history ?? []].sort((x, y) => x.tick - y.tick);
+      _SemanticIntegrator._recordHistory(first, tick, prev, "reinforced");
+      doubled.add(b);
+      this._leftoverCopies.push(b.id);
+    }
+    if (doubled.size > 0) this._beliefs = this._beliefs.filter((b) => !doubled.has(b));
+  }
+  /**
+   * What makes two beliefs one: the same kind of belief, about the same someone or
+   * something, saying the same thing.
    *
    * Merging DROPS the incoming statement, so it is allowed only when that loses
    * nothing. Holding two ways of saying one thing costs a line the prompt's own
@@ -12285,12 +12526,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
    * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
    * Mara" as its own reverse. (ONTOLOGY P0)
    */
-  _shouldMerge(existing, incoming) {
-    return existing.category === incoming.category && _SemanticIntegrator._subject(existing) === _SemanticIntegrator._subject(incoming) && _SemanticIntegrator._wording(existing) === _SemanticIntegrator._wording(incoming);
-  }
-  /** Who or what a belief is about, as far as its tags say. */
-  static _subject(b) {
-    return b.tags.filter((t) => t.startsWith("keid:")).sort().join();
+  static _identity(b) {
+    return [b.category, ...[...b.about ?? []].sort(), _SemanticIntegrator._wording(b)].join("\n");
   }
   /**
    * A statement without what never changes its meaning: capitals, spacing, and the
@@ -12304,15 +12541,16 @@ var SemanticIntegrator = class _SemanticIntegrator {
    * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
    * executive-integration path. A stored belief is a known prior state: its id
    * and final confidence must be preserved exactly. integrateExecutiveBelief()
-   * would corrupt a faithful reconstruction two ways: (a) _shouldMerge absorbs
-   * semantically-similar stored beliefs into one another, dropping ids and
-   * averaging confidence, and (b) it re-caps confidence by evidence count. The
+   * would corrupt a faithful reconstruction two ways: (a) it merges stored beliefs
+   * that say the same thing into one another, dropping ids and averaging
+   * confidence, and (b) it re-caps confidence by evidence count. The
    * live merge/decay dynamics resume once the Will ticks.
    */
   restoreBeliefs(beliefs) {
     for (const b of beliefs)
       this._beliefs.push({
         ...b,
+        ...readSubjects(b),
         confidence: Math.max(0, Math.min(1, b.confidence)),
         history: b.history && b.history.length > 0 ? [...b.history] : [{ tick: b.lastUpdatedAt, confidence: b.confidence, delta: b.confidence, cause: "restored" }]
       });
@@ -14283,7 +14521,9 @@ function _composeBeliefs(neighbors, weights) {
   for (let i = 0; i < neighbors.length; i++) {
     const w = weights[i] ?? 0;
     for (const b of neighbors[i].pattern.output.newBeliefs ?? []) {
-      const cur = byStmt.get(b.statement);
+      const about = Array.isArray(b.about) ? b.about : b.about ? [b.about] : void 0;
+      const key = JSON.stringify([b.statement, ...[...about ?? []].sort()]);
+      const cur = byStmt.get(key);
       if (cur) {
         cur.weight += w;
         cur.confidence += b.confidence * w;
@@ -14294,7 +14534,9 @@ function _composeBeliefs(neighbors, weights) {
           cur.tags = b.tags;
         }
       } else {
-        byStmt.set(b.statement, {
+        byStmt.set(key, {
+          statement: b.statement,
+          ...about ? { about } : {},
           weight: w,
           confidence: b.confidence * w,
           category: b.category,
@@ -14306,13 +14548,14 @@ function _composeBeliefs(neighbors, weights) {
     }
   }
   const result = [];
-  for (const [statement, a] of byStmt) {
+  for (const a of byStmt.values()) {
     result.push({
-      statement,
+      statement: a.statement,
       category: a.category,
       confidence: a.weight === 0 ? 0 : a.confidence / a.weight,
       evidence: a.evidence,
-      tags: [...a.tags]
+      tags: [...a.tags],
+      ...a.about ? { about: [...a.about] } : {}
     });
   }
   return result;
@@ -14574,6 +14817,125 @@ function resolveReplyExpectations(entities, tick, windowTicks = DEFAULT_REPLY_WI
   return { answered, unanswered };
 }
 
+// src/cognition/faculties/executive.engine/beliefs.view.ts
+var BELIEFS_SHOWN = 30;
+var PER_CATEGORY_CAP = 8;
+var FACTS_SHOWN = 4;
+var FACTS_SHOWN_WITH = 12;
+var RECENCY_HALF_LIFE = 200;
+var RECENCY_FLOOR = 0.4;
+var GOAL_BOOST = 1.4;
+var MOSTLY_SAID = 0.7;
+function viewBeliefs(o) {
+  const known = new Map(o.people.map((p) => [p.keid, p]));
+  const goalTags = new Set(o.goals.flatMap((g) => g.tags));
+  const goalAbout = new Set(resolveSubjects(o.goals.flatMap((g) => [
+    ...g.tags.filter((t) => t.startsWith("keid:")).map((t) => t.slice("keid:".length)),
+    ...g.requestingEntityId ? [g.requestingEntityId] : []
+  ]), o.resolve));
+  const ranked = o.held.map((b) => {
+    const recency = Math.max(RECENCY_FLOOR, 1 / (1 + Math.max(0, o.tick - b.lastUpdatedAt) / RECENCY_HALF_LIFE));
+    const wanted = b.tags.some((t) => goalTags.has(t)) || b.about?.some((id) => goalAbout.has(id));
+    const subject = subjectLabel(b, known);
+    return {
+      score: b.confidence * recency * (wanted ? GOAL_BOOST : 1),
+      view: {
+        statement: b.statement,
+        category: b.category,
+        confidence: b.confidence,
+        ...b.about ? { about: b.about } : {},
+        ...subject ? { subject } : {}
+      }
+    };
+  }).sort((a, b) => b.score - a.score).map((r) => r.view);
+  const alike = rewordings(known);
+  const shown = /* @__PURE__ */ new Set();
+  const theirs = /* @__PURE__ */ new Map();
+  for (const b of ranked)
+    for (const id of b.about ?? []) {
+      const of = theirs.get(id);
+      if (of) of.push(b);
+      else theirs.set(id, [b]);
+    }
+  const onLines = /* @__PURE__ */ new Set();
+  const people = o.people.map((p, i) => {
+    const held = theirs.get(p.keid);
+    if (!held) return p;
+    const facts = [];
+    for (const b of held) {
+      if (facts.length === (o.withMe.has(p.keid) ? FACTS_SHOWN_WITH : FACTS_SHOWN)) break;
+      if (!facts.some((f) => alike(f, b))) facts.push(b);
+    }
+    if (i < o.inView) {
+      onLines.add(p.keid);
+      for (const f of facts) shown.add(f);
+    }
+    return { ...p, facts, factsHeld: held.length };
+  });
+  const beliefs = [];
+  const said = /* @__PURE__ */ new Set();
+  const counts = /* @__PURE__ */ new Map();
+  for (const b of ranked) {
+    if (beliefs.length === BELIEFS_SHOWN) break;
+    if (b.about?.some((id) => onLines.has(id))) continue;
+    const count = counts.get(b.category) ?? 0;
+    if (count === PER_CATEGORY_CAP) continue;
+    if (beliefs.some((s) => alike(s, b))) {
+      said.add(b);
+      continue;
+    }
+    counts.set(b.category, count + 1);
+    beliefs.push(b);
+    shown.add(b);
+  }
+  const rest = ranked.filter((b) => !shown.has(b));
+  return { beliefs, people, beyond: [...rest.filter((b) => !said.has(b)), ...rest.filter((b) => said.has(b))] };
+}
+function subjectLabel(b, known) {
+  const unnamed = (b.about ?? []).flatMap((id) => {
+    const p = known.get(id);
+    const name = p?.name ?? (p || /^\S*:\S+$/.test(id) ? void 0 : id);
+    if (name) return names(b.statement, name) ? [] : [name];
+    const at = p ? p.handles?.[0]?.keid : id.startsWith("ke:") ? void 0 : id;
+    return [`${p?.kind === "thing" ? "something" : "someone"}${at ? ` (${at})` : ""}`];
+  });
+  return unnamed.length > 0 ? unnamed.join(" and ") : void 0;
+}
+var words2 = (s) => (s.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:['’.:-][\p{L}\p{N}]+)*/gu) ?? []).map((w) => w.replaceAll("\u2019", "'"));
+function names(statement, name) {
+  const said = ` ${words2(statement).map((w) => w.replace(/'s$/, "")).join(" ")} `;
+  const full = words2(name);
+  return full.length > 0 && (said.includes(` ${full.join(" ")} `) || said.includes(` ${full[0]} `));
+}
+var FILLER = new Set("a an the and or of to in on at by for with from that this these those is are was were be been being am have has had do does did as it its i my me we our very just so also will would can could should".split(" "));
+var DENIES = /^(?:no|not|never|none|nobody|nothing|neither|nor|without|cannot|.+n't)$/;
+function rewordings(known) {
+  const read = /* @__PURE__ */ new Map();
+  const of = (b) => {
+    let r = read.get(b);
+    if (!r) {
+      const all = words2(b.statement);
+      const named = new Set((b.about ?? []).flatMap((id) => words2(known.get(id)?.name ?? "")));
+      r = {
+        what: [b.category, ...[...b.about ?? []].sort()].join("\n"),
+        // With one subject the line names them, so whether the sentence does too is
+        // no difference. With two, which comes first is what it says.
+        words: all.filter((w) => !FILLER.has(w) && !DENIES.test(w) && !(b.about?.length === 1 && named.has(w))),
+        denied: all.filter((w) => DENIES.test(w)).length
+      };
+      read.set(b, r);
+    }
+    return r;
+  };
+  return (shown, other) => {
+    const a = of(shown), b = of(other);
+    if (a.what !== b.what || a.denied !== b.denied || b.words.length === 0 || b.words.length < a.words.length * MOSTLY_SAID) return false;
+    let i = 0;
+    for (const w of a.words) if (w === b.words[i]) i++;
+    return i === b.words.length;
+  };
+}
+
 // src/cognition/faculties/executive.engine/context.ts
 var SPOKEN_TURNS_SHOWN = 6;
 var PEOPLE_SHOWN = 6;
@@ -14588,7 +14950,7 @@ var SECTION_PAGE_SIZE = {
   said: SPOKEN_TURNS_SHOWN,
   traits: 6
 };
-async function buildExecutiveContext(state, deps, recallQuery) {
+async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
   const identityEntity = state.entities.get("identity-self");
   const identityName = readIdentityName(state);
   const identityPrompt = identityEntity?.metadata?.prompt ?? "I am a self-aware mind.";
@@ -14639,7 +15001,6 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     }
   }
   const goalsList = deps.goalManager?.getActiveGoals() ?? [];
-  const activeGoalTags = new Set(goalsList.flatMap((g) => g.tags));
   const goals = goalsList.map((g) => ({
     id: g.id,
     description: g.description,
@@ -14650,59 +15011,20 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     lastActionAttemptTick: g.lastActionAttemptTick,
     lastActionType: g.lastActionType
   }));
-  const BELIEF_PROMPT_LIMIT = 30;
-  const PER_CATEGORY_CAP = 8;
-  const DEDUP_THRESHOLD = 0.7;
-  const RECENCY_HALF_LIFE = 200;
-  const GOAL_TAG_BOOST = 1.4;
-  const RECENCY_FLOOR = 0.4;
-  const allBeliefs = deps.semanticIntegrator?.getBeliefs() ?? [];
-  const currentTick = state.tick;
-  const _tokenize = (s) => new Set(s.toLowerCase().replace(/[^a-z0-9 ]/g, "").split(/\s+/).filter(Boolean));
-  const _jaccard = (a, b) => {
-    let intersection = 0;
-    for (const t of a) if (b.has(t)) intersection++;
-    return intersection / (a.size + b.size - intersection);
-  };
-  const sortedForDedup = [...allBeliefs].sort((a, b) => b.confidence - a.confidence);
-  const acceptedBeliefs = [];
-  const acceptedTokens = [];
-  for (const belief of sortedForDedup) {
-    const tokens = _tokenize(belief.statement);
-    const isDuplicate = acceptedTokens.some(
-      ({ tokens: ut, category: uc }) => uc === belief.category && _jaccard(tokens, ut) > DEDUP_THRESHOLD
-    );
-    if (!isDuplicate) {
-      acceptedBeliefs.push(belief);
-      acceptedTokens.push({ tokens, category: belief.category });
-    }
-  }
-  allBeliefs.length - acceptedBeliefs.length;
-  const scoredBeliefs = acceptedBeliefs.map((b) => {
-    const ticksSince = Math.max(0, currentTick - b.lastUpdatedAt);
-    const recency = Math.max(RECENCY_FLOOR, 1 / (1 + ticksSince / RECENCY_HALF_LIFE));
-    const goalMatch = b.tags.some((t) => activeGoalTags.has(t)) ? GOAL_TAG_BOOST : 1;
-    return { b, score: b.confidence * recency * goalMatch };
-  }).sort((a, b) => b.score - a.score);
-  const categoryCount = /* @__PURE__ */ new Map();
-  const cappedBeliefs = [];
-  for (const item of scoredBeliefs) {
-    const cat = item.b.category;
-    const count = categoryCount.get(cat) ?? 0;
-    if (count >= PER_CATEGORY_CAP) continue;
-    categoryCount.set(cat, count + 1);
-    cappedBeliefs.push(item);
-    if (cappedBeliefs.length >= BELIEF_PROMPT_LIMIT) break;
-  }
-  const asBelief = (b) => ({ statement: b.statement, category: b.category, confidence: b.confidence });
-  const beliefs = cappedBeliefs.map(({ b }) => asBelief(b));
-  const shownBeliefs = new Set(cappedBeliefs.map(({ b }) => b));
-  const accepted = new Set(acceptedBeliefs);
-  const beliefsBeyond = [
-    ...scoredBeliefs.filter(({ b }) => !shownBeliefs.has(b)).map(({ b }) => asBelief(b)),
-    ...sortedForDedup.filter((b) => !accepted.has(b)).map(asBelief)
-  ];
-  const beliefsOmitted = beliefsBeyond.length;
+  const who = resolverOf(state.entities);
+  const withMe = new Set(resolveSubjects(attending, who));
+  const ranked = rankKnownEntities(state);
+  const inOrder = [...ranked.filter((p) => withMe.has(p.keid)), ...ranked.filter((p) => !withMe.has(p.keid))];
+  const peopleInView = Math.max(PEOPLE_SHOWN, inOrder.filter((p) => withMe.has(p.keid)).length);
+  const { beliefs, beyond: beliefsBeyond, people } = viewBeliefs({
+    held: deps.semanticIntegrator?.getBeliefs() ?? [],
+    people: inOrder,
+    inView: peopleInView,
+    withMe,
+    tick: state.tick,
+    goals: goalsList,
+    resolve: who
+  });
   const perceptsRanked = rankPercepts(state);
   const percepts = perceptsRanked.slice(0, PERCEPTS_SHOWN);
   const affect = extractAffect(state);
@@ -14713,14 +15035,14 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     impulsivity: execParams.impulsivity ?? 0.3
   } : void 0;
   const recentActionsCapped = recentActionRecords(state.entities);
-  const names = /* @__PURE__ */ new Map();
+  const names2 = /* @__PURE__ */ new Map();
   for (const e of state.entities.values()) {
     if (e.type !== "known-entity") continue;
     const m = e.metadata ?? {};
     const n = m["name"];
-    if (typeof m["keid"] === "string" && !names.has(m["keid"]) && typeof n === "string" && n.trim()) names.set(m["keid"], n);
+    if (typeof m["keid"] === "string" && !names2.has(m["keid"]) && typeof n === "string" && n.trim()) names2.set(m["keid"], n);
   }
-  const nameOf2 = (keid) => names.get(keid);
+  const nameOf2 = (keid) => names2.get(keid);
   const spokenRanked = readSpokenTurns(state.entities).filter((t) => !t.isAck).reverse().map((t) => ({
     // Roster first, the record's stored name second. A name is learned over
     // time, so records written before the mind knew it keep the raw id — and
@@ -14733,7 +15055,6 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     ...t.answeredWith ? { answeredWith: t.answeredWith } : {}
   }));
   const spokenTurns = spokenRanked.slice(0, SPOKEN_TURNS_SHOWN);
-  const people = rankKnownEntities(state);
   const memoriesHeld = deps.episodicConsolidator?.getAllEpisodes().filter((ep) => ep.sourceType !== "goal").length;
   const plans = [];
   for (const entity of state.entities.values()) {
@@ -14786,15 +15107,15 @@ async function buildExecutiveContext(state, deps, recallQuery) {
     ...memoriesHeld !== void 0 ? { memoriesHeld } : {},
     ...memoryQuery !== void 0 ? { memoryQuery } : {},
     beliefs,
-    beliefsOmitted,
+    beliefsOmitted: beliefsBeyond.length,
     recentActions: recentActionsCapped,
     spokenTurns,
     behavioralDisposition,
     selfTuning,
-    knownEntities: people.length > 0 ? people.slice(0, PEOPLE_SHOWN) : void 0,
+    knownEntities: people.length > 0 ? people.slice(0, peopleInView) : void 0,
     outOfView: {
       beliefs: beliefsBeyond,
-      people: people.slice(PEOPLE_SHOWN),
+      people: people.slice(peopleInView),
       percepts: perceptsRanked.slice(PERCEPTS_SHOWN),
       spokenTurns: spokenRanked.slice(SPOKEN_TURNS_SHOWN)
     },
@@ -14906,7 +15227,7 @@ function rankKnownEntities(state) {
       a._recency = Math.max(a._recency, m.lastSeenTick ?? 0);
     } else if (e.type === "attachment.bond") {
       const keid = m.keid ?? e.id.replace(/^bond-/, "");
-      get(keid).closeness = m.attachmentStrength;
+      get(keid).closeness = m.strength;
     }
   }
   return [...byKeid.values()].sort((a, b) => b._recency - a._recency || (b.closeness ?? 0) - (a.closeness ?? 0)).map(({ _recency, ...rest }) => rest);
@@ -15099,6 +15420,11 @@ async function recallMemories(r, state, deps, context) {
     let ranked = found.filter((ep) => ep.sourceType !== "goal");
     if (ranked.length === 0)
       ranked = r.query ? held.map((ep, i) => ({ ep, i, score: queryMatch(r.query, _extractEpisodeContent(ep.content)) })).filter((m) => m.score > 0).sort((a, b) => b.score - a.score || a.i - b.i).map((m) => m.ep) : [...held].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    if (r.query) {
+      const withThem = store.query({ about: [r.query], limit: Infinity }).filter((ep) => ep.sourceType !== "goal");
+      const first = new Set(withThem.map((ep) => ep.id));
+      ranked = [...withThem, ...ranked.filter((ep) => !first.has(ep.id))];
+    }
     const from = r.query ? ranked : r.page === 1 ? ranked.filter((ep) => inView.has(ep.id)) : ranked.filter((ep) => !inView.has(ep.id));
     const nth = r.query || r.page === 1 ? r.page : r.page - 1;
     const items = from.slice((nth - 1) * size, nth * size);
@@ -15108,6 +15434,250 @@ async function recallMemories(r, state, deps, context) {
   };
   const want = r.query ? r.page * size : (r.page - 1) * size + inView.size;
   return query ? store.semanticQuery(query, { limit: want }, page) : page([]);
+}
+
+// src/cognition/faculties/executive.engine/parser.ts
+function parseResponse(responseText, state, recentActionTypes) {
+  const codeBlocks = [...responseText.matchAll(/```(?:json)?\s*\n?([\s\S]*?)\n?```/g)], actionsBlock = codeBlocks.find((m) => m[1].includes('"actions"')), fullText = actionsBlock?.[1]?.trim() ?? responseText.trim();
+  let actions, confidence = 0.5, stated;
+  try {
+    const parsed = JSON.parse(fullText);
+    if (!Array.isArray(parsed.actions))
+      throw new Error("actions is not an array");
+    actions = parsed.actions;
+    confidence = parsed.confidence ?? 0.5;
+    stated = typeof parsed.reasoning === "string" ? parsed.reasoning : void 0;
+  } catch {
+    const actionsStr = extractBalancedArray(fullText, "actions");
+    if (!actionsStr) {
+      logger.warn("[executive] No actions found in response \u2014 using fallback");
+      return buildFallbackOutput(state);
+    }
+    try {
+      actions = JSON.parse(actionsStr);
+    } catch {
+      logger.warn("[executive] Failed to parse actions array \u2014 using fallback");
+      return buildFallbackOutput(state);
+    }
+    const confidenceMatch = fullText.match(/"confidence"\s*:\s*([\d.]+)/);
+    confidence = confidenceMatch ? parseFloat(confidenceMatch[1]) : 0.5;
+  }
+  const full = parseTaggedBlocks({ actions, reasoning: fullText, confidence });
+  if (stated) full.reasoning = stripTaggedBlocks(stated);
+  const replyText = extractTextBlock(responseText, REPLY_TEXT_TAG);
+  if (replyText) full.replyText = replyText;
+  if (responseText.includes(NO_MESSAGE_OPEN))
+    full.noMessage = extractTextBlock(responseText, NO_MESSAGE_TAG) ?? "(no reason given)";
+  return full;
+}
+function parseIdeation(responseText) {
+  const codeBlocks = [...responseText.matchAll(/```(?:json)?\s*\n?([\s\S]*?)\n?```/g)], block = codeBlocks.find((m) => m[1].includes('"candidates"')), text = block?.[1]?.trim() ?? responseText.trim();
+  const coerce = (raw) => {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((c) => {
+      const o = c ?? {};
+      return {
+        approach: String(o.approach ?? "").trim(),
+        description: String(o.description ?? "").trim(),
+        upside: String(o.upside ?? "").trim(),
+        risk: String(o.risk ?? "").trim()
+      };
+    }).filter((c) => c.approach.length > 0 || c.description.length > 0);
+  };
+  try {
+    const parsed = JSON.parse(text);
+    const candidates = coerce(parsed.candidates);
+    if (candidates.length > 0) return { candidates };
+  } catch {
+  }
+  const arrStr = extractBalancedArray(text, "candidates");
+  if (arrStr) {
+    try {
+      return { candidates: coerce(JSON.parse(arrStr)) };
+    } catch {
+    }
+  }
+  logger.warn("[executive] ideation parse failed \u2014 no candidates (deliberate pass proceeds without an injected set)");
+  return { candidates: [] };
+}
+function extractBalancedArray(text, key) {
+  const keyMatch = text.match(new RegExp(`"${key}"\\s*:\\s*(\\[)`));
+  if (!keyMatch || keyMatch.index === void 0) return null;
+  const start = keyMatch.index + keyMatch[0].length - 1;
+  let depth = 0, inString = false, escape = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === "\\" && inString) {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 0)
+        return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+var OUTPUT_BLOCKS = [
+  "PLANS",
+  "BELIEFS",
+  "INTROSPECTION",
+  "NARRATIVE",
+  "IDENTITY",
+  "KNOWN_ENTITIES",
+  "GOALS_NEW",
+  "GOALS_ABANDON",
+  "GOALS_REPRIORITIZE",
+  "SELF_OBS",
+  "SKILLS",
+  "RECALL"
+];
+var CONVERSATION_BLOCKS = ["BELIEFS", "KNOWN_ENTITIES", "GOALS_NEW", "GOALS_ABANDON", "SELF_OBS", "RECALL"];
+var TAGGED_BLOCK_NAMES = [...OUTPUT_BLOCKS, "EFFECTORS", "REPLY_TEXT", "ACK"];
+function stripTaggedBlocks(reasoning) {
+  let out = reasoning;
+  for (const tag of TAGGED_BLOCK_NAMES)
+    out = out.replace(new RegExp(`\\[${tag}\\][\\s\\S]*?\\[/${tag}\\]`, "g"), "").replace(new RegExp(`\\[${tag}\\][\\s\\S]*$`, "g"), "");
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+function parseTaggedBlocks(minimal, state) {
+  const full = {
+    actions: minimal.actions,
+    reasoning: minimal.reasoning,
+    confidence: minimal.confidence
+  }, text = minimal.reasoning, taggedTypes = [...OUTPUT_BLOCKS, "EFFECTORS"], found = taggedTypes.filter((t) => text.includes(`[${t}]`));
+  if (found.length > 0) {
+    const closed = found.map((t) => `${t}: ${text.includes(`[/${t}]`) ? "CLOSED" : "UNCLOSED"}`).join(", ");
+    logger.info(`[executive] TAGGED BLOCKS: ${closed}`);
+  }
+  const parseJsonBlock = (tag) => {
+    const block = extractBlock(text, tag);
+    if (!block) return null;
+    const trimmed = block.trim();
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+    }
+    try {
+      const repaired = trimmed.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\");
+      return JSON.parse(repaired);
+    } catch {
+      return null;
+    }
+  };
+  try {
+    const plansData = parseJsonBlock("PLANS");
+    if (plansData?.plans) full.plans = plansData.plans;
+  } catch {
+  }
+  try {
+    const beliefsData = parseJsonBlock("BELIEFS");
+    if (beliefsData?.newBeliefs) full.newBeliefs = beliefsData.newBeliefs;
+  } catch {
+  }
+  try {
+    const introspectionData = parseJsonBlock("INTROSPECTION");
+    if (introspectionData?.introspection) full.introspection = introspectionData.introspection;
+  } catch {
+  }
+  try {
+    const narrativeData = parseJsonBlock("NARRATIVE");
+    if (narrativeData) {
+      if (narrativeData.narrative) full.narrative = narrativeData.narrative;
+      if (narrativeData.narrativeThemes) full.narrativeThemes = narrativeData.narrativeThemes;
+      if (narrativeData.currentSelfView) full.currentSelfView = narrativeData.currentSelfView;
+    }
+  } catch {
+  }
+  try {
+    const identityData = parseJsonBlock("IDENTITY");
+    if (identityData?.identityUpdates) full.identityUpdates = identityData.identityUpdates;
+    const knownEntityData = parseJsonBlock("KNOWN_ENTITIES");
+    if (knownEntityData?.knownEntityUpdates) full.knownEntityUpdates = knownEntityData.knownEntityUpdates;
+  } catch {
+  }
+  try {
+    const goalsNewData = parseJsonBlock("GOALS_NEW");
+    if (goalsNewData?.newGoals) full.newGoals = goalsNewData.newGoals;
+  } catch {
+  }
+  try {
+    const goalsAbandonData = parseJsonBlock("GOALS_ABANDON");
+    if (goalsAbandonData?.goalsToAbandon) full.goalsToAbandon = goalsAbandonData.goalsToAbandon;
+  } catch {
+  }
+  try {
+    const goalsReprioritizeData = parseJsonBlock("GOALS_REPRIORITIZE");
+    if (goalsReprioritizeData?.goalsToReprioritize) full.goalsToReprioritize = goalsReprioritizeData.goalsToReprioritize;
+  } catch {
+  }
+  try {
+    const selfObsData = parseJsonBlock("SELF_OBS");
+    if (selfObsData?.selfObservations) full.selfObservations = selfObsData.selfObservations;
+  } catch {
+  }
+  try {
+    const skillsData = parseJsonBlock("SKILLS");
+    if (skillsData?.newSkills) full.newSkills = skillsData.newSkills;
+  } catch {
+  }
+  try {
+    const recallData = parseJsonBlock("RECALL");
+    const asked = Array.isArray(recallData?.recall) ? recallData.recall : [];
+    const pageOf = (r, fallback) => Number.isInteger(r["page"]) && r["page"] > 0 ? r["page"] : fallback;
+    const recall = [];
+    for (const r of asked) {
+      if (!r || typeof r !== "object") continue;
+      if (typeof r["doc"] === "string" && r["doc"].trim()) {
+        recall.push({ doc: r["doc"].trim(), page: pageOf(r, 1) });
+        continue;
+      }
+      const section = RECALL_SECTIONS.find((s) => s === r["section"]);
+      if (!section) continue;
+      const query = typeof r["query"] === "string" && r["query"].trim() ? r["query"].trim() : void 0;
+      recall.push({ section, page: pageOf(r, query ? 1 : 2), ...query ? { query } : {} });
+    }
+    if (recall.length > 0) full.recall = recall;
+  } catch {
+  }
+  return full;
+}
+function extractBlock(text, tag) {
+  const regex = new RegExp(`\\[${tag}\\]\\s*\\n?([\\s\\S]*?)\\n?\\[/${tag}\\]`, "i");
+  const match = text.match(regex);
+  return match?.[1]?.trim() ?? null;
+}
+function extractTextBlock(text, tag) {
+  const open = `[${tag}]`;
+  const close = `[/${tag}]`;
+  const openIdx = text.indexOf(open);
+  if (openIdx === -1) return null;
+  const contentStart = openIdx + open.length;
+  const closeIdx = text.indexOf(close, contentStart);
+  const content = closeIdx !== -1 ? text.slice(contentStart, closeIdx) : text.slice(contentStart);
+  return stripProtocolMarkers(content) || null;
+}
+function buildFallbackOutput(state, _recentActionTypes) {
+  const energy = state.metrics.get("energy.level") ?? 100;
+  const sleepPressure = state.metrics.get("sleep.pressure") ?? 0;
+  const stressLoad = state.metrics.get("stress.load") ?? 0;
+  const reflex = energy < 20 ? { type: "rest", reasoning: "Energy critically low \u2014 I let myself recover." } : sleepPressure > 60 ? { type: "rest", reasoning: "Sleep pressure high \u2014 I let myself recover." } : stressLoad > 70 ? { type: "withdraw", reasoning: "Stress elevated \u2014 I pull back from the press of things." } : null;
+  return {
+    actions: reflex ? [{ type: reflex.type, reasoning: reflex.reasoning, expectedOutcome: "The body settles" }] : [],
+    reasoning: reflex ? `Heuristic fallback \u2014 my reasoning did not come back. ${reflex.reasoning}` : "Heuristic fallback \u2014 my reasoning did not come back, and nothing about my state is pressing. I intend nothing in particular; my body goes on choosing.",
+    confidence: 0.4
+  };
 }
 
 // src/cognition/faculties/executive.engine/prompt.factory.ts
@@ -15134,7 +15704,7 @@ function ruminationLine(w, view) {
   return `- [${w.type}] ${w.summary} (activation: ${w.activation.toFixed(2)})${renderItemData(w.data, w.handle, view)}`;
 }
 function beliefLine(b) {
-  return `- [${b.category}] ${b.statement} (confidence: ${(b.confidence * 100).toFixed(0)}%)`;
+  return `- [${b.category}] ${b.subject ? `${b.subject}: ` : ""}${b.statement} (confidence: ${(b.confidence * 100).toFixed(0)}%)`;
 }
 function memoryLine(m, currentTick, view) {
   const asMemory = view ? { ...view, mode: "reference" } : void 0;
@@ -15142,8 +15712,8 @@ function memoryLine(m, currentTick, view) {
   return `- ${m.content} (relevance: ${m.relevance.toFixed(2)}, emotional: ${m.emotionalContext}${age})${renderItemData(m.data, m.handle, asMemory, m.matchedPage)}`;
 }
 function spokenTurnLine(t) {
-  const words2 = t.text.trim();
-  const said = words2 ? ` \u2014 "${words2}"` : "";
+  const words3 = t.text.trim();
+  const said = words3 ? ` \u2014 "${words3}"` : "";
   const back = t.answered ? t.answeredWith?.trim() ? ` \u2014 they answered: "${t.answeredWith.trim()}"` : " \u2014 they answered (I do not have their words here)" : " \u2014 no answer yet";
   return `- **${t.target}** \xB7 ${t.age} ticks ago${said}${back}`;
 }
@@ -15204,16 +15774,28 @@ function recalledSection(r, context, state, has, view) {
   };
   let got;
   switch (r.section) {
-    case "beliefs":
-      got = pick([...context.beliefs, ...out?.beliefs ?? []], context.beliefs.length, beliefLine, (b) => `${b.category} ${b.statement}`);
+    case "beliefs": {
+      const people = [...context.knownEntities ?? [], ...out?.people ?? []];
+      const asked = r.query?.trim().toLowerCase();
+      const meant = asked ? people.find((p) => [p.name, p.keid, ...(p.handles ?? []).map((h) => h.keid)].some((k) => k?.toLowerCase() === asked))?.keid : void 0;
+      const called = new Map(people.map((p) => [p.keid, p.name ?? ""]));
+      const onLines = r.query === void 0 ? [] : (context.knownEntities ?? []).flatMap((p) => p.facts ?? []);
+      got = pick(
+        [.../* @__PURE__ */ new Set([...context.beliefs, ...onLines, ...out?.beliefs ?? []])],
+        context.beliefs.length,
+        beliefLine,
+        (b) => meant && b.about?.includes(meant) ? r.query : [b.category, ...(b.about ?? []).map((id) => called.get(id) ?? id), b.statement].join(" ")
+      );
       break;
+    }
     case "people": {
       const shown = context.knownEntities ?? [];
+      const facts = has("beliefs");
       got = pick(
         [...shown, ...out?.people ?? []],
         shown.length,
-        personLine,
-        (p) => [p.name, p.intention, ...(p.handles ?? []).map((h) => h.keid)].filter(Boolean).join(" ")
+        (p) => personLine(p, facts),
+        (p) => [p.name, p.intention, ...(p.handles ?? []).map((h) => h.keid), ...(facts ? p.facts ?? [] : []).map((f) => f.statement)].filter(Boolean).join(" ")
       );
       break;
     }
@@ -15264,7 +15846,7 @@ function moreTail(count, noun, section) {
   return line ? `
 ${line}` : "";
 }
-function personLine(s) {
+function personLine(s, facts = true) {
   const bits = [];
   if (s.intention) bits.push(`seems to want: ${s.intention}`);
   if (s.emotion) bits.push(`seems to feel: ${s.emotion}`);
@@ -15281,7 +15863,13 @@ function personLine(s) {
   reachable: ${where.join("; ")}` : "";
   const doubt = s.mayBeSameAs?.length ? `
   I hold a separate record for ${s.mayBeSameAs.join(" and ")} \u2014 this may be the same someone under another handle. I do not know. If I find out they are, I say so with **sameAs**.` : "";
-  return `- ${who}${bits.length ? " \u2014 " + bits.join(", ") : ""}${reach}${doubt}`;
+  const known = facts ? s.facts ?? [] : [];
+  const more = known.length > 0 ? (s.factsHeld ?? known.length) - known.length : 0;
+  const about = known.length === 0 ? "" : `
+  what I know of them:${known.map((f) => `
+  - ${f.statement} (confidence: ${(f.confidence * 100).toFixed(0)}%)`).join("")}${more > 0 ? `
+  ${more} more not in view \u2014 {"recall": [${JSON.stringify({ section: "beliefs", query: s.name ?? s.handles?.[0]?.keid ?? s.keid })}]} brings them.` : ""}`;
+  return `- ${who}${bits.length ? " \u2014 " + bits.join(", ") : ""}${reach}${about}${doubt}`;
 }
 function temporalLine(timeOfDay, circadian) {
   return `Body rhythm: it feels like ${labelForHour(timeOfDay)} to me (my own cycle, not a clock \u2014 I use \`check-time\` to find out the actual hour). Circadian phase: ${circadian.toFixed(2)}.`;
@@ -15350,7 +15938,7 @@ ${roleDescription}${architectureBlock}
 ## Output Guidelines
 - **actions**: What I intend to do. I express intent \u2014 my body finds the fit. My own stances are always with me (listed with the output schema below); *acquired* abilities, if any, appear under "## Abilities Available Now", and when there is no such section I have none of those \u2014 so a thing I want done that needs one is a thing to say I cannot do, not to attempt. When enacting a named ability that needs specifics (a query, a message, a value), put them in the action's "args" object and my body enacts it with exactly those args.
 - **plans**: Include for goals without existing plans or where plans need revision. I may keep multiple plans per goal \u2014 set **planId** to act on a specific existing plan (validate/execute/revise/cancel); omit it to draft a new one. My current plans are listed under "## Active Plans".
-- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it \u2014 do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established).
+- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it \u2014 do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established). When it is about someone or something in particular, **about** names them \u2014 each as "## People I Know" shows them, or by the id I see beside them \u2014 and I leave it out when it is about the world or myself.
 - **introspection**: Include when significant events occurred or I notice patterns. When I spot a cognitive bias in my own reasoning, name it in 'identifiedBiases' using its common term where one fits (e.g. overgeneralization, confirmation bias, recency bias) \u2014 this lets my self-assessment line up with the patterns my faculties detect on their own. What I can introspect on is what is written above: my state, my goals, my percepts, what I did and what came of it. I have NO view of the machinery underneath \u2014 no entity ids, no salience numbers, no queue depths, no engine internals. So when I am asked why I did something, I answer from what I can actually see, and where I cannot see, I say I do not know. Naming a mechanism I have no access to is not introspection, it is invention, and it is worse than the silence it replaces: it sends whoever asked me looking for something that was never there.
 - **narrative**: Extend my life story only from events grounded in my episodic memory or current percepts. Do not extend with invented scenarios.
 - **newGoals/goalsToAbandon/goalsToReprioritize**: Manage my goal hierarchy.
@@ -15359,7 +15947,7 @@ ${roleDescription}${architectureBlock}
 - **identityUpdates.values**: Values I hold that are not yet listed \u2014 each is added to mine; none is removed.
 - **identityUpdates.style**: How I speak, as a short phrase \u2014 taken while my style is still generic.
 - **recall**: Something I hold that is larger than one page shows as a document \u2014 its size and a handle (\`doc:\u2026\`) \u2014 with only a page, or none, in view. Naming the handle and a page brings that page back whole on my next cycle, under "## Brought Back". A section that shows only some of what I hold \u2014 beliefs, people, percepts, memories, self-observations, what I said, traits \u2014 says exactly how many more there are; naming the section with a page, or with a query, brings those back the same way (\`{"section": "beliefs", "query": "payments"}\`). It is my own memory as it arrived, not something new: to learn what the world says NOW, I act again.
-- **knownEntityUpdates**: What I've learned about someone/something I'm dealing with. Array of {keid, name?, learned?, feeling?, sameAs?}. Use the keid from "## People I Know". Set name only when I actually learn their name; learned is an array of facts about them (stored as memories); feeling is how I feel toward them (-1..1). **sameAs** is another keid I have concluded is this same someone met under a different handle \u2014 it fuses my two records into one, so I use it only when I actually know, not when I merely suspect. Record only what I genuinely learned this turn.
+- **knownEntityUpdates**: What I've learned about someone/something I'm dealing with. Array of {keid, name?, learned?, feeling?, sameAs?}. **keid** is who: their name as "## People I Know" shows it, or the id I see beside them. Set name only when I actually learn their name; learned is an array of facts about them (stored as memories); feeling is how I feel toward them (-1..1). **sameAs** is another keid I have concluded is this same someone met under a different handle \u2014 it fuses my two records into one, so I use it only when I actually know, not when I merely suspect. Record only what I genuinely learned this turn.
 
 ## Required Output
 Output a single JSON object with these fields:
@@ -15428,7 +16016,7 @@ simultaneously \u2014 this is how I achieve parallel execution without
 specifying it explicitly.
 
 [BELIEFS]
-{"newBeliefs": [{"statement": "...", "category": "self_belief|world_fact|social_belief|causal_rule|pattern", "confidence": 0.8, "evidence": "single_observation|recurring_pattern|strong_pattern", "tags": [...]}]}
+{"newBeliefs": [{"statement": "...", "category": "self_belief|world_fact|social_belief|causal_rule|pattern", "confidence": 0.8, "evidence": "single_observation|recurring_pattern|strong_pattern", "tags": [...], "about": ["Mara"]}]}
 [/BELIEFS]
 
 [INTROSPECTION]
@@ -15593,7 +16181,7 @@ ${context.workingMemory.map((w) => ruminationLine(w, view)).join("\n") || "Nothi
     const beliefsBlock = has("beliefs") ? `## My Beliefs
 ${context.beliefs.map(beliefLine).join("\n") || "No strong beliefs yet"}${moreTail(context.beliefsOmitted, "beliefs I hold are", "beliefs")}` : "";
     const socialBlock = context.knownEntities && context.knownEntities.length > 0 ? `## People I Know
-${context.knownEntities.map(personLine).join("\n")}${moreTail(context.outOfView?.people.length ?? 0, "people I know are", "people")}` : "";
+${context.knownEntities.map((p) => personLine(p, has("beliefs"))).join("\n")}${moreTail(context.outOfView?.people.length ?? 0, "people I know are", "people")}` : "";
     const conversationsBlock = options.mode !== "facet" && options.activeConversations?.length ? `## In Conversation Now
 ${options.activeConversations.map((c) => {
       const who = `- ${c.name ?? "someone"} (id: ${c.entityId})`;
@@ -15644,7 +16232,6 @@ I've been focused on ${context.currentFocus.goalDescription ? `"${context.curren
    *               facets never send messages.
    */
   static buildOutputFormatInstruction(mode = "master") {
-    const availableTags = "PLANS, BELIEFS, INTROSPECTION, NARRATIVE, IDENTITY, GOALS_NEW, GOALS_ABANDON, GOALS_REPRIORITIZE, SELF_OBS, RECALL";
     return `
 
 ## Response Format (REQUIRED)
@@ -15658,7 +16245,7 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
 }
 \`\`\`
 
-The "reasoning" field MUST contain ALL my thinking. Embed optional outputs as tagged blocks inside the reasoning field. Available tags: ${availableTags}. Only include tags for sections that have meaningful content.`;
+The "reasoning" field MUST contain ALL my thinking. Embed optional outputs as tagged blocks inside the reasoning field. Available tags: ${OUTPUT_BLOCKS.join(", ")}. Only include tags for sections that have meaningful content.`;
   }
   /**
    * Output-format instruction for the ideation (propose) pass of the deliberate path.
@@ -15688,8 +16275,8 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
    * Build a fresh context for the current tick.
    * Used by master AND facets to get the latest live state.
    */
-  static async buildFreshContext(deps, state, recallQuery) {
-    return buildExecutiveContext(state, deps, recallQuery);
+  static async buildFreshContext(deps, state, recallQuery, attending) {
+    return buildExecutiveContext(state, deps, recallQuery, attending);
   }
   // ── Computed metrics ───────────────────────────────────────
   /**
@@ -15708,8 +16295,9 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
    * volume, and environmental salience.
    */
   static computeEpistemicUncertainty(context, state) {
-    const beliefCount = context.beliefs.length;
-    const avgConf = beliefCount > 0 ? context.beliefs.reduce((s, b) => s + b.confidence, 0) / beliefCount : 0;
+    const beliefs = [.../* @__PURE__ */ new Set([...context.beliefs, ...(context.knownEntities ?? []).flatMap((p) => p.facts ?? [])])];
+    const beliefCount = beliefs.length;
+    const avgConf = beliefCount > 0 ? beliefs.reduce((s, b) => s + b.confidence, 0) / beliefCount : 0;
     const episodicSize = state.metrics.get("memory.episodic_total") ?? 0;
     const topSalience = context.percepts[0]?.salience ?? 0;
     const certainty = 0.3 * Math.min(beliefCount / 50, 1) + 0.3 * avgConf + 0.25 * Math.min(episodicSize / 200, 1) + 0.15 * (1 - Math.min(topSalience, 1));
@@ -16110,265 +16698,6 @@ function updateGatingState(gs, state, _tick, didActivate, cleanedBuffer) {
   gs.lowValenceTickCount = valence < -0.4 ? gs.lowValenceTickCount + 1 : 0;
   if (didActivate)
     gs.lastExecutiveTick = _tick;
-}
-
-// src/cognition/faculties/executive.engine/parser.ts
-function parseResponse(responseText, state, recentActionTypes) {
-  const codeBlocks = [...responseText.matchAll(/```(?:json)?\s*\n?([\s\S]*?)\n?```/g)], actionsBlock = codeBlocks.find((m) => m[1].includes('"actions"')), fullText = actionsBlock?.[1]?.trim() ?? responseText.trim();
-  let actions, confidence = 0.5, stated;
-  try {
-    const parsed = JSON.parse(fullText);
-    if (!Array.isArray(parsed.actions))
-      throw new Error("actions is not an array");
-    actions = parsed.actions;
-    confidence = parsed.confidence ?? 0.5;
-    stated = typeof parsed.reasoning === "string" ? parsed.reasoning : void 0;
-  } catch {
-    const actionsStr = extractBalancedArray(fullText, "actions");
-    if (!actionsStr) {
-      logger.warn("[executive] No actions found in response \u2014 using fallback");
-      return buildFallbackOutput(state);
-    }
-    try {
-      actions = JSON.parse(actionsStr);
-    } catch {
-      logger.warn("[executive] Failed to parse actions array \u2014 using fallback");
-      return buildFallbackOutput(state);
-    }
-    const confidenceMatch = fullText.match(/"confidence"\s*:\s*([\d.]+)/);
-    confidence = confidenceMatch ? parseFloat(confidenceMatch[1]) : 0.5;
-  }
-  const full = parseTaggedBlocks({ actions, reasoning: fullText, confidence });
-  if (stated) full.reasoning = stripTaggedBlocks(stated);
-  const replyText = extractTextBlock(responseText, REPLY_TEXT_TAG);
-  if (replyText) full.replyText = replyText;
-  if (responseText.includes(NO_MESSAGE_OPEN))
-    full.noMessage = extractTextBlock(responseText, NO_MESSAGE_TAG) ?? "(no reason given)";
-  return full;
-}
-function parseIdeation(responseText) {
-  const codeBlocks = [...responseText.matchAll(/```(?:json)?\s*\n?([\s\S]*?)\n?```/g)], block = codeBlocks.find((m) => m[1].includes('"candidates"')), text = block?.[1]?.trim() ?? responseText.trim();
-  const coerce = (raw) => {
-    if (!Array.isArray(raw)) return [];
-    return raw.map((c) => {
-      const o = c ?? {};
-      return {
-        approach: String(o.approach ?? "").trim(),
-        description: String(o.description ?? "").trim(),
-        upside: String(o.upside ?? "").trim(),
-        risk: String(o.risk ?? "").trim()
-      };
-    }).filter((c) => c.approach.length > 0 || c.description.length > 0);
-  };
-  try {
-    const parsed = JSON.parse(text);
-    const candidates = coerce(parsed.candidates);
-    if (candidates.length > 0) return { candidates };
-  } catch {
-  }
-  const arrStr = extractBalancedArray(text, "candidates");
-  if (arrStr) {
-    try {
-      return { candidates: coerce(JSON.parse(arrStr)) };
-    } catch {
-    }
-  }
-  logger.warn("[executive] ideation parse failed \u2014 no candidates (deliberate pass proceeds without an injected set)");
-  return { candidates: [] };
-}
-function extractBalancedArray(text, key) {
-  const keyMatch = text.match(new RegExp(`"${key}"\\s*:\\s*(\\[)`));
-  if (!keyMatch || keyMatch.index === void 0) return null;
-  const start = keyMatch.index + keyMatch[0].length - 1;
-  let depth = 0, inString = false, escape = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (ch === "\\" && inString) {
-      escape = true;
-      continue;
-    }
-    if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (inString) continue;
-    if (ch === "[" || ch === "{") depth++;
-    else if (ch === "]" || ch === "}") {
-      depth--;
-      if (depth === 0)
-        return text.slice(start, i + 1);
-    }
-  }
-  return null;
-}
-var TAGGED_BLOCK_NAMES = [
-  "PLANS",
-  "BELIEFS",
-  "INTROSPECTION",
-  "NARRATIVE",
-  "IDENTITY",
-  "KNOWN_ENTITIES",
-  "GOALS_NEW",
-  "GOALS_ABANDON",
-  "GOALS_REPRIORITIZE",
-  "EFFECTORS",
-  "SELF_OBS",
-  "SKILLS",
-  "RECALL",
-  "REPLY_TEXT",
-  "ACK"
-];
-function stripTaggedBlocks(reasoning) {
-  let out = reasoning;
-  for (const tag of TAGGED_BLOCK_NAMES)
-    out = out.replace(new RegExp(`\\[${tag}\\][\\s\\S]*?\\[/${tag}\\]`, "g"), "").replace(new RegExp(`\\[${tag}\\][\\s\\S]*$`, "g"), "");
-  return out.replace(/\n{3,}/g, "\n\n").trim();
-}
-function parseTaggedBlocks(minimal, state) {
-  const full = {
-    actions: minimal.actions,
-    reasoning: minimal.reasoning,
-    confidence: minimal.confidence
-  }, text = minimal.reasoning, taggedTypes = [
-    "PLANS",
-    "BELIEFS",
-    "INTROSPECTION",
-    "NARRATIVE",
-    "IDENTITY",
-    "KNOWN_ENTITIES",
-    "GOALS_NEW",
-    "GOALS_ABANDON",
-    "GOALS_REPRIORITIZE",
-    "EFFECTORS",
-    "SELF_OBS",
-    "SKILLS",
-    "RECALL"
-  ], found = taggedTypes.filter((t) => text.includes(`[${t}]`));
-  if (found.length > 0) {
-    const closed = found.map((t) => `${t}: ${text.includes(`[/${t}]`) ? "CLOSED" : "UNCLOSED"}`).join(", ");
-    logger.info(`[executive] TAGGED BLOCKS: ${closed}`);
-  }
-  const parseJsonBlock = (tag) => {
-    const block = extractBlock(text, tag);
-    if (!block) return null;
-    const trimmed = block.trim();
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-    }
-    try {
-      const repaired = trimmed.replace(/\\"/g, '"').replace(/\\n/g, "\n").replace(/\\\\/g, "\\");
-      return JSON.parse(repaired);
-    } catch {
-      return null;
-    }
-  };
-  try {
-    const plansData = parseJsonBlock("PLANS");
-    if (plansData?.plans) full.plans = plansData.plans;
-  } catch {
-  }
-  try {
-    const beliefsData = parseJsonBlock("BELIEFS");
-    if (beliefsData?.newBeliefs) full.newBeliefs = beliefsData.newBeliefs;
-  } catch {
-  }
-  try {
-    const introspectionData = parseJsonBlock("INTROSPECTION");
-    if (introspectionData?.introspection) full.introspection = introspectionData.introspection;
-  } catch {
-  }
-  try {
-    const narrativeData = parseJsonBlock("NARRATIVE");
-    if (narrativeData) {
-      if (narrativeData.narrative) full.narrative = narrativeData.narrative;
-      if (narrativeData.narrativeThemes) full.narrativeThemes = narrativeData.narrativeThemes;
-      if (narrativeData.currentSelfView) full.currentSelfView = narrativeData.currentSelfView;
-    }
-  } catch {
-  }
-  try {
-    const identityData = parseJsonBlock("IDENTITY");
-    if (identityData?.identityUpdates) full.identityUpdates = identityData.identityUpdates;
-    const knownEntityData = parseJsonBlock("KNOWN_ENTITIES");
-    if (knownEntityData?.knownEntityUpdates) full.knownEntityUpdates = knownEntityData.knownEntityUpdates;
-  } catch {
-  }
-  try {
-    const goalsNewData = parseJsonBlock("GOALS_NEW");
-    if (goalsNewData?.newGoals) full.newGoals = goalsNewData.newGoals;
-  } catch {
-  }
-  try {
-    const goalsAbandonData = parseJsonBlock("GOALS_ABANDON");
-    if (goalsAbandonData?.goalsToAbandon) full.goalsToAbandon = goalsAbandonData.goalsToAbandon;
-  } catch {
-  }
-  try {
-    const goalsReprioritizeData = parseJsonBlock("GOALS_REPRIORITIZE");
-    if (goalsReprioritizeData?.goalsToReprioritize) full.goalsToReprioritize = goalsReprioritizeData.goalsToReprioritize;
-  } catch {
-  }
-  try {
-    const selfObsData = parseJsonBlock("SELF_OBS");
-    if (selfObsData?.selfObservations) full.selfObservations = selfObsData.selfObservations;
-  } catch {
-  }
-  try {
-    const skillsData = parseJsonBlock("SKILLS");
-    if (skillsData?.newSkills) full.newSkills = skillsData.newSkills;
-  } catch {
-  }
-  try {
-    const recallData = parseJsonBlock("RECALL");
-    const asked = Array.isArray(recallData?.recall) ? recallData.recall : [];
-    const pageOf = (r, fallback) => Number.isInteger(r["page"]) && r["page"] > 0 ? r["page"] : fallback;
-    const recall = [];
-    for (const r of asked) {
-      if (!r || typeof r !== "object") continue;
-      if (typeof r["doc"] === "string" && r["doc"].trim()) {
-        recall.push({ doc: r["doc"].trim(), page: pageOf(r, 1) });
-        continue;
-      }
-      const section = RECALL_SECTIONS.find((s) => s === r["section"]);
-      if (!section) continue;
-      const query = typeof r["query"] === "string" && r["query"].trim() ? r["query"].trim() : void 0;
-      recall.push({ section, page: pageOf(r, query ? 1 : 2), ...query ? { query } : {} });
-    }
-    if (recall.length > 0) full.recall = recall;
-  } catch {
-  }
-  return full;
-}
-function extractBlock(text, tag) {
-  const regex = new RegExp(`\\[${tag}\\]\\s*\\n?([\\s\\S]*?)\\n?\\[/${tag}\\]`, "i");
-  const match = text.match(regex);
-  return match?.[1]?.trim() ?? null;
-}
-function extractTextBlock(text, tag) {
-  const open = `[${tag}]`;
-  const close = `[/${tag}]`;
-  const openIdx = text.indexOf(open);
-  if (openIdx === -1) return null;
-  const contentStart = openIdx + open.length;
-  const closeIdx = text.indexOf(close, contentStart);
-  const content = closeIdx !== -1 ? text.slice(contentStart, closeIdx) : text.slice(contentStart);
-  return stripProtocolMarkers(content) || null;
-}
-function buildFallbackOutput(state, _recentActionTypes) {
-  const energy = state.metrics.get("energy.level") ?? 100;
-  const sleepPressure = state.metrics.get("sleep.pressure") ?? 0;
-  const stressLoad = state.metrics.get("stress.load") ?? 0;
-  const reflex = energy < 20 ? { type: "rest", reasoning: "Energy critically low \u2014 I let myself recover." } : sleepPressure > 60 ? { type: "rest", reasoning: "Sleep pressure high \u2014 I let myself recover." } : stressLoad > 70 ? { type: "withdraw", reasoning: "Stress elevated \u2014 I pull back from the press of things." } : null;
-  return {
-    actions: reflex ? [{ type: reflex.type, reasoning: reflex.reasoning, expectedOutcome: "The body settles" }] : [],
-    reasoning: reflex ? `Heuristic fallback \u2014 my reasoning did not come back. ${reflex.reasoning}` : "Heuristic fallback \u2014 my reasoning did not come back, and nothing about my state is pressing. I intend nothing in particular; my body goes on choosing.",
-    confidence: 0.4
-  };
 }
 
 // src/cognition/faculties/executive.engine/effort.gate.ts
@@ -16830,7 +17159,12 @@ var ExecutiveFacet = class {
     if (!reportFocus)
       throw new Error(`[executive.facet] ${this.facetId} no focus set. Call setFocus() before report().`);
     const currentState = this._currentStateRef;
-    const execContext = await PromptFactory.buildFreshContext(this._contextDeps, currentState, reportFocus.recallQuery);
+    const execContext = await PromptFactory.buildFreshContext(
+      this._contextDeps,
+      currentState,
+      reportFocus.recallQuery,
+      reportFocus.subjectEntityId ? [reportFocus.subjectEntityId] : []
+    );
     const qualityModulation = PromptFactory.computeQualityModulation(currentState);
     const epistemicUncertainty = PromptFactory.computeEpistemicUncertainty(execContext, currentState);
     const focus = this._masterSyncHistory.length > 0 ? {
@@ -16872,7 +17206,8 @@ ${this._facetReasoningHistory.join("\n")}` : "";
         process: "ideation",
         function: reportFocus.function ?? "-",
         scope: this.facetId,
-        demand: processSelection.effortScore
+        demand: processSelection.effortScore,
+        deliberate: true
       };
       const { message: ideationUserMessage } = fitToBudget(this._callView(ideationMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
         context: execContext,
@@ -16910,7 +17245,8 @@ ${this._facetReasoningHistory.join("\n")}` : "";
       // in the by-function cost breakdown. The typed axes caught it.
       function: reportFocus.function ?? "-",
       scope: this.facetId,
-      demand: processSelection.effortScore
+      demand: processSelection.effortScore,
+      deliberate: processSelection.process === "deliberate"
     };
     const fitted = fitToBudget(this._callView(facetMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
       context: execContext,
@@ -17012,6 +17348,7 @@ ${this._facetReasoningHistory.join("\n")}` : "";
     };
     const dec = typeof decision.decision === "object" && decision.decision !== null ? decision.decision : {};
     const knownEntityUpdates = dec["knownEntityUpdates"] ?? output.knownEntityUpdates;
+    const newBeliefs = dec["newBeliefs"] ?? output.newBeliefs;
     this._bus.publish({
       type: "executive.facet.progress",
       version: 1,
@@ -17029,8 +17366,8 @@ ${this._facetReasoningHistory.join("\n")}` : "";
         // Asked for in every facet's prompt and kept by no extractor.
         goalsToReprioritize: output.goalsToReprioritize,
         // promoted for SemanticIntegrator
-        newBeliefs: dec["newBeliefs"],
-        // promoted for SemanticIntegrator (learned facts about others → keid-tagged beliefs)
+        newBeliefs,
+        // promoted for SemanticIntegrator (facts learned about others → beliefs about them)
         knownEntityUpdates,
         contextId: report.contextId,
         tick: currentState.tick
@@ -17736,6 +18073,7 @@ var ExecutiveEngine = class extends AsyncEngine {
    */
   _buildDirector(model) {
     const provider = this._requireProvider();
+    const entry = this._llm?.credentials?.[provider];
     return new LLMDirector({
       willId: this._willId,
       model,
@@ -17745,11 +18083,11 @@ var ExecutiveEngine = class extends AsyncEngine {
       // ANTHROPIC_API_KEY for every provider, so a Will pointed elsewhere sent
       // Anthropic's key to a stranger. This one can only ever read the key
       // belonging to the provider actually configured.
-      apiKey: this._llm?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv(provider) ?? "",
+      apiKey: this._llm?.apiKey ?? entry?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv(provider) ?? "",
       provider,
       // Optional base-URL override (e.g. Ollama / Azure / self-hosted). Unset →
       // the director uses the provider's official endpoint.
-      baseUrl: this._llm?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
+      baseUrl: this._llm?.baseUrl ?? entry?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
       timeoutMs: this._llm?.timeoutMs ?? (process.env.WILL_LLM_TIMEOUT_MS ? parseInt(process.env.WILL_LLM_TIMEOUT_MS) : void 0),
       sessionLogger: this._sessionLogger,
       mock: this._testMode,
@@ -17766,10 +18104,11 @@ var ExecutiveEngine = class extends AsyncEngine {
       ...this._llm?.router ? { router: this._llm.router } : {},
       // Dialect for the default provider — required for anything outside the
       // known set, so the engine never guesses how to talk to an endpoint.
-      ...this._llm?.wire ? { wire: this._llm.wire } : {},
+      ...this._llm?.wire ?? entry?.wire ? { wire: this._llm?.wire ?? entry.wire } : {},
       // What fits a call — host-declared, matched per routed model (LOSSLESS P5a).
       ...this._llm?.contextWindow ? { contextWindow: this._llm.contextWindow } : {},
       ...this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {},
+      ...this._llm?.providerWindows ? { providerWindows: this._llm.providerWindows } : {},
       // What the host adds to each model's requests, in the provider's own words.
       ...this._llm?.requestFields ? { requestFields: this._llm.requestFields } : {}
     });
@@ -18114,7 +18453,7 @@ var ExecutiveEngine = class extends AsyncEngine {
       goalManager: this._goalManager,
       episodicConsolidator: this._episodicConsolidator,
       semanticIntegrator: this._semanticIntegrator
-    }, state);
+    }, state, void 0, this._activeConversations().map((c) => c.entityId));
     stream.report("context_assembled", {
       workingMemoryItems: execContext.workingMemory.length,
       activeGoals: execContext.goals.length,
@@ -18169,7 +18508,7 @@ var ExecutiveEngine = class extends AsyncEngine {
     let ideationCandidates;
     if (processSelection.process === "deliberate" && this._llmDirector) {
       const ideationStart = wallClock();
-      const ideationMeta = { category: "executive", attribute: "master", process: "ideation", function: "-", demand: processSelection.effortScore };
+      const ideationMeta = { category: "executive", attribute: "master", process: "ideation", function: "-", demand: processSelection.effortScore, deliberate: true };
       const { message: ideationUserMessage } = fitToBudget(this._callView(ideationMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
         context: execContext,
         state,
@@ -18201,7 +18540,7 @@ var ExecutiveEngine = class extends AsyncEngine {
       process: processSelection.process,
       candidateCount: ideationCandidates?.length ?? 0
     });
-    const masterMeta = { category: "executive", attribute: "master", process: "decision", function: "-", demand: processSelection.effortScore };
+    const masterMeta = { category: "executive", attribute: "master", process: "decision", function: "-", demand: processSelection.effortScore, deliberate: processSelection.process === "deliberate" };
     const fitted = fitToBudget(this._callView(masterMeta, systemPrompt), (view) => PromptFactory.buildUserMessage({
       context: execContext,
       state,
@@ -22569,7 +22908,7 @@ var EmpathySimulator = class {
     }
     let vicariousValence = 0, vicariousArousal = 0;
     for (const es of empathicStates) {
-      const bond = state.entities.get(`bond-${es.targetKeid}`)?.metadata?.attachmentStrength ?? 0;
+      const bond = state.entities.get(`bond-${es.targetKeid}`)?.metadata?.strength ?? 0;
       const w = es.resonanceStrength * (1 + EMPATHY_BOND_AMPLIFY * bond);
       vicariousValence += es.estimatedEmotion.valence * w;
       vicariousArousal += es.estimatedEmotion.arousal * w;
@@ -22831,6 +23170,8 @@ var KnownEntityTracker = class {
   // Buffered from senses.*.percept events; drained each tick in react().
   _pendingEncounters = [];
   // Buffered from known.entity.learned (the conscious / reasoning write-path, Phase 2.2).
+  /** How many facts the mind holds about each referent, as of this tick. */
+  _facts = /* @__PURE__ */ new Map();
   _pendingConscious = [];
   // Buffered from action.outcome — the reliability track-record signal (Phase 4).
   _pendingOutcomes = [];
@@ -22936,9 +23277,10 @@ var KnownEntityTracker = class {
       touched = true;
     }
     for (const u of this._pendingConscious.splice(0)) {
-      const d = this._getOrCreate(u.keid, "audition", tick);
+      const d = this._meant(u.keid, u.name, tick);
+      if (!d) continue;
       if (u.sameAs) {
-        const other = this._dossiers.get(canonicalOf(this._aliases, u.sameAs));
+        const other = this._known(u.sameAs);
         if (other && other.keid !== d.keid) this._fuse(d, other, commands);
       }
       if (u.name) d.name = u.name;
@@ -22953,9 +23295,24 @@ var KnownEntityTracker = class {
       d.reliability = Math.max(0, Math.min(1, d.reliability + this._reliabilityRate * (o.signal - d.reliability)));
       touched = true;
     }
+    const facts = /* @__PURE__ */ new Map();
+    for (const e of state.entities.values()) {
+      if (e.type !== "belief" || e.metadata?.["lastUpdatedAt"] === void 0) continue;
+      const about = e.metadata["about"];
+      if (!Array.isArray(about)) continue;
+      for (const id of about) {
+        const keid = canonicalOf(this._aliases, id);
+        facts.set(keid, (facts.get(keid) ?? 0) + 1);
+      }
+    }
+    const before = this._facts;
+    this._facts = facts;
+    for (const d of this._dossiers.values())
+      if ((before.get(d.keid) ?? 0) !== (facts.get(d.keid) ?? 0))
+        d.resolutionConfidence = this._resolution(d);
     if (this._recognise(commands)) touched = true;
     for (const d of [...this._dossiers.values()])
-      if (d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION) {
+      if (d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get(d.keid)) {
         this._dossiers.delete(d.keid);
         commands.delete.push(`ke-${d.keid}`);
       }
@@ -23077,9 +23434,37 @@ var KnownEntityTracker = class {
       metadata: { aliasKeid: alias.keid, canonicalKeid: canon.keid }
     });
   }
-  /** Resolution confidence: a learned name plus repeated encounters identify a referent. */
+  /**
+   * Resolution confidence: a learned name identifies a referent, and so does meeting them
+   * again and knowing something about them. A fact says as much as two meetings.
+   */
   _resolution(d) {
-    return Math.min(1, (d.name ? 0.4 : 0) + Math.min(0.6, d.encounterCount * 0.05));
+    const facts = this._facts.get(d.keid) ?? 0;
+    return Math.min(1, (d.name ? 0.4 : 0) + Math.min(0.6, d.encounterCount * 0.05 + facts * 0.1));
+  }
+  /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
+  _known(ref) {
+    const keid = referentResolver(this._aliases, this._dossiers.values())(ref);
+    return keid ? this._dossiers.get(keid) : void 0;
+  }
+  /**
+   * The someone the mind means by `ref` when it records what it learned of them — or a
+   * new someone, when it has never met who it means.
+   *
+   * Every address the mind is shown belongs to someone already held here, so a lone
+   * reference that finds nobody is a name it has heard, and that is what they are called.
+   * It was taken for an address: an anchor was minted for the word itself, with no name,
+   * so a person known as two was never noticed, and what was felt toward them was let go
+   * on the next tick. An address nobody was met at, with no name, says nothing to hold.
+   */
+  _meant(ref, name, tick) {
+    const held = this._known(ref);
+    if (held) return held;
+    if (name && name.trim().toLowerCase() !== ref.trim().toLowerCase()) return this._getOrCreate(ref, "audition", tick);
+    if (ref.includes(":")) return void 0;
+    const d = this._getOrCreate(mintReferentId(ref.trim().toLowerCase()), "audition", tick);
+    d.name ??= ref.trim();
+    return d;
   }
   /**
    * Fuse dossiers that have resolved to the same name into one canonical referent. Returns
@@ -23398,7 +23783,7 @@ Step 1 \u2014 JSON object (my private reasoning, optionally in a \`\`\`json code
 }
 \`\`\`
 
-Available reasoning tags: BELIEFS, GOALS_NEW, GOALS_ABANDON, SELF_OBS, RECALL. Include only those with meaningful content.
+Available reasoning tags: ${CONVERSATION_BLOCKS.join(", ")}. Include only those with meaningful content.
 
 Step 2 \u2014 My reply to the speaker (plain text, streamed live to them):
 
@@ -24199,8 +24584,8 @@ var AuditionEngine = class extends BaseSenseEngine {
    * No wallClock: these ids live in state, and a wall-clock id makes the recorded
    * and replayed runs diverge (R2).
    */
-  _sentKey(prefix, entityId, words2) {
-    return `${prefix}-${entityId}-${this._lastDecisionTick}-${fnv1a(words2)}`;
+  _sentKey(prefix, entityId, words3) {
+    return `${prefix}-${entityId}-${this._lastDecisionTick}-${fnv1a(words3)}`;
   }
   _writeReceived(entityId, speakerName, content, threadId) {
     if (!this._memorySink) return;
@@ -24447,8 +24832,8 @@ var SomatosensationEngine = class extends BaseSenseEngine {
   }
 };
 function labelFor(signal, data) {
-  const words2 = hostSummary(data);
-  if (words2) return words2;
+  const words3 = hostSummary(data);
+  if (words3) return words3;
   if (typeof data === "string" && data.length > 0 && data.length <= PERCEPT_SUMMARY_CAP) return data;
   const rendered = compact(data);
   const label = rendered ? `${signal}: ${rendered}` : `Something happened: ${signal}.`;
@@ -27422,13 +27807,22 @@ function providerRequestFields(providers) {
     if (entry?.requestFields) out[name] = entry.requestFields;
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function byProvider(providers, field) {
+  const out = {};
+  for (const [name, entry] of Object.entries(providers ?? {})) {
+    const value = entry?.[field];
+    if (value) out[name] = value;
+  }
+  return Object.keys(out).length > 0 ? out : void 0;
+}
 function providerCredentials(providers) {
   const out = {};
   for (const [name, entry] of Object.entries(providers)) {
     if (!entry?.apiKey) continue;
     out[name] = {
       apiKey: entry.apiKey,
-      ...entry.baseUrl ? { baseUrl: entry.baseUrl } : {}
+      ...entry.baseUrl ? { baseUrl: entry.baseUrl } : {},
+      ...entry.wire ? { wire: entry.wire } : {}
     };
   }
   return out;
@@ -27593,6 +27987,7 @@ function _constructCognition({ simulation, willId, config, randomSeed, executive
     // (it never enters state), so this can differ run to run without touching
     // determinism.
     prices: mergeProviderPrices(config.llm?.providers),
+    providerPrices: byProvider(config.llm?.providers, "prices") ?? {},
     emitCostEvents: true,
     costWarningThresholdUsd: 0.02,
     // Records reach the consumer via TokenTracker.onRecord → the stem bridges
@@ -27645,6 +28040,7 @@ function _constructCognition({ simulation, willId, config, randomSeed, executive
     ...config.llm,
     ...config.llm.providers ? { credentials: providerCredentials(config.llm.providers) } : {},
     ...mergeProviderWindows(config.llm.providers) ? { contextWindows: mergeProviderWindows(config.llm.providers) } : {},
+    ...byProvider(config.llm.providers, "contextWindows") ? { providerWindows: byProvider(config.llm.providers, "contextWindows") } : {},
     ...requestFields ? { requestFields } : {},
     router: chainRouters(config.llm.router, roleRouter)
   } : roleRouter ? { router: roleRouter } : null;
@@ -28821,7 +29217,7 @@ var PMADistiller = class {
         category: m["category"] ?? "general",
         confidence: m["confidence"] ?? 0.5,
         supportingEpisodes: m["supportingEpisodes"] ?? 0,
-        tags: m["tags"] ?? [],
+        ...readSubjects(m),
         history: m["history"] ?? []
       });
     }
@@ -28856,6 +29252,13 @@ var PMADistiller = class {
   _extractRelationships(state) {
     const stubs = /* @__PURE__ */ new Map();
     const digestTick = /* @__PURE__ */ new Map();
+    const who = resolverOf(state.entities);
+    const aliases = /* @__PURE__ */ new Map();
+    const table = readAliases(state.entities);
+    for (const alias of [...table.keys()].sort()) {
+      const keid = canonicalOf(table, alias);
+      aliases.set(keid, [...aliases.get(keid) ?? [], alias]);
+    }
     for (const entity of state.entities.values()) {
       if (entity.type === "attachment.bond") {
         const m = entity.metadata ?? {};
@@ -28914,13 +29317,15 @@ var PMADistiller = class {
           encounterCount: m["encounterCount"] ?? 0,
           resolutionConfidence: m["resolutionConfidence"] ?? 0,
           ...Array.isArray(m["handles"]) ? { handles: m["handles"] } : {},
-          ...Array.isArray(m["suspectedSameAs"]) ? { suspectedSameAs: m["suspectedSameAs"] } : {}
+          ...Array.isArray(m["suspectedSameAs"]) ? { suspectedSameAs: m["suspectedSameAs"] } : {},
+          ...aliases.has(keid) ? { aliases: aliases.get(keid) } : {}
         };
         stubs.set(keid, stub);
       } else if (entity.type === "episodic_memory" && entity.metadata?.["sourceType"] === "conversation.exchange") {
         const content = entity.metadata["content"] ?? {};
-        const keid = content["entityId"];
-        if (!keid) continue;
+        const from = content["entityId"];
+        if (!from) continue;
+        const keid = who(from) ?? from;
         const tick = content["tick"] ?? entity.metadata["tick"] ?? 0;
         if (tick < (digestTick.get(keid) ?? -Infinity)) continue;
         const stub = stubs.get(keid) ?? { keid };
@@ -29066,11 +29471,12 @@ var PMALoader = class {
   load(pma, simulation, cognition) {
     const sm = simulation.stateManager;
     const held = sm.snapshot().entities;
+    const who = resolverOf(held);
     const heardFrom = /* @__PURE__ */ new Set();
     for (const e of held.values())
       if (e.type === "episodic_memory" && e.metadata?.["sourceType"] === "conversation.exchange") {
-        const who = e.metadata["content"]?.["entityId"];
-        if (typeof who === "string") heardFrom.add(who);
+        const from = e.metadata["content"]?.["entityId"];
+        if (typeof from === "string") heardFrom.add(who(from) ?? from);
       }
     const seed = (entity) => {
       if (!held.has(entity.id)) sm.setEntity(entity);
@@ -29118,6 +29524,7 @@ var PMALoader = class {
         supportingEpisodes: b.supportingEpisodes,
         lastUpdatedAt: 0,
         tags: b.tags,
+        ...b.about ? { about: b.about } : {},
         history: b.history
       }))
     );
@@ -29236,8 +29643,16 @@ var PMALoader = class {
             ...rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {}
           }
         });
+        for (const alias of rel.dossier.aliases ?? [])
+          seed({
+            id: `kea-${alias}`,
+            type: ALIAS_TYPE,
+            createdAt: now,
+            updatedAt: now,
+            metadata: { aliasKeid: alias, canonicalKeid: rel.keid }
+          });
       }
-      if (rel.lastConversationDigest && !heardFrom.has(rel.keid)) {
+      if (rel.lastConversationDigest && !heardFrom.has(who(rel.keid) ?? rel.keid)) {
         sm.setEntity({
           id: `wm-exchange-restored-${rel.keid}`,
           type: "working_memory.item",
@@ -29247,7 +29662,8 @@ var PMALoader = class {
             wmType: "conversation.exchange",
             activation: 0.7,
             attendedCount: 2,
-            tags: ["conversation", "exchange", "pma-restored", `entity:${rel.keid}`],
+            tags: ["conversation", "exchange", "pma-restored"],
+            about: [rel.keid],
             summary: rel.lastConversationDigest,
             entityId: rel.keid,
             entityName: rel.agentName ?? rel.keid,
@@ -32773,7 +33189,7 @@ async function connect(source) {
 async function connectMcpEffectors(will, source, opts = {}) {
   const { client, owned } = await connect(source);
   const { tools } = await client.listTools();
-  const names = [];
+  const names2 = [];
   for (const tool of tools) {
     const name = `${opts.prefix ?? ""}${tool.name}`;
     will.effector(name, {
@@ -32785,9 +33201,9 @@ async function connectMcpEffectors(will, source, opts = {}) {
       ...tool.inputSchema?.required?.length ? { requires: tool.inputSchema.required } : {},
       handler: buildMcpHandler(client, tool)
     });
-    names.push(name);
+    names2.push(name);
   }
-  return { names, close: async () => {
+  return { names: names2, close: async () => {
     if (owned) await client.close();
   } };
 }
@@ -32916,9 +33332,9 @@ async function bootWillFromEnv() {
       const sources = JSON.parse(process.env.WILL_MCP_SERVERS);
       for (const source of Array.isArray(sources) ? sources : []) {
         try {
-          const { names, close } = await connectMcpEffectors(will, source);
+          const { names: names2, close } = await connectMcpEffectors(will, source);
           cleanups.push(close);
-          console.error(`[will] ${name} gained abilities: ${names.join(", ")}`);
+          console.error(`[will] ${name} gained abilities: ${names2.join(", ")}`);
         } catch (e) {
           console.error(`[will] MCP bridge failed (skipped): ${e.message}`);
         }

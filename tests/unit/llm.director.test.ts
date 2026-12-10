@@ -142,7 +142,7 @@ describe('LLMDirector — Google/Gemini provider (R1/PR-c)', () => {
   it('parses candidates text and usageMetadata token counts', async () => {
     globalThis.fetch = ( async () => geminiOk('the answer', 11, 22 ) ) as unknown as typeof fetch
     const result = await director('google').call('sys', 'user', 0 )
-    expect( result ).toEqual( { text: 'the answer', inputTok: 11, outputTok: 22 } )
+    expect( result ).toEqual( { text: 'the answer', inputTok: 11, outputTok: 22, cacheReadTok: 0 } )
   })
 
   it('surfaces a non-ok Google status as a clear error', async () => {

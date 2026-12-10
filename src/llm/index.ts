@@ -16,7 +16,7 @@ import { type ModelRouter, isNullRouter } from '#llm/routing'
 import { getCompletionRecorder, getCompletionSource } from '#core/completion.recorder'
 import { getRecordTap } from '#core/record.tap'
 import type { LLMCompletionRecord } from '#core/completion.recorder'
-import { withGate, gateFor } from '#llm/gate'
+import { withGate, withRetry, gateFor } from '#llm/gate'
 import { matchConversationFocus, wrapReplyText } from '#llm/wire.contracts'
 
 /**
@@ -80,7 +80,21 @@ export type LLMProvider = KnownProvider | ( string & {} )
  * on the other one authenticates nowhere, so a host on a China account must set
  * `baseUrl` explicitly.
  */
-export const KNOWN_PROVIDERS: Record<string, { wire: LLMWire; baseUrl: string }> = {
+export interface KnownProviderEntry {
+  wire:    LLMWire
+  baseUrl: string
+  /**
+   * What an OpenAI-wire provider calls the output ceiling, when it is not
+   * `max_completion_tokens`. From each provider's own reference, 2026-12-10. One
+   * that does not know the field ignores it, and a ceiling nobody reads is no
+   * ceiling: DeepSeek's own default is 64K when it thinks.
+   */
+  ceilingField?: 'max_tokens'
+  /** Set where a provider's reference has no `stream_options`. It sends its usage unasked. */
+  noStreamOptions?: true
+}
+
+export const KNOWN_PROVIDERS: Record<string, KnownProviderEntry> = {
   // Never dialled — present so a test-mode Will resolves an endpoint without
   // demanding a provider the run will never use.
   [ MOCK_PROVIDER ]: { wire: 'anthropic', baseUrl: 'http://mock.invalid/v1' },
@@ -94,16 +108,16 @@ export const KNOWN_PROVIDERS: Record<string, { wire: LLMWire; baseUrl: string }>
 
   // ── OpenAI wire ─────────────────────────────────────────────
   openai:    { wire: 'openai', baseUrl: 'https://api.openai.com/v1' },
-  deepseek:  { wire: 'openai', baseUrl: 'https://api.deepseek.com/v1' },
+  deepseek:  { wire: 'openai', baseUrl: 'https://api.deepseek.com/v1', ceilingField: 'max_tokens' },
   moonshot:  { wire: 'openai', baseUrl: 'https://api.moonshot.ai/v1' },
   qwen:      { wire: 'openai', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
   xai:       { wire: 'openai', baseUrl: 'https://api.x.ai/v1' },
   minimax:   { wire: 'openai', baseUrl: 'https://api.minimax.io/v1' },
-  mistral:   { wire: 'openai', baseUrl: 'https://api.mistral.ai/v1' },
+  mistral:   { wire: 'openai', baseUrl: 'https://api.mistral.ai/v1', ceilingField: 'max_tokens', noStreamOptions: true },
   // Local runtimes. The port is the project default; a host that moved it sets
   // `baseUrl`. Both still want an `apiKey` — any non-empty string will do,
   // since neither checks it.
-  ollama:    { wire: 'openai', baseUrl: 'http://localhost:11434/v1' },
+  ollama:    { wire: 'openai', baseUrl: 'http://localhost:11434/v1', ceilingField: 'max_tokens' },
   vllm:      { wire: 'openai', baseUrl: 'http://localhost:8000/v1' },
 
   // ── Google wire ─────────────────────────────────────────────
@@ -165,6 +179,17 @@ export function defaultBaseFor( provider: LLMProvider ): string | undefined {
 }
 
 /**
+ * A provider's key, or what gives one. A function is called for every request,
+ * so a key that expires, or is rotated, is never held past its time.
+ */
+export type ApiKey = string | ( () => string | Promise<string> )
+
+/** The key to send now. */
+export async function resolveApiKey( key: ApiKey ): Promise<string> {
+  return typeof key === 'function' ? await key() : key
+}
+
+/**
  * Auth + version headers for the Anthropic wire.
  *
  * Anthropic authenticates with `x-api-key`. Compatible endpoints (Z.ai's GLM,
@@ -185,7 +210,7 @@ export interface LLMDirectorConfig {
   willId: string
   model: string
   maxOutputTokens: number
-  apiKey: string
+  apiKey: ApiKey
   provider: LLMProvider
   sessionLogger: SessionLogger | null
   /** When true, all LLM calls return canned deterministic responses — no API cost. */
@@ -244,6 +269,8 @@ export interface LLMDirectorConfig {
    * so it is configuration a replay must share (prompts replay byte for byte).
    */
   contextWindows?: Record<string, number>
+  /** The same by provider, which comes first: two may serve one model with different windows. */
+  providerWindows?: Partial<Record<string, Record<string, number>>>
   /** What the host adds to the request, by provider then model. See {@link RequestFields}. */
   requestFields?: Partial<Record<string, RequestFieldsTable>>
 }
@@ -300,7 +327,7 @@ export class LLMHttpError extends Error {
  */
 /** What a host supplies so a routed provider can be reached. */
 export interface ProviderCredential {
-  apiKey:   string
+  apiKey:   ApiKey
   baseUrl?: string
   /** Required for providers outside {@link KNOWN_PROVIDERS}. */
   wire?:    LLMWire
@@ -311,7 +338,7 @@ export interface CallEndpoint {
   /** The dialect to speak. Resolved once; the transport branches on this. */
   wire:            LLMWire
   model:           string
-  apiKey:          string
+  apiKey:          ApiKey
   baseUrl:         string
   maxOutputTokens: number
   /** The host's additions for this model. Absent when it declared none. */
@@ -398,6 +425,36 @@ export function foldStreamUsage( acc: StreamTokens, u: StreamUsage ): StreamToke
   return acc
 }
 
+/** The status each error type stands for, when a provider sends one inside a stream. */
+const STREAM_ERROR_STATUS: Record<string, number> = {
+  invalid_request_error: 400, authentication_error: 401, permission_error: 403,
+  rate_limit_error: 429, api_error: 500, overloaded_error: 529,
+}
+
+/** Usage on the OpenAI wire. Who reports cached input, and where, varies. */
+interface OpenAIUsage {
+  prompt_tokens?:     number
+  completion_tokens?: number
+  prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } | null
+  /** DeepSeek's own name for the same figure. */
+  prompt_cache_hit_tokens?: number
+}
+
+/**
+ * The OpenAI wire counts cached input inside `prompt_tokens`; the engine keeps
+ * the two apart, as Anthropic reports them, because they have two prices.
+ */
+function openAITokens( u: OpenAIUsage | undefined ): Pick<LLMCallResult, 'inputTok' | 'outputTok' | 'cacheReadTok' | 'cacheWriteTok'> {
+  const read  = u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_hit_tokens ?? 0
+  const write = u?.prompt_tokens_details?.cache_write_tokens ?? 0
+  return {
+    inputTok:      Math.max( 0, ( u?.prompt_tokens ?? 0 ) - read - write ),
+    outputTok:     u?.completion_tokens ?? 0,
+    cacheReadTok:  read,
+    cacheWriteTok: write,
+  }
+}
+
 /**
  * Cost-attribution metadata for a single LLM call. The same director instance is
  * shared by the master executive, every facet (conversation/planning/outreach),
@@ -447,6 +504,15 @@ export interface LLMCallMeta {
    * differently, or the routing layer becomes a hidden input to the mind.
    */
   demand?: number
+  /**
+   * Whether the mind chose to deliberate on this moment rather than answer at
+   * once: the effort gate's own choice (`selectProcess`), at the bound this Will
+   * has developed, where `demand` is only its score. True on the decision and on
+   * the propose pass before it; absent where no such choice was made.
+   *
+   * Inert with respect to cognition, as `demand` is.
+   */
+  deliberate?: boolean
 }
 
 /** Structurally background work — see `LLMCallMeta.demand`. */
@@ -473,7 +539,7 @@ const DEFAULT_CALL_META: LLMCallMeta = { category: 'executive', attribute: 'mast
 export function resolveEndpoint( spec: {
   provider: LLMProvider
   model: string
-  apiKey: string
+  apiKey: ApiKey
   baseUrl?: string | undefined
   wire?: LLMWire | undefined
   maxOutputTokens: number
@@ -508,7 +574,8 @@ export class LLMDirector {
   private _maxOutputTokens: number
   private _contextWindow:   number | undefined
   private _contextWindows:  Record<string, number>
-  private _apiKey: string
+  private _providerWindows: Partial<Record<string, Record<string, number>>>
+  private _apiKey: ApiKey
   private _provider: LLMProvider
   private _sessionLogger: SessionLogger | null
   private _mock: boolean
@@ -532,6 +599,7 @@ export class LLMDirector {
     this._maxOutputTokens = config.maxOutputTokens
     this._contextWindow   = config.contextWindow
     this._contextWindows  = config.contextWindows ?? {}
+    this._providerWindows = config.providerWindows ?? {}
     this._apiKey = config.apiKey
     this._provider = config.provider
     this._sessionLogger = config.sessionLogger
@@ -555,11 +623,11 @@ export class LLMDirector {
   }
 
   /** The endpoint with what the host declared for its model, when it declared any. */
-  private _withRequestFields( ep: CallEndpoint ): CallEndpoint {
+  private _withRequestFields( ep: CallEndpoint, over?: RequestFields ): CallEndpoint {
     const table  = this._requestFields[ ep.provider ] ?? {}
     const fields = table[ ep.model ]
       ?? Object.entries( table ).find( ( [ k ] ) => normalizeModelKey( k ) === normalizeModelKey( ep.model ) )?.[1]
-    return fields ? { ...ep, requestFields: fields } : ep
+    return fields || over ? { ...ep, requestFields: { ...fields, ...over } } : ep
   }
 
   /**
@@ -570,7 +638,7 @@ export class LLMDirector {
    */
   callLimits( meta?: LLMCallMeta ): { contextWindow: number; maxOutputTokens: number } {
     const ep = meta ? this._resolveEndpoint( meta ) : this._defaultEndpoint
-    const windows = this._contextWindows
+    const windows = this._providerWindows[ ep.provider ] ?? this._contextWindows
     const declared = windows[ ep.model ]
       ?? Object.entries( windows ).find( ( [ k ] ) => normalizeModelKey( k ) === normalizeModelKey( ep.model ) )?.[1]
       ?? ( ep === this._defaultEndpoint ? this._contextWindow : undefined )
@@ -612,6 +680,7 @@ export class LLMDirector {
     }
 
     try {
+      if( route.requestFields ) assertRequestFields( { [ provider ]: { [ route.model ]: route.requestFields } } )
       return this._withRequestFields( resolveEndpoint( {
         provider,
         model:           route.model,
@@ -619,11 +688,11 @@ export class LLMDirector {
         baseUrl:         route.baseUrl ?? cred.baseUrl,
         wire:            cred.wire,
         maxOutputTokens: route.maxOutputTokens ?? this._defaultEndpoint.maxOutputTokens,
-      } ) )
+      } ), route.requestFields )
     }
     catch( err ){
-      // An undeclared wire or base URL for a routed provider is a config gap,
-      // not a reason to fail the call.
+      // An undeclared wire or base URL for a routed provider, or a field of the
+      // engine's on a route, is a config gap, not a reason to fail the call.
       this._warnRouteOnce(`resolve:${provider}`,
         `cannot reach routed provider "${provider}" — using the default model`, err )
       return this._defaultEndpoint
@@ -716,8 +785,8 @@ export class LLMDirector {
 
   /**
    * Stream tokens from the LLM. Calls `onChunk` for each text delta as it
-   * arrives, then returns the full result once the stream is done.
-   * Currently Anthropic only — other providers fall back to a single-chunk call.
+   * arrives, then returns the full result once the stream is done. The Anthropic
+   * and OpenAI wires stream; Google's answers whole, in one chunk.
    */
   async callStream(
     systemPrompt: string,
@@ -760,21 +829,25 @@ export class LLMDirector {
       return result
     }
 
-    const result = await this._chainingFailure( systemPrompt, userMessage, tick, start, ep,
-      () => this._withTemperature( ep, temperature, t => ep.wire === 'anthropic'
-        ? this._callAnthropicStream( ep, systemPrompt, userMessage, onChunk, t )
-        : ( async () => {
-            // Other providers: fall back to regular call, emit whole response as one chunk
-            const r = await this._callProvider( ep, systemPrompt, userMessage, t )
-            onChunk( r.text )
-            return r
-          } )() ) )
+    // Once a word is out, the reply is under way: a second try, here or at
+    // another model, would say it twice. Until then both are free. Someone is
+    // waiting, so a routed model gets one more try and not the whole backoff (a
+    // minute) before the default is asked; the default gets all of it.
+    let spoke = false
+    const say = ( chunk: string ): void => { spoke = true; onChunk( chunk ) }
+
+    const { result, served } = await this._chainingFailure( systemPrompt, userMessage, tick, start, ep,
+      () => this._orDefault( ep, () => !spoke, at => withRetry(
+        () => this._withTemperature( at, temperature, t => this._stream( at, systemPrompt, userMessage, say, t ) ),
+        `executive/stream:${ meta.function }`,
+        made => !spoke && ( at === this._defaultEndpoint || made < 1 ),
+      ) ) )
 
     // Token tracking lives here too: streamed calls (conversation facets, the
     // master when broadcasting) previously bypassed the tracker entirely, so all
     // streamed spend was invisible. Record it with the caller's attribution.
-    this._track( result, meta, tick, Date.now() - start, this._estPromptTokens( systemPrompt, userMessage ), ep )
-    this._recordCompletion( systemPrompt, userMessage, tick, result, Date.now() - start, false, ep )
+    this._track( result, meta, tick, Date.now() - start, this._estPromptTokens( systemPrompt, userMessage ), served )
+    this._recordCompletion( systemPrompt, userMessage, tick, result, Date.now() - start, false, served )
     return result
   }
 
@@ -805,6 +878,7 @@ export class LLMDirector {
       // The router's own input, kept alongside its output. Without this the
       // ledger records WHERE a call went and never WHY.
       demand:           meta.demand,
+      ...( meta.deliberate !== undefined ? { deliberate: meta.deliberate } : {} ),
       promptTokens:     result.inputTok,
       completionTokens: result.outputTok,
       totalTokens:      result.inputTok + result.outputTok,
@@ -882,10 +956,10 @@ export class LLMDirector {
    * (RECORD_ANCHORING step 4). Only the record chain takes it — the replay
    * tape's sources have always treated a missing answer as the miss.
    */
-  private async _chainingFailure(
+  private async _chainingFailure<T>(
     systemPrompt: string, userMessage: string, tick: number, start: number, ep: CallEndpoint,
-    call: () => Promise<LLMCallResult>,
-  ): Promise<LLMCallResult> {
+    call: () => Promise<T>,
+  ): Promise<T> {
     try { return await call() }
     catch( err ){
       const tap = getRecordTap( this._willId )
@@ -951,6 +1025,98 @@ export class LLMDirector {
     onChunk:      ( chunk: string ) => void,
     temperature?: number,
   ): Promise<LLMCallResult> {
+    let fullText = ''
+    let stopReason: string | undefined
+    const tokens: StreamTokens = { inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0 }
+
+    await this._readEvents( ep, 'Anthropic stream', `${ this._resolvedBase( ep ) }/messages`,
+      anthropicWireHeaders( ep.provider, await resolveApiKey( ep.apiKey ) ),
+      {
+        ...ep.requestFields,
+        model:      ep.model,
+        max_tokens: ep.maxOutputTokens,
+        ...( temperature !== undefined ? { temperature } : {} ),
+        stream:     true,
+        system:     this._systemField( systemPrompt ),
+        messages:   [{ role: 'user', content: userMessage }],
+      },
+      raw => {
+        const ev = raw as {
+          type: string
+          delta?: { type: string; text?: string; stop_reason?: string | null }
+          message?: { usage?: StreamUsage }
+          usage?:   StreamUsage
+        }
+
+        // Usage arrives in different events depending on the host. Real
+        // Anthropic reports the input side up front on `message_start` and
+        // only `output_tokens` on `message_delta`. Anthropic-WIRE hosts do
+        // not all follow that: Z.ai (glm) sends `message_start` with zeroed
+        // placeholders and puts the true figures — input, output AND cache —
+        // on the final `message_delta`. Reading the input side from
+        // `message_start` alone therefore recorded 0 input and 0 cache for
+        // every GLM call ever made, while output logged correctly: 441,896
+        // output tokens against 0 input across one 7-hour COO run, which is
+        // not a possible shape for a conversation.
+        //
+        // So take usage wherever it appears and let a later non-zero reading
+        // win — a zero never overwrites a figure already in hand, and a real
+        // figure always replaces a placeholder.
+        if( ev.type === 'message_start' && ev.message?.usage )
+          foldStreamUsage( tokens, ev.message.usage )
+        else if( ev.type === 'content_block_delta' && ev.delta?.text ){
+          fullText += ev.delta.text
+          onChunk( ev.delta.text )
+        }
+        else if( ev.type === 'message_delta'){
+          if( ev.usage ) foldStreamUsage( tokens, ev.usage )
+          if( ev.delta?.stop_reason ) stopReason = ev.delta.stop_reason
+        }
+      } )
+
+    return { text: fullText, ...tokens, ...stopped( stopReason, 'max_tokens') }
+  }
+
+  private async _callOpenAIStream(
+    ep:           CallEndpoint,
+    systemPrompt: string,
+    userMessage:  string,
+    onChunk:      ( chunk: string ) => void,
+    temperature?: number,
+  ): Promise<LLMCallResult> {
+    let text = ''
+    let stopReason: string | undefined
+    let usage: OpenAIUsage | undefined
+
+    await this._readEvents( ep, 'OpenAI stream', `${ this._resolvedBase( ep ) }/chat/completions`,
+      { 'Content-Type': 'application/json', 'Authorization': `Bearer ${ await resolveApiKey( ep.apiKey ) }` },
+      {
+        ...this._openAIBody( ep, systemPrompt, userMessage, temperature ),
+        stream: true,
+        // Without this most providers send no usage with a stream, and the call
+        // would be recorded as free.
+        ...( KNOWN_PROVIDERS[ ep.provider ]?.noStreamOptions ? {} : { stream_options: { include_usage: true } } ),
+      },
+      raw => {
+        const ev = raw as { choices?: Array<{ delta?: { content?: string | null }; finish_reason?: string | null }>; usage?: OpenAIUsage | null }
+        const c  = ev.choices?.[ 0 ]
+        if( c?.delta?.content ){ text += c.delta.content; onChunk( c.delta.content ) }
+        if( c?.finish_reason ) stopReason = c.finish_reason
+        if( ev.usage )         usage      = ev.usage
+      } )
+
+    return { text, ...openAITokens( usage ), ...stopped( stopReason, 'length') }
+  }
+
+  /**
+   * POST, and hand each server-sent event to `onEvent` as it arrives. An error
+   * the provider sends inside the stream is thrown: skipped, it left half a
+   * reply that read as a whole one.
+   */
+  private async _readEvents(
+    ep: CallEndpoint, label: string, url: string, headers: Record<string, string>, body: Record<string, unknown>,
+    onEvent: ( ev: unknown ) => void,
+  ): Promise<void> {
     // IDLE deadline, not a whole-response one. A hard cap on the total stream
     // would truncate a healthy long generation; no cap at all lets a stalled
     // socket hang forever. A live generation keeps emitting and a dead one goes
@@ -972,20 +1138,7 @@ export class LLMDirector {
 
     let res: Response
     try {
-      res = await fetch(`${this._resolvedBase( ep )}/messages`, {
-        method: 'POST',
-        headers: anthropicWireHeaders( ep.provider, ep.apiKey ),
-        body: JSON.stringify({
-          ...ep.requestFields,
-          model:      ep.model,
-          max_tokens: ep.maxOutputTokens,
-          ...( temperature !== undefined ? { temperature } : {} ),
-          stream:     true,
-          system:     this._systemField( systemPrompt ),
-          messages:   [{ role: 'user', content: userMessage }],
-        }),
-        signal: controller.signal,
-      })
+      res = await fetch( url, { method: 'POST', headers, body: JSON.stringify( body ), signal: controller.signal } )
     }
     catch( err ){
       clearTimeout( timer )
@@ -996,16 +1149,12 @@ export class LLMDirector {
 
     if( !res.ok ){
       clearTimeout( timer )
-      throw new LLMHttpError('Anthropic stream', res.status, await res.text() )
+      throw new LLMHttpError( label, res.status, await res.text() )
     }
 
     const reader  = res.body!.getReader()
     const decoder = new TextDecoder()
     let   buffer  = ''
-    let   fullText  = ''
-    let   stopReason: string | undefined
-    const tokens: StreamTokens = {
-      inputTok: 0, outputTok: 0, cacheReadTok: 0, cacheWriteTok: 0 }
 
     try {
       while( true ){
@@ -1018,48 +1167,24 @@ export class LLMDirector {
         buffer = lines.pop() ?? ''   // last (possibly incomplete) line stays in buffer
 
         for( const line of lines ){
-          if( !line.startsWith('data: ') ) continue
-          const raw = line.slice(6).trim()
+          // The space after the colon is optional in the format, and some leave it out.
+          if( !line.startsWith('data:') ) continue
+          const raw = line.slice( 5 ).trim()
           if( raw === '[DONE]') break
 
-          try {
-            const ev = JSON.parse( raw ) as {
-              type: string
-              delta?: { type: string; text?: string; stop_reason?: string | null }
-              message?: { usage?: StreamUsage }
-              usage?:   StreamUsage
-            }
+          let ev: unknown
+          try { ev = JSON.parse( raw ) }
+          catch { continue /* ignore malformed events */ }
 
-            // Usage arrives in different events depending on the host. Real
-            // Anthropic reports the input side up front on `message_start` and
-            // only `output_tokens` on `message_delta`. Anthropic-WIRE hosts do
-            // not all follow that: Z.ai (glm) sends `message_start` with zeroed
-            // placeholders and puts the true figures — input, output AND cache —
-            // on the final `message_delta`. Reading the input side from
-            // `message_start` alone therefore recorded 0 input and 0 cache for
-            // every GLM call ever made, while output logged correctly: 441,896
-            // output tokens against 0 input across one 7-hour COO run, which is
-            // not a possible shape for a conversation.
-            //
-            // So take usage wherever it appears and let a later non-zero reading
-            // win — a zero never overwrites a figure already in hand, and a real
-            // figure always replaces a placeholder.
-            if( ev.type === 'message_start' && ev.message?.usage )
-              foldStreamUsage( tokens, ev.message.usage )
-            else if( ev.type === 'content_block_delta' && ev.delta?.text ){
-              fullText += ev.delta.text
-              onChunk( ev.delta.text )
-            }
-            else if( ev.type === 'message_delta'){
-              if( ev.usage ) foldStreamUsage( tokens, ev.usage )
-              if( ev.delta?.stop_reason ) stopReason = ev.delta.stop_reason
-            }
-          }
-          catch { /* ignore malformed events */ }
+          const error = ( ev as { error?: { type?: string } | null } | null )?.error
+          if( error ) throw new LLMHttpError( label, STREAM_ERROR_STATUS[ error.type ?? '' ] ?? 500, raw )
+          onEvent( ev )
         }
       }
     }
     catch( err ){
+      // Nobody will read the rest, so the provider is told to stop sending it.
+      reader.cancel().catch( () => {} )
       // An abort here is the idle deadline, not a caller cancelling: nothing
       // arrived for `_timeoutMs` while the stream was still open. Naming it is
       // the whole point — a stall that throws is a pass that failed, and a pass
@@ -1072,8 +1197,6 @@ export class LLMDirector {
       clearTimeout( timer )
       reader.releaseLock()
     }
-
-    return { text: fullText, ...tokens, ...stopped( stopReason, 'max_tokens') }
   }
 
   /**
@@ -1116,22 +1239,64 @@ export class LLMDirector {
     // mid-generation. onChunk is a no-op here — call() returns the full
     // accumulated text; live token chunks go through callStream(). Other
     // providers keep the whole-request deadline.
-    const result = await this._chainingFailure( systemPrompt, userMessage, tick, llmStart, ep, () => withGate(
-      () => this._withTemperature( ep, temperature, t => ep.wire === 'anthropic'
-        ? this._callAnthropicStream( ep, systemPrompt, userMessage, () => {}, t )
-        : this._callProvider( ep, systemPrompt, userMessage, t ) ),
-      `executive/direct:${ meta.function }`,
-      // A reply to a waiting person takes the reserved lane; everything the
-      // mind is doing for itself shares the general one. See `gateFor`.
-      gateFor( meta.function ),
-    ) )
+    const { result, served } = await this._chainingFailure( systemPrompt, userMessage, tick, llmStart, ep,
+      () => this._orDefault( ep, () => true, at => withGate(
+        () => this._withTemperature( at, temperature, t => at.wire === 'anthropic'
+          ? this._callAnthropicStream( at, systemPrompt, userMessage, () => {}, t )
+          : this._callProvider( at, systemPrompt, userMessage, t ) ),
+        `executive/direct:${ meta.function }`,
+        // A reply to a waiting person takes the reserved lane; everything the
+        // mind is doing for itself shares the general one. See `gateFor`.
+        gateFor( meta.function ),
+      ) ) )
 
     // Record token usage + cost into this Will's injected tracker (R4), tagged
     // with the caller's attribution. Optional — absent on mock/replay directors.
-    this._track( result, meta, tick, Date.now() - llmStart, this._estPromptTokens( systemPrompt, userMessage ), ep )
+    this._track( result, meta, tick, Date.now() - llmStart, this._estPromptTokens( systemPrompt, userMessage ), served )
 
-    this._recordCompletion( systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, ep )
+    this._recordCompletion( systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, served )
     return result
+  }
+
+  /**
+   * Make a call where it was routed, or at the Will's default model when that
+   * place cannot answer: down past its retries, a model retired, a key refused.
+   * A route is a preference, and a mind must not fall silent for one. The
+   * endpoint that answered is returned, because the record and the bill say
+   * what happened and not what was meant to.
+   *
+   * The default failing too fails the call, as it would with no router. A route
+   * to the default's own model moves only when its request was refused (400): the
+   * fields it adds are what differs, and a busy provider is busy for both.
+   */
+  private async _orDefault(
+    ep: CallEndpoint, mayMove: () => boolean,
+    call: ( ep: CallEndpoint ) => Promise<LLMCallResult>,
+  ): Promise<{ result: LLMCallResult; served: CallEndpoint }> {
+    try { return { result: await call( ep ), served: ep } }
+    catch( err ){
+      const home = this._defaultEndpoint
+      const same = ep.provider === home.provider && ep.model === home.model && ep.baseUrl === home.baseUrl
+        && !( err instanceof LLMHttpError && err.status === 400 )
+      if( ep === home || same || !mayMove() ) throw err
+      logger.warn(
+        `[llm.routing] ${ ep.provider }/${ ep.model } could not answer — using the default model, ` +
+        `${ home.provider }/${ home.model }: ${ err instanceof Error ? err.message : String( err ) }`
+      )
+      return { result: await call( home ), served: home }
+    }
+  }
+
+  /** Stream a reply on whichever wire it goes; one that cannot stream answers in one chunk. */
+  private async _stream(
+    ep: CallEndpoint, systemPrompt: string, userMessage: string,
+    onChunk: ( chunk: string ) => void, temperature?: number,
+  ): Promise<LLMCallResult> {
+    if( ep.wire === 'anthropic') return this._callAnthropicStream( ep, systemPrompt, userMessage, onChunk, temperature )
+    if( ep.wire === 'openai')    return this._callOpenAIStream( ep, systemPrompt, userMessage, onChunk, temperature )
+    const r = await this._callProvider( ep, systemPrompt, userMessage, temperature )
+    onChunk( r.text )
+    return r
   }
 
   /**
@@ -1182,14 +1347,14 @@ export class LLMDirector {
    * after _timeoutMs and surfaced as a clear error instead of hanging forever.
    * Mirrors the embedder hardening in vector.embedder.ts.
    */
-  private async _fetchWithTimeout( url: string, init: RequestInit ): Promise<Response> {
+  private async _fetchWithTimeout( ep: CallEndpoint, url: string, init: RequestInit ): Promise<Response> {
     try {
       return await fetch( url, { ...init, signal: AbortSignal.timeout( this._timeoutMs ) } )
     }
     catch( err ){
       // AbortSignal.timeout rejects with a DOMException named 'TimeoutError'.
       if( err instanceof Error && err.name === 'TimeoutError')
-        throw new Error(`LLM request to ${this._provider} timed out after ${this._timeoutMs}ms`)
+        throw new Error(`LLM request to ${ep.provider} timed out after ${this._timeoutMs}ms`)
       throw err
     }
   }
@@ -1215,9 +1380,9 @@ export class LLMDirector {
       messages: [{ role: 'user', content: userMessage }]
     }
 
-    const res = await this._fetchWithTimeout(`${this._resolvedBase( ep )}/messages`, {
+    const res = await this._fetchWithTimeout( ep, `${this._resolvedBase( ep )}/messages`, {
       method: 'POST',
-      headers: anthropicWireHeaders( ep.provider, ep.apiKey ),
+      headers: anthropicWireHeaders( ep.provider, await resolveApiKey( ep.apiKey ) ),
       body: JSON.stringify( body )
     })
 
@@ -1242,23 +1407,27 @@ export class LLMDirector {
     }
   }
 
-  private async _callOpenAI( ep: CallEndpoint, systemPrompt: string, userMessage: string, temperature?: number ): Promise<LLMCallResult> {
-    const body = {
+  private _openAIBody( ep: CallEndpoint, systemPrompt: string, userMessage: string, temperature?: number ): Record<string, unknown> {
+    return {
       ...ep.requestFields,
       model: ep.model,
-      max_completion_tokens: ep.maxOutputTokens,
+      [ KNOWN_PROVIDERS[ ep.provider ]?.ceilingField ?? 'max_completion_tokens' ]: ep.maxOutputTokens,
       ...( temperature !== undefined ? { temperature } : {} ),
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userMessage }
       ]
     }
+  }
 
-    const res = await this._fetchWithTimeout(`${this._resolvedBase( ep )}/chat/completions`, {
+  private async _callOpenAI( ep: CallEndpoint, systemPrompt: string, userMessage: string, temperature?: number ): Promise<LLMCallResult> {
+    const body = this._openAIBody( ep, systemPrompt, userMessage, temperature )
+
+    const res = await this._fetchWithTimeout( ep, `${this._resolvedBase( ep )}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${ep.apiKey}`,
+        'Authorization': `Bearer ${ await resolveApiKey( ep.apiKey ) }`,
       },
       body: JSON.stringify(body),
     })
@@ -1269,14 +1438,13 @@ export class LLMDirector {
     const
     data = await res.json() as {
       choices: Array<{ message: { content: string }; finish_reason?: string | null }>
-      usage: { prompt_tokens: number; completion_tokens: number }
+      usage?: OpenAIUsage
     },
     text = data.choices[0]?.message?.content ?? ''
 
     return {
       text,
-      inputTok: data.usage.prompt_tokens,
-      outputTok: data.usage.completion_tokens,
+      ...openAITokens( data.usage ),
       ...stopped( data.choices[0]?.finish_reason, 'length'),
     }
   }
@@ -1295,12 +1463,13 @@ export class LLMDirector {
     }
 
     const res = await this._fetchWithTimeout(
+      ep,
       `${this._resolvedBase( ep )}/models/${ep.model}:generateContent`,
       {
         method: 'POST',
         headers: {
           'Content-Type':   'application/json',
-          'x-goog-api-key': ep.apiKey,
+          'x-goog-api-key': await resolveApiKey( ep.apiKey ),
         },
         body: JSON.stringify( body ),
       }
@@ -1311,8 +1480,9 @@ export class LLMDirector {
 
     const data = await res.json() as {
       candidates?:   Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number; thoughtsTokenCount?: number }
     }
+    const used = data.usageMetadata, cached = used?.cachedContentTokenCount ?? 0
 
     const text = ( data.candidates?.[ 0 ]?.content?.parts ?? [] )
       .map( p => p.text ?? '')
@@ -1320,8 +1490,11 @@ export class LLMDirector {
 
     return {
       text,
-      inputTok:  data.usageMetadata?.promptTokenCount     ?? 0,
-      outputTok: data.usageMetadata?.candidatesTokenCount ?? 0,
+      // Google counts cached input inside the prompt, and leaves thinking out of
+      // the answer's count though it bills it as output.
+      inputTok:     Math.max( 0, ( used?.promptTokenCount ?? 0 ) - cached ),
+      outputTok:    ( used?.candidatesTokenCount ?? 0 ) + ( used?.thoughtsTokenCount ?? 0 ),
+      cacheReadTok: cached,
       ...stopped( data.candidates?.[ 0 ]?.finishReason, 'MAX_TOKENS'),
     }
   }

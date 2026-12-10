@@ -204,37 +204,39 @@ export async function withGate<T>(
   label: string,
   gate: LLMSemaphore = llmGate
 ): Promise<T> {
+  return withRetry( async () => {
+    const release = await gate.acquire()
+    // Released before the backoff wait, which `withRetry` takes outside `fn`: a
+    // rate-limited call must not hold a slot the other engines need while it sleeps.
+    try { return await fn() }
+    finally { release() }
+  }, label )
+}
+
+/**
+ * The retry alone, without a lane: the same errors, count and backoff.
+ *
+ * `mayRetry` is asked after each retryable failure, with how many retries were
+ * made. A streamed reply says no once its first word is out: a second try would
+ * say it twice.
+ */
+export async function withRetry<T>(
+  fn: () => Promise<T>,
+  label: string,
+  mayRetry: ( made: number ) => boolean = () => true,
+): Promise<T> {
   let attempt = 0
 
   // eslint-disable-next-line no-constant-condition
   while( true ){
-    const release = await gate.acquire()
-    let retryDelay: number | null = null
-
-    try {
-      const result = await fn()
-      return result
-    }
+    try { return await fn() }
     catch( err ){
-      if( isRetryableError( err ) && attempt < maxRetries() ){
-        attempt++
-        const base = baseDelayMs()
-        retryDelay = Math.min(
-          60_000,
-          base * Math.pow( 2, attempt ) + Math.random() * ( base / 2 )
-        )
-      }
-      else throw err
+      if( !isRetryableError( err ) || attempt >= maxRetries() || !mayRetry( attempt ) ) throw err
+      attempt++
     }
-    finally { release() }
-
-    // Slot released in `finally` above — the backoff wait happens OUTSIDE the
-    // slot-holding region, so a rate-limited call no longer starves the other
-    // engines of concurrency while it sleeps.
-    logger.warn(
-      `[LLMGate] ${label} transient error — retry ${attempt}/${maxRetries()} in ${Math.round( retryDelay! )}ms` +
-      `  (running=${gate.running} queued=${gate.queued})`
-    )
-    await new Promise( r => setTimeout( r, retryDelay! ) )
+    const base  = baseDelayMs()
+    const delay = Math.min( 60_000, base * Math.pow( 2, attempt ) + Math.random() * ( base / 2 ) )
+    logger.warn(`[LLMGate] ${label} transient error — retry ${attempt}/${maxRetries()} in ${Math.round( delay )}ms`)
+    await new Promise( r => setTimeout( r, delay ) )
   }
 }

@@ -19,6 +19,28 @@
   empty, cut short or refused counted as a review that found nothing. It now
   reports `ran: false`, and its ceiling leaves room for a model that thinks.
 - **A provider's safety refusal is logged**, where it was an empty answer.
+- **A mind can run over several providers.** Checked by calling real servers on
+  more than one wire, which no test had done:
+  - A provider of the host's own is reachable: `llm.providers.<name>.wire` was
+    documented and dropped, so its calls went to the default model. A default
+    provider's entry there now also serves it, ahead of the environment.
+  - Prices and windows are a provider's own. Two that offered one model shared
+    the first one's. **A provider that states prices and leaves a model out now
+    reports that model as unpriced**, where it took another provider's price.
+  - Cached input is counted on the OpenAI and Google wires, where it was billed
+    as new, and Google's thinking is counted as output.
+  - DeepSeek, Mistral and Ollama are sent `max_tokens`, the name they read.
+    They were sent one they do not, and so had no ceiling.
+  - Replies stream on the OpenAI wire.
+  - A streamed reply is asked for again when the provider is busy, until its
+    first word is out. An error sent inside a stream fails the call, where half
+    a reply passed for a whole one.
+  - A routed model that cannot answer leaves the call to the default model, and
+    the record and the bill name the one that answered.
+- **A route has its own level.** `ModelRoute.requestFields` go over the model's,
+  and a call says whether the mind chose to deliberate (`LLMCallMeta.deliberate`,
+  in the ledger and on a `RoutingRule`).
+- **An `apiKey` may be a function**, called for every request.
 
 - **A fact says whom it is about, and is found under them.** The prompt listed *is
   allergic to nuts* among the mind's beliefs and nobody was named. What is known about
@@ -49,7 +71,6 @@
   id was asked for, made an empty record for the name itself.
 - **Someone met on two channels stays one person in a new life.** The portable artifact
   now carries every address that means them.
-
 - **What the mind learned is what it holds.** Two beliefs were merged when they
   shared a category and half their tags, whatever they said. Every fact about
   anyone carries the same two tags, so four facts about two people were held as
