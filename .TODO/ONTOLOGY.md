@@ -329,6 +329,60 @@ more neatly, outside everything that makes a belief a belief. *Check:* the tests
 drive the real integrator end to end and read the **rendered line**, because a
 helper-level test let this exact value fall once already.
 
+#### How P1 does it
+
+**The mind is one, and so is its prompt.** The executive and every facet build their
+prompt through one function, from one context; only the focus differs. Everything P1
+adds goes in there once, and what a cycle learned is turned into beliefs by one
+function whichever seat learned it. *Check:* the two seats' `## People I Know` and
+`## My Beliefs` are compared byte for byte on one state.
+
+**The mind was never invited to say what it learned about anyone.** Both seats'
+instructions describe the `KNOWN_ENTITIES` block, and both seats' closing list of
+available blocks left it out. On a real mind's 723 executive answers it was written
+once, against 715 for self-observations, which is on the list. Conversation is how a
+mind gets to know people, and the conversation format was one of the two. The lists
+now come from the blocks the parser reads. *Check:* a block the instructions describe
+and the list omits fails a test.
+
+**One rule for who is meant.** `about` is resolved by `resolveKeid`, which an act's
+target already goes through: an anchor, an address, a name, and now also a private
+thread only one someone is reached at, and the address behind an anchor held without
+its alias (an artifact carries no alias table). What resolves to nobody is kept as it
+was written, and tried again, so a name heard before its owner is met finds them.
+The tracker uses the same rule: a name written as a `keid` used to mint a second,
+empty someone.
+
+**Subjects follow the someone.** The integrator resolves every subject each tick.
+When two referents turn out to be one, their facts become facts about one, and two
+that now say the same thing are one belief, with both their evidence.
+
+**What is shown.**
+
+| | |
+|---|---|
+| A fact about a referent in view | on their line, the strongest first, then how many more and how to ask for them |
+| Whoever this call is *with* | is always in view, and shows more of what is known |
+| A fact about anyone else | under `## My Beliefs`, beginning with their name |
+| The focus has no `beliefs` scope | the people, without the facts |
+
+**The duplicate filter** stays. On four real minds it hid 10 of 504, every one a
+rewording. It now compares only beliefs with the same subject, requires the same
+*not* and the same numbers, and measures overlap in order, so *Ines manages Mara* and
+its reverse are two. It compares against what is shown rather than everything held,
+so it costs the same at 4,000 beliefs as at 100 (it took 673 ms a cycle).
+
+**A goal lifts what is known about its subject**, and not about everybody. Every fact
+and every curiosity goal shared one tag, so one curiosity lifted them all.
+
+**Memory.** `about` is its own field and not a tag: dreaming passes tags from one
+episode to another, and a subject must not travel that way. Asking memory for someone
+by name answers with the episodes about them first.
+
+**What is not done here.** A fact about somebody the mind has no record of does not
+create one; it names them where it is shown. Things in a signal get their dossiers in
+P3.
+
 ### 4.4 A signal can say what it is about
 
 ```ts
