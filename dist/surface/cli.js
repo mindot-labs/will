@@ -11908,68 +11908,6 @@ function inferPredictedDomains(output) {
 }
 
 // src/cognition/faculties/semantic.engine/types.ts
-var _STOP_WORDS = /* @__PURE__ */ new Set([
-  "i",
-  "my",
-  "me",
-  "we",
-  "our",
-  "you",
-  "your",
-  "it",
-  "its",
-  "the",
-  "a",
-  "an",
-  "and",
-  "or",
-  "but",
-  "in",
-  "on",
-  "at",
-  "to",
-  "for",
-  "of",
-  "with",
-  "by",
-  "from",
-  "is",
-  "are",
-  "was",
-  "were",
-  "be",
-  "been",
-  "being",
-  "have",
-  "has",
-  "had",
-  "do",
-  "does",
-  "did",
-  "will",
-  "would",
-  "could",
-  "should",
-  "may",
-  "might",
-  "can",
-  "this",
-  "that",
-  "these",
-  "those",
-  "not",
-  "no",
-  "so",
-  "as",
-  "if",
-  "then",
-  "than",
-  "very",
-  "just",
-  "more",
-  "most",
-  "also"
-]);
 var DEFAULT_BELIEF_DECAY_PER_SECOND = (0.3 - 0.12) / (3 * 86400);
 
 // src/cognition/faculties/semantic.engine/integrator.ts
@@ -11989,10 +11927,18 @@ var SemanticIntegrator = class _SemanticIntegrator {
   _sessionLogger = null;
   _restored = false;
   /**
+   * Ids of beliefs that arrived and were already held. The executive writes its own
+   * copy of each belief it forms, and that copy must commit with the cycle or not at
+   * all (FN11), so by the time a belief is merged here its copy is in state. Left
+   * there it was read as a belief by everything that reads state, and a restart
+   * brought it back as a second one. Removed on the next react().
+   */
+  _leftoverCopies = [];
+  /**
    * Monotonic suffix counter for belief ids. Replaces Math.random() AND the
    * former `Date.now()` component so the same seed+inputs reproduce the same
-   * belief ids on replay (R2). Combined with the id prefix it is unique per
-   * engine instance, which is sufficient for belief ids.
+   * belief ids on replay (R2). Unique per engine instance only: a woken mind
+   * starts again at 0, and _integrateBelief() keeps ids apart from restored ones.
    */
   _idSeq = 0;
   _bus = null;
@@ -12025,7 +11971,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
    */
   integrateExecutiveBelief(belief, tick, cause = "executive") {
     const capped = this._capConfidenceByEvidence(belief.confidence, belief.supportingEpisodes);
-    const result = this._integrateBelief({ ...belief, confidence: capped }, cause);
+    const incoming = { ...belief, confidence: capped };
+    const result = this._integrateBelief(incoming, cause, belief.confidence);
     this._sessionLogger?.write({
       type: "belief.integrate",
       tick,
@@ -12037,36 +11984,43 @@ var SemanticIntegrator = class _SemanticIntegrator {
       storedConfidence: result.confidence,
       supportingEpisodes: belief.supportingEpisodes,
       tags: belief.tags,
-      merged: result.id !== belief.id
+      merged: result !== incoming
     });
   }
-  /**
-   * Evidence-based confidence ceiling.
-   * Thin evidence cannot support high confidence regardless of how the executive reasons.
-   * Mirrors how scientific confidence scales with replications, not just reasoning quality.
-   */
   /**
    * Rehydrate _beliefs from 'belief' entities in state.
    * Called once on the first tick after a snapshot restore so that beliefs
    * formed in previous sessions survive a server restart.
+   *
+   * A belief this store held comes back as it was. One it never took in carries no
+   * `lastUpdatedAt`: it is the executive's own copy (see _leftoverCopies), with
+   * whatever number the model typed — 85 has been seen — so it enters the way any
+   * belief does, at what its evidence supports.
    */
   _restoreFromState(state) {
     for (const entity of state.entities.values()) {
       if (entity.type !== "belief") continue;
       if (this._beliefs.some((b) => b.id === entity.id)) continue;
       const m = entity.metadata ?? {};
+      const stated = Math.max(0, Math.min(1, m["confidence"] ?? 0.5));
+      const episodes = m["supportingEpisodes"] ?? 0;
       this._beliefs.push({
         id: entity.id,
         statement: m["statement"] ?? "",
         category: m["category"] ?? "world_fact",
-        confidence: m["confidence"] ?? 0.5,
-        supportingEpisodes: m["supportingEpisodes"] ?? 0,
+        confidence: m["lastUpdatedAt"] === void 0 ? this._capConfidenceByEvidence(stated, episodes) : stated,
+        supportingEpisodes: episodes,
         lastUpdatedAt: m["lastUpdatedAt"] ?? 0,
         tags: [...m["tags"] ?? []],
         history: [...m["history"] ?? []]
       });
     }
   }
+  /**
+   * Evidence-based confidence ceiling.
+   * Thin evidence cannot support high confidence regardless of how the executive reasons.
+   * Mirrors how scientific confidence scales with replications, not just reasoning quality.
+   */
   _capConfidenceByEvidence(confidence, episodes) {
     if (episodes < 2) return Math.min(confidence, 0.6);
     if (episodes < 5) return Math.min(confidence, 0.72);
@@ -12094,6 +12048,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
       }
       case "executive.facet.progress": {
         const payload = e.payload;
+        const learnedAt = payload.tick ?? this._lastIntegrationTick;
         if (payload.newBeliefs)
           for (const nb of payload.newBeliefs)
             this.integrateExecutiveBelief({
@@ -12102,10 +12057,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
               category: nb.category,
               confidence: nb.confidence,
               supportingEpisodes: EVIDENCE_TO_COUNT[nb.evidence] ?? 1,
-              // lastUpdatedAt is a sim Tick (used in `tick - belief.lastUpdatedAt`
-              // staleness math), so use the last integration tick, not wall-clock (R2).
-              lastUpdatedAt: this._lastIntegrationTick,
-              tags: nb.tags
+              lastUpdatedAt: learnedAt,
+              tags: nb.tags ?? []
             }, void 0, "facet");
         if (payload.knownEntityUpdates) {
           for (const u of payload.knownEntityUpdates)
@@ -12117,7 +12070,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
                   category: "social_belief",
                   confidence: 0.7,
                   supportingEpisodes: 1,
-                  lastUpdatedAt: this._lastIntegrationTick,
+                  lastUpdatedAt: learnedAt,
                   tags: ["social", "known-entity", `keid:${u.keid}`]
                 }, void 0, "facet");
         }
@@ -12167,6 +12120,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
     for (const b of this._beliefs)
       if (b.confidence <= 0.12) commands.delete.push(b.id);
     this._beliefs = this._beliefs.filter((b) => b.confidence > 0.12);
+    for (const id of this._leftoverCopies.splice(0))
+      if (state.entities.has(id) && !this._beliefs.some((b) => b.id === id)) commands.delete.push(id);
     for (const belief of this._beliefs)
       commands.set.push({
         id: belief.id,
@@ -12404,16 +12359,29 @@ var SemanticIntegrator = class _SemanticIntegrator {
     const kept = belief.history ?? [];
     belief.history = [...run ? kept.slice(0, -1) : kept, entry];
   }
-  _integrateBelief(newBelief, cause = "created") {
+  /**
+   * @param stated — the confidence the belief was stated with, before its own
+   * evidence capped it. A repeat moves a belief halfway to what the mind now says of
+   * it: up only as far as ALL the evidence supports, down only when it is said with
+   * less confidence than it is held. Judged by its own one sighting, a fact told
+   * twenty times never moved, and a firm belief fell (0.82 → 0.71) each time it was
+   * seen again and the mind was surer.
+   */
+  _integrateBelief(newBelief, cause = "created", stated = newBelief.confidence) {
     const existing = this._beliefs.find((b) => this._shouldMerge(b, newBelief));
     if (existing) {
       const prev = existing.confidence;
-      existing.confidence = (existing.confidence + newBelief.confidence) / 2;
       existing.supportingEpisodes += newBelief.supportingEpisodes;
-      existing.lastUpdatedAt = newBelief.lastUpdatedAt;
+      const supported = Math.max(prev, this._capConfidenceByEvidence(stated, existing.supportingEpisodes));
+      existing.confidence = (prev + Math.min(stated, supported)) / 2;
+      existing.lastUpdatedAt = Math.max(existing.lastUpdatedAt, newBelief.lastUpdatedAt);
+      existing.tags = [.../* @__PURE__ */ new Set([...existing.tags, ...newBelief.tags])];
       _SemanticIntegrator._recordHistory(existing, newBelief.lastUpdatedAt, prev, "reinforced");
+      if (newBelief.id !== existing.id) this._leftoverCopies.push(newBelief.id);
       return existing;
     }
+    const id = newBelief.id;
+    for (let n = 2; this._beliefs.some((b) => b.id === newBelief.id); n++) newBelief.id = `${id}~${n}`;
     if (newBelief.history && newBelief.history.length > 0) {
       _SemanticIntegrator._recordHistory(newBelief, newBelief.lastUpdatedAt, newBelief.confidence, cause);
     } else {
@@ -12428,36 +12396,32 @@ var SemanticIntegrator = class _SemanticIntegrator {
     return newBelief;
   }
   /**
-   * Determines whether two beliefs are similar enough to merge.
+   * Whether an incoming belief is one already held: same category, about the same
+   * someone or something, and saying the same thing.
    *
-   * Primary gate: same category + at least one shared substantive tag.
-   * If tags overlap by ≥ 50%, we trust the category+tag match and skip
-   * text comparison — this prevents Jaccard word-overlap from merging
-   * semantically unrelated beliefs that share filler words.
-   * Weak tag overlap falls back to stop-word-filtered content similarity.
+   * Merging DROPS the incoming statement, so it is allowed only when that loses
+   * nothing. Holding two ways of saying one thing costs a line the prompt's own
+   * de-duplication hides; merging two different facts costs one of them for good.
+   *
+   * It used to go by shared tags, and four facts about two people were one. How
+   * alike the words are does not settle it either: overlap reads "is allergic to
+   * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
+   * Mara" as its own reverse. (ONTOLOGY P0)
    */
   _shouldMerge(existing, incoming) {
-    if (existing.category !== incoming.category) return false;
-    const sharedTags = existing.tags.filter((t) => incoming.tags.includes(t));
-    if (sharedTags.length === 0) return false;
-    const tagSimilarity = sharedTags.length / Math.min(existing.tags.length, incoming.tags.length);
-    if (tagSimilarity >= 0.5) return true;
-    return this._contentSimilarity(existing.statement, incoming.statement) > 0.45;
+    return existing.category === incoming.category && _SemanticIntegrator._subject(existing) === _SemanticIntegrator._subject(incoming) && _SemanticIntegrator._wording(existing) === _SemanticIntegrator._wording(incoming);
+  }
+  /** Who or what a belief is about, as far as its tags say. */
+  static _subject(b) {
+    return b.tags.filter((t) => t.startsWith("keid:")).sort().join();
   }
   /**
-   * Jaccard similarity on content words — stop words stripped before comparison
-   * so common filler ("I", "my", "the", "have") can't drive false merges.
+   * A statement without what never changes its meaning: capitals, spacing, and the
+   * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
+   * -5, D-9, < 40) and stays.
    */
-  _contentSimilarity(a, b) {
-    const tokenise = (s) => new Set(
-      s.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !_STOP_WORDS.has(w))
-    );
-    const wordsA = tokenise(a);
-    const wordsB = tokenise(b);
-    if (wordsA.size === 0 || wordsB.size === 0) return 0;
-    const intersection = [...wordsA].filter((w) => wordsB.has(w)).length;
-    const union = (/* @__PURE__ */ new Set([...wordsA, ...wordsB])).size;
-    return union > 0 ? intersection / union : 0;
+  static _wording(b) {
+    return b.statement.toLowerCase().replace(/[.,;:!…]+(?=\s|$)/g, "").replace(/\s+/g, " ").trim();
   }
   /**
    * Restore beliefs verbatim from a PMA / snapshot — NOT through the live

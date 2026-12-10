@@ -42,7 +42,18 @@
   and a call says whether the mind chose to deliberate (`LLMCallMeta.deliberate`,
   in the ledger and on a `RoutingRule`).
 - **An `apiKey` may be a function**, called for every request.
-
+- **What the mind learned is what it holds.** Two beliefs were merged when they
+  shared a category and half their tags, whatever they said. Every fact about
+  anyone carries the same two tags, so four facts about two people were held as
+  one. In the logs of four real minds, 429 of 867 beliefs had gone that way. Two
+  beliefs are now one only when they say the same thing about the same someone.
+  Beside it: facts from a conversation are no longer saved over the ones learned
+  before a restart; a repeated belief leaves no second copy to come back after one;
+  a fact is dated when it was learned, not at the last integration pass; and a
+  repeat strengthens a belief up to what all its evidence supports, where it used
+  to leave it or lower it. **What changes for a host:** a mind holds about twice as
+  many beliefs (the prompt still shows at most 30), and goals that measure learning
+  by new beliefs finish sooner.
 - **Storage keeps the last few snapshots, not every one.** Every persist wrote
   the whole mind to a new file and nothing deleted the old ones: an always-awake
   Will added about 1,700 a day, over 1 GB. The last `maxPersistedSnapshots`

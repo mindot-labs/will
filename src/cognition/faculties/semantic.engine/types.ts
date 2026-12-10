@@ -6,7 +6,7 @@ import type { Tick } from '#core/types'
 import type { CognitiveBus } from '#cognition/bus'
 
 // Stop words to strip before text-similarity comparison.
-// Keeps common filler from driving false belief merges.
+// Keeps common filler from driving false likeness between episodes.
 export const _STOP_WORDS = new Set([
   'i','my','me','we','our','you','your','it','its',
   'the','a','an','and','or','but','in','on','at','to',
