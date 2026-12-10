@@ -26,13 +26,14 @@
  * suite never saw any of it.
  */
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
 import { SemanticIntegrator, type Belief } from '#faculties/semantic.engine/integrator'
 import { buildStateCommands } from '#faculties/executive.engine/commands'
 import { DeferredEffectQueue } from '#faculties/executive.engine/deferred.effects'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import { DefaultStateManager } from '#core/state.manager'
 import { createContext } from '#core/utils'
+import { setCompletionSource, clearCompletionSource, type LLMCompletionRecord } from '#core/completion.recorder'
 import { assembleMind } from '#stem/mind'
 
 const ctx = createContext('sim', 'run', 42 )
@@ -101,27 +102,75 @@ function master( sm = new DefaultStateManager(), si = new SemanticIntegrator() )
   return { sm, si, beat, inState, restart }
 }
 
+/**
+ * A whole assembled mind whose model answers with what `answers` says: its text goes
+ * through the parser, the executive or a facet, the bus, the commit and the store.
+ */
+function wholeMind( id: string, answers: ( asked: string ) => Partial<ExecutiveOutputFull>, executiveInterval: number ){
+  let asked = 0, quiet = false
+  setCompletionSource( id, { nextCompletion: ( tick, systemPrompt, userMessage ) => {
+    const { newBeliefs, knownEntityUpdates } = quiet ? {} : ( asked++, answers( userMessage ) )
+    const reasoning = [ 'I take stock of what I know.',
+      newBeliefs         ? `[BELIEFS]\n${ JSON.stringify( { newBeliefs } ) }\n[/BELIEFS]` : '',
+      knownEntityUpdates ? `[KNOWN_ENTITIES]\n${ JSON.stringify( { knownEntityUpdates } ) }\n[/KNOWN_ENTITIES]` : '' ].join('\n')
+    return { tick, systemPrompt, userMessage, inputTok: 0, outputTok: 0,
+      text: JSON.stringify( { actions: [ { type: 'wait', reasoning: 'r', expectedOutcome: 'o' } ], reasoning, confidence: 0.6 } ) } as LLMCompletionRecord
+  } } )
+  const mind = assembleMind( id, {
+    id, name: 'M', profile: null, identity: { prompt: 'probe', values: [ 'x' ], traits: {}, style: 'x' },
+    anatomy: 'mind', persistentMemory: false, snapshotInterval: 999_999, tickIntervalMs: 0,
+    randomSeed: 1, executiveInterval, testMode: true, clock: { fixedDeltaMs: 1000, startTime: 0 },
+  } )
+  const line = ( id: string, statement: unknown, confidence: unknown ) => `${ id } ${ statement } ${ ( confidence as number ).toFixed( 6 ) }`
+  return {
+    ...mind,
+    asked:   () => asked,
+    quiet:   () => { quiet = true },
+    inMind:  () => mind.cognition.semanticIntegrator.getBeliefs().map( b => line( b.id, b.statement, b.confidence ) ).sort(),
+    inState: () => [ ...mind.simulation.stateManager.snapshot().entities.values() ].filter( e => e.type === 'belief')
+      .map( e => line( e.id, e.metadata!['statement'], e.metadata!['confidence'] ) ).sort(),
+  }
+}
+
+afterEach( () => [ 'merge-facet', 'merge-master' ].forEach( clearCompletionSource ) )
+
 // ─────────────────────────────────────────────────────────────
 
 describe('four facts in, four held', () => {
 
-  it('in a conversation: through the bus of a whole mind', async () => {
-    const { simulation, cognition } = assembleMind('merge-facet', {
-      id: 'merge-facet', name: 'M', profile: null,
-      identity: { prompt: 'probe', values: [ 'x' ], traits: {}, style: 'x' },
-      anatomy: 'mind', persistentMemory: false, snapshotInterval: 999_999, tickIntervalMs: 0,
-      randomSeed: 1, executiveInterval: 100_000, testMode: true, clock: { fixedDeltaMs: 1000, startTime: 0 },
-    } )
-    await simulation.step( 1 )
-    const bus = ( cognition.semanticIntegrator as unknown as { _bus: { publish( e: never ): void } } )._bus
-    bus.publish( facetSaid( { knownEntityUpdates: FOUR_FACTS } ) )
-    await simulation.step( 3 )
-    expect( bySubject( cognition.semanticIntegrator ) ).toEqual( FOUR_HELD )
-    for( const b of cognition.semanticIntegrator.getBeliefs().filter( b => b.tags.includes('known-entity') ) )
+  it('in a conversation: from what the model wrote, through a whole mind', async () => {
+    const talk = 'Mara and Tomas are telling me about themselves.'
+    let heard = 0
+    const w = wholeMind('merge-facet', asked => ( asked.includes( talk ) ? ( heard++, { knownEntityUpdates: FOUR_FACTS } ) : {} ), 2 )
+    await w.simulation.step( 8 )                       // a facet needs the executive to have run once
+    const { handle } = w.cognition.executiveEngine.spawnFacet('conversation')
+    handle!.setFocus( { title: 'Active Conversation', function: 'conversation', content: talk } )
+    await handle!.report( { type: 'message', payload: { content: 'hello' } } as never )
+    await w.simulation.step( 4 )
+    expect( heard ).toBe( 1 )                          // the conversation, and no one else, was told
+    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_HELD )
+    for( const b of w.cognition.semanticIntegrator.getBeliefs().filter( b => b.tags.includes('known-entity') ) )
       expect( b.supportingEpisodes ).toBe( 1 )         // nobody's evidence was counted towards another's
+    expect( w.inState() ).toEqual( w.inMind() )
   } )
 
-  it('by the master: the same four in mind, in state, and after a restart', async () => {
+  it('by the master: from what the model wrote, through a whole mind that says it all again', async () => {
+    const w = wholeMind('merge-master', () => ( {
+      knownEntityUpdates: FOUR_FACTS, newBeliefs: [ told('the north gate opens at six', { confidence: 85 } ) ],
+    } ), 2 )
+    await w.simulation.step( 24 )
+    expect( w.asked() ).toBeGreaterThan( 2 )
+    expect( bySubject( w.cognition.semanticIntegrator ) ).toEqual( FOUR_HELD )
+    const gate = w.cognition.semanticIntegrator.getBeliefs().filter( b => b.statement.includes('north gate') )
+    expect( gate ).toHaveLength( 1 )
+    expect( gate[0]!.supportingEpisodes ).toBeGreaterThan( 1 )
+    expect( gate[0]!.confidence ).toBeLessThanOrEqual( 0.97 )
+    // Between a cycle's commit and the store's next pass its copies are in state, so settle first.
+    w.quiet(); await w.simulation.step( 6 )
+    expect( w.inState() ).toEqual( w.inMind() )
+  } )
+
+  it('by the master: in mind, in state, and after a restart', async () => {
     const m = master()
     await m.beat( { knownEntityUpdates: FOUR_FACTS } )
     await m.beat(); await m.beat()
