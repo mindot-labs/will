@@ -1908,6 +1908,16 @@ interface EpisodicConsolidatorConfig {
     /** Whose recalls these are, so each can be chained (RECORD_ANCHORING step 4). */
     willId?: string;
 }
+/** How a semantic query narrows and ranks what it returns. */
+interface SemanticQueryFilters {
+    minSimilarity?: number;
+    limit?: number;
+    /** Mood-congruent re-ranking: target valence [-1,1] + blend weight [0,1]. */
+    affectiveBias?: {
+        valence: number;
+        weight: number;
+    };
+}
 interface EpisodicMemory {
     id: string;
     timestamp: Tick;
@@ -2020,19 +2030,24 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
      * Search, and chain what came back where it came back (RECORD_ANCHORING step 4).
      * `null` when the recall timed out. In a replay the recorded answer is handed
      * back instead, at its place in the chain, and chained again as recorded.
+     *
+     * `land` runs in the same synchronous step that chains the answer, and it is
+     * where everything the answer does to memory belongs. The chain records the
+     * order answers landed in, not how far apart: done even one `await` later, a
+     * second answer may or may not have landed in between, and a replay cannot
+     * know which.
      */
     private _recall;
     /** Await any background indexing still in flight. Shutdown and tests only. */
     flushIndexing(): Promise<void>;
-    semanticQuery(query: unknown, filters?: {
-        minSimilarity?: number;
-        limit?: number;
-        /** Mood-congruent re-ranking: target valence [-1,1] + blend weight [0,1]. */
-        affectiveBias?: {
-            valence: number;
-            weight: number;
-        };
-    }): Promise<EpisodicMemory[]>;
+    semanticQuery(query: unknown, filters?: SemanticQueryFilters): Promise<EpisodicMemory[]>;
+    /**
+     * The same, with what the caller does to the store because of the answer — read
+     * it, mark what was retrieved — done by `use` as the answer lands (`_recall`).
+     */
+    semanticQuery<T>(query: unknown, filters: SemanticQueryFilters | undefined, use: (episodes: EpisodicMemory[]) => T): Promise<T>;
+    /** The episodes behind a recall's hits, re-ranked by mood when asked, as they are in the store now. */
+    private _resolveHits;
     /**
      * Mark an episode as retrieved (boosts its strength slightly).
      *
