@@ -398,9 +398,10 @@ hid a fact nothing else in view had stated:
 | the same, in order | the south greenhouse behind the north one |
 | all of the words but the small ones | *works with Ines* behind *works for Ines* |
 
-On four real minds the first hid 7 of 501 beliefs, every one a rewording. Those may now
-be shown, which costs a line each; §8.6 is the way to have them back. The filter
-compared every pair held, and this reads each belief once.
+On four real minds the first hid 7 of 501 beliefs, and at least two of those said
+something the one in front of them did not. A true rewording may now be shown beside the
+original, which costs a line; §8.6 is the way to have that back. The filter compared
+every pair held, and this reads each belief once.
 
 **A goal lifts what is known about its subject**, and not about everybody. Every fact
 and every curiosity goal shared one tag, so one curiosity lifted them all.

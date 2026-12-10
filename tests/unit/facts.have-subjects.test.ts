@@ -378,8 +378,12 @@ describe('a belief is hidden only when one in view says the same', () => {
 
   it('who does it to whom counts when it is about both of them', async () => {
     const both = { about: [ MARA, TOMAS ] }
-    const { people } = await shown( knowing( ...BOTH ), [ belief('Mara manages Tomas', both ), belief('Tomas manages Mara', both ) ] )
-    expect( entryOf( people, 'Mara').match( /manages/g ) ).toHaveLength( 2 )
+    const count = async ( ...held: Belief[] ) => entryOf( ( await shown( knowing( ...BOTH ), held ) ).people, 'Tomas').match( /manages/g )!.length
+    expect( await count( belief('Mara manages Tomas', both ), belief('Tomas manages Mara', both ) ) ).toBe( 2 )
+    // Tomas's line does not say that it is Mara who does.
+    expect( await count( belief('Mara manages Tomas', both ), belief('manages Tomas', both ) ) ).toBe( 2 )
+    // Which of the two was listed first says nothing.
+    expect( await count( belief('Mara manages Tomas', both ), belief('Mara manages Tomas', { id: 'o', about: [ TOMAS, MARA ] } ) ) ).toBe( 1 )
   } )
 
   it('a name is left out of the comparison only where it begins the sentence', async () => {
