@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { E as EffectorHandler, W as Will } from '../../will-BLtmozJ8.js';
+import { ab as EffectorHandler, d5 as Will } from '../../will-B7pY1ihy.js';
 
 /** Where the tools live: spawn a local server, reach a remote one, or bring a connected client. */
 type McpToolsSource = {
