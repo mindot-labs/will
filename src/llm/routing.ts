@@ -50,6 +50,13 @@ export interface ModelRoute {
   baseUrl?: string
   /** Override the output-token ceiling for this call. */
   maxOutputTokens?: number
+  /**
+   * Fields for this route's calls, over the ones its model has
+   * (`llm.providers.<name>.requestFields`). It is how one model serves two
+   * levels of effort, and why moving between them need not change the model: a
+   * model's prompt cache is its own.
+   */
+  requestFields?: Record<string, unknown>
 }
 
 /**
@@ -111,6 +118,11 @@ export interface RoutingRule {
   minDemand?: number
   /** Exclusive upper bound on `LLMCallMeta.demand`. Same absence rule. */
   maxDemand?: number
+  /**
+   * Match on whether the mind chose to deliberate (`LLMCallMeta.deliberate`).
+   * A call that does not say never matches, whichever value is asked for.
+   */
+  deliberate?: boolean
   /** Where a matching call goes. */
   route: ModelRoute
 }
@@ -189,6 +201,7 @@ function matches( rule: RoutingRule, meta: LLMCallMeta ): boolean {
   // it matched every process — the opposite of the AND semantics every other axis has.
   if( rule.process   !== undefined && rule.process   !== meta.process   ) return false
   if( rule.function  !== undefined && rule.function  !== meta.function  ) return false
+  if( rule.deliberate !== undefined && rule.deliberate !== meta.deliberate ) return false
 
   // Absent demand is UNKNOWN, not zero: a demand-bounded rule cannot claim a
   // call whose demand was never measured.

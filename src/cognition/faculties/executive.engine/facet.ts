@@ -496,7 +496,8 @@ export class ExecutiveFacet {
         process: 'ideation',
         function: reportFocus.function ?? '-',
         scope: this.facetId,
-        demand: processSelection.effortScore
+        demand: processSelection.effortScore,
+        deliberate: true,
       }
       const { message: ideationUserMessage } = fitToBudget( this._callView( ideationMeta, systemPrompt ), view =>
         PromptFactory.buildUserMessage( {
@@ -541,6 +542,7 @@ export class ExecutiveFacet {
       function:  reportFocus.function ?? '-',
       scope:     this.facetId,
       demand:    processSelection.effortScore,
+      deliberate: processSelection.process === 'deliberate',
     }
     // Within the routed model's window (LOSSLESS P5a) — see the master's call.
     const fitted = fitToBudget( this._callView( facetMeta, systemPrompt ), view =>

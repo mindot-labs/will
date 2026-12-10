@@ -24,7 +24,7 @@ import { InstructionHandler } from '#cognition/instruction.handler'
 import { validateWillIdentity }  from '#stem/guards/identity.guard'
 import { OutboxWriter } from '#stem/tracts/outbox.writer'
 import { ExecutiveSummarizer } from '#llm/summarizer'
-import { assertRequestFields, type LLMProvider, type RequestFieldsTable } from '#llm/index'
+import { assertRequestFields, type ApiKey, type LLMProvider, type LLMWire, type ProviderCredential, type RequestFieldsTable } from '#llm/index'
 import { TableRouter, chainRouters, type ModelRouter, type RoutingRule } from '#llm/routing'
 import { resolveProfile } from '#stem/profiles/index'
 import { DefaultVectorMemoryAdapter } from '#memory/vector.adapter'
@@ -149,10 +149,15 @@ export interface WillModelConfig {
  * session logs, or the PMA.
  */
 export interface WillProviderConfig {
-  /** Credential for this provider. Held in memory only — never state/logs/PMA. */
-  apiKey?:  string
+  /**
+   * Credential for this provider, or a function that gives one, called for each
+   * request. Held in memory only — never state/logs/PMA.
+   */
+  apiKey?:  ApiKey
   /** Base URL override — self-hosted or OpenAI-compatible endpoints. */
   baseUrl?: string
+  /** The dialect it speaks. Required for a provider outside `KNOWN_PROVIDERS`. */
+  wire?:    LLMWire
   /**
    * USD per 1M tokens, keyed by model id. Host-owned on purpose: prices change
    * on a vendor's schedule, differ per account, and are ~0 self-hosted, so they
@@ -182,7 +187,7 @@ export interface WillProviderConfig {
 
 export interface WillLLMConfig {
   provider?:        LLMProvider
-  apiKey?:          string
+  apiKey?:          ApiKey
   baseUrl?:         string
   maxOutputTokens?: number
   timeoutMs?:       number
@@ -271,6 +276,18 @@ export function providerRequestFields(
   return Object.keys( out ).length > 0 ? out : undefined
 }
 
+/** One field of every provider's entry, by provider: prices, or windows. */
+export function byProvider<K extends 'prices' | 'contextWindows'>(
+  providers: Partial<Record<LLMProvider, WillProviderConfig>> | undefined, field: K,
+): Partial<Record<string, NonNullable<WillProviderConfig[ K ]>>> | undefined {
+  const out: Partial<Record<string, NonNullable<WillProviderConfig[ K ]>>> = {}
+  for( const [ name, entry ] of Object.entries( providers ?? {} ) ){
+    const value = entry?.[ field ]
+    if( value ) out[ name ] = value as NonNullable<WillProviderConfig[ K ]>
+  }
+  return Object.keys( out ).length > 0 ? out : undefined
+}
+
 /**
  * Narrow the per-provider map to just what the LLM transport needs — the
  * prices ride to the TokenTracker instead, so a credential map never carries
@@ -278,13 +295,14 @@ export function providerRequestFields(
  */
 export function providerCredentials(
   providers: Partial<Record<LLMProvider, WillProviderConfig>>,
-): Partial<Record<LLMProvider, { apiKey: string; baseUrl?: string }>> {
-  const out: Partial<Record<LLMProvider, { apiKey: string; baseUrl?: string }>> = {}
+): Partial<Record<LLMProvider, ProviderCredential>> {
+  const out: Partial<Record<LLMProvider, ProviderCredential>> = {}
   for( const [ name, entry ] of Object.entries( providers ) ){
     if( !entry?.apiKey ) continue   // no key ⇒ unusable; the router falls back
     out[ name as LLMProvider ] = {
       apiKey: entry.apiKey,
       ...( entry.baseUrl ? { baseUrl: entry.baseUrl } : {} ),
+      ...( entry.wire    ? { wire:    entry.wire    } : {} ),
     }
   }
   return out
@@ -915,6 +933,7 @@ function _constructCognition(
     // (it never enters state), so this can differ run to run without touching
     // determinism.
     prices:                  mergeProviderPrices( config.llm?.providers ),
+    providerPrices:          byProvider( config.llm?.providers, 'prices') ?? {},
     emitCostEvents:          true,
     costWarningThresholdUsd: 0.02,
     // Records reach the consumer via TokenTracker.onRecord → the stem bridges
@@ -1009,6 +1028,7 @@ function _constructCognition(
         ...config.llm,
         ...( config.llm.providers ? { credentials: providerCredentials( config.llm.providers ) } : {} ),
         ...( mergeProviderWindows( config.llm.providers ) ? { contextWindows: mergeProviderWindows( config.llm.providers ) } : {} ),
+        ...( byProvider( config.llm.providers, 'contextWindows') ? { providerWindows: byProvider( config.llm.providers, 'contextWindows') } : {} ),
         ...( requestFields ? { requestFields } : {} ),
         router: chainRouters( config.llm.router, roleRouter ),
       }

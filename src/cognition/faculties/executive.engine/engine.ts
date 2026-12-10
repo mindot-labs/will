@@ -72,7 +72,7 @@ import {
 import { LLMDirector } from '#llm/index'
 import { MOCK_PROVIDER, MOCK_MODEL } from '#llm/index'
 import { getCompletionSource } from '#core/completion.recorder'
-import { providerKeyFromEnv, type LLMProvider, type LLMCallMeta, type ProviderCredential, type LLMWire, type RequestFieldsTable } from '#llm/index'
+import { providerKeyFromEnv, type ApiKey, type LLMProvider, type LLMCallMeta, type ProviderCredential, type LLMWire, type RequestFieldsTable } from '#llm/index'
 import type { ModelRouter } from '#llm/routing'
 import { buildFallbackOutput, parseResponse } from '#faculties/executive.engine/parser'
 import { selectProcess, ideationTemperature, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
@@ -192,7 +192,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
    */
   private _modelId: string | null = null
   /** Per-Will LLM transport overrides (config.llm) — env fallbacks apply per field. */
-  private _llm: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null = null
+  private _llm: { provider?: string; apiKey?: ApiKey; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; providerWindows?: Partial<Record<string, Record<string, number>>>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null = null
   private _workingMemory: WorkingMemory | null = null
   private _goalManager: GoalManager | null = null
   private _episodicConsolidator: EpisodicConsolidator | null = null
@@ -404,7 +404,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
   get modelId(): string | null { return this._modelId }
 
   /** Per-Will LLM transport overrides (config.llm). Set before the first tick. */
-  set llm( c: { provider?: string; apiKey?: string; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null ){ this._llm = c }
+  set llm( c: { provider?: string; apiKey?: ApiKey; baseUrl?: string; maxOutputTokens?: number; timeoutMs?: number; credentials?: Partial<Record<string, ProviderCredential>>; router?: ModelRouter | null; wire?: LLMWire; contextWindow?: number; contextWindows?: Record<string, number>; providerWindows?: Partial<Record<string, Record<string, number>>>; requestFields?: Partial<Record<string, RequestFieldsTable>> } | null ){ this._llm = c }
 
   // ── Public surface ─────────────────────────────────────────
 
@@ -471,6 +471,8 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
   private _buildDirector( model: string ): LLMDirector {
     // Resolved first: the key fallback below is keyed by it.
     const provider = this._requireProvider()
+    // What the host declared for this provider, where it did not repeat it above.
+    const entry    = this._llm?.credentials?.[ provider ]
 
     // Per-Will transport overrides first (BYO keys), env per field otherwise.
     return new LLMDirector( {
@@ -482,11 +484,11 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       // ANTHROPIC_API_KEY for every provider, so a Will pointed elsewhere sent
       // Anthropic's key to a stranger. This one can only ever read the key
       // belonging to the provider actually configured.
-      apiKey: this._llm?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv( provider ) ?? '',
+      apiKey: this._llm?.apiKey ?? entry?.apiKey ?? process.env.WILL_LLM_API_KEY ?? providerKeyFromEnv( provider ) ?? '',
       provider,
       // Optional base-URL override (e.g. Ollama / Azure / self-hosted). Unset →
       // the director uses the provider's official endpoint.
-      baseUrl: this._llm?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
+      baseUrl: this._llm?.baseUrl ?? entry?.baseUrl ?? process.env.WILL_LLM_BASE_URL ?? process.env.OPENAI_BASE_URL,
       timeoutMs: this._llm?.timeoutMs ?? ( process.env.WILL_LLM_TIMEOUT_MS ? parseInt( process.env.WILL_LLM_TIMEOUT_MS ) : undefined ),
       sessionLogger: this._sessionLogger,
       mock: this._testMode,
@@ -503,10 +505,11 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       ...( this._llm?.router ? { router: this._llm.router } : {} ),
       // Dialect for the default provider — required for anything outside the
       // known set, so the engine never guesses how to talk to an endpoint.
-      ...( this._llm?.wire ? { wire: this._llm.wire } : {} ),
+      ...( this._llm?.wire ?? entry?.wire ? { wire: this._llm?.wire ?? entry!.wire! } : {} ),
       // What fits a call — host-declared, matched per routed model (LOSSLESS P5a).
       ...( this._llm?.contextWindow  ? { contextWindow:  this._llm.contextWindow  } : {} ),
       ...( this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {} ),
+      ...( this._llm?.providerWindows ? { providerWindows: this._llm.providerWindows } : {} ),
       // What the host adds to each model's requests, in the provider's own words.
       ...( this._llm?.requestFields  ? { requestFields:  this._llm.requestFields  } : {} ),
     } )
@@ -1101,7 +1104,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     let ideationCandidates: IdeationCandidate[] | undefined
     if( processSelection.process === 'deliberate' && this._llmDirector ){
       const ideationStart = wallClock()
-      const ideationMeta: LLMCallMeta = { category: 'executive', attribute: 'master', process: 'ideation', function: '-', demand: processSelection.effortScore }
+      const ideationMeta: LLMCallMeta = { category: 'executive', attribute: 'master', process: 'ideation', function: '-', demand: processSelection.effortScore, deliberate: true }
       const { message: ideationUserMessage } = fitToBudget( this._callView( ideationMeta, systemPrompt ), view =>
         PromptFactory.buildUserMessage( {
           context: execContext,
@@ -1148,7 +1151,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     // MODEL_ROUTING W0 — the effort gate already weighed this tick's demand
     // (uncertainty, prior confidence, novelty, a pending reply, stress load);
     // forward it rather than inventing a second measure of the same thing.
-    const masterMeta: LLMCallMeta = { category: 'executive', attribute: 'master', process: 'decision', function: '-', demand: processSelection.effortScore }
+    const masterMeta: LLMCallMeta = { category: 'executive', attribute: 'master', process: 'decision', function: '-', demand: processSelection.effortScore, deliberate: processSelection.process === 'deliberate' }
     const fitted = fitToBudget( this._callView( masterMeta, systemPrompt ), view =>
       PromptFactory.buildUserMessage( {
         context: execContext,

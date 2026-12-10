@@ -895,7 +895,7 @@ llm: {
 | Mistral | `mistral` | `MISTRAL_API_KEY` | OpenAI |
 | Ollama · vLLM (local) | `ollama` · `vllm` | *(none)* | OpenAI — `localhost` defaults, override with `WILL_LLM_BASE_URL` |
 
-The two Anthropic-wire providers get token streaming, prompt-cache breakpoints and the first-byte (TTFT) deadline; the OpenAI wire is non-streaming today. **Name your actual vendor** even when it speaks a borrowed wire — calling Kimi `openai` because it talks that dialect puts a false provider on the completion tape and in the cost breakdown.
+Replies stream on the Anthropic and OpenAI wires, with a deadline on silence; Google's arrive whole. The Anthropic wire also gets prompt-cache breakpoints. The output ceiling goes out under the name each provider reads, and cached input is counted apart from new wherever a provider reports it. **Name your actual vendor** even when it speaks a borrowed wire — calling Kimi `openai` because it talks that dialect puts a false provider on the completion tape and in the cost breakdown.
 
 `moonshot`, `qwen` and `minimax` also run separate mainland-China hosts. The international endpoint is the default; a key issued on the other one authenticates nowhere, so set `baseUrl` explicitly.
 
@@ -923,9 +923,19 @@ llm: {
 }
 ```
 
+One model can serve two levels of effort, which is cheaper than two models when its prompt cache is warm. A route may carry its own `requestFields` (see below), and a rule may ask whether the mind chose to deliberate:
+
+```ts
+{ deliberate: true, route: { model: 'claude-sonnet-5-5', requestFields: { output_config: { effort: 'high' } } } }
+```
+
 The role map is sugar for exactly this — it compiles into rules and joins your router in one chain, yours first. A router that throws, or names a provider you hold no credential for, falls back to the default model: a routing mistake never kills a running mind.
 
-The engine carries the mechanism and none of the policy. A router sees the call's attribution and its `demand` — a *cognitive* measure of how consequential the moment is — and never who is paying or what anything costs. Prices, if you want costed telemetry, are yours to supply per provider (`providers.<name>.prices`); the engine ships none, because a price table inside an npm release is stale the week after it publishes.
+Neither does a routed model that is down, retired or refuses the call. Once its retries are spent the default model answers, and the record and the bill name the model that did. A streamed reply moves after one more try, because someone is waiting; once its first word is out it is never asked for again, so nothing is said twice.
+
+The engine carries the mechanism and none of the policy. A router sees the call's attribution and its `demand` — a *cognitive* measure of how consequential the moment is — and never who is paying or what anything costs. Prices, if you want costed telemetry, are yours to supply per provider (`providers.<name>.prices`); the engine ships none, because a price table inside an npm release is stale the week after it publishes. A provider that states its own prices or `contextWindows` is held to them alone, so two vendors can serve one model at two prices.
+
+An `apiKey` may be a function. It is called for every request, so a key that expires is never held past its time.
 
 ### How long a model thinks before it answers
 
@@ -955,7 +965,7 @@ The provider auto-detects from the key present and the endpoint comes with it; t
 
 Why it matters for a Will specifically: a mind is **always on**. It reasons every N ticks whether or not anyone spoke, so the executive is a standing cost, not a per-request one — the arithmetic that makes a cheaper capable model matter more here than in a request/response agent. GLM-5.2 runs about **$1.40 / $4.40** per Mtok against $2 / $10 for Claude Sonnet 5.5 (2026-12-10), with a 1M context.
 
-`WILL_LLM_BASE_URL` points `glm` at any **Anthropic-compatible** endpoint — a gateway (LiteLLM, claude-code-router), or one fronting the open weights (GLM-5.2 is MIT-licensed). Note the wire, not just the model: vLLM/SGLang serve an *OpenAI*-shaped API, so a bare self-host belongs on `WILL_LLM_PROVIDER=vllm` (non-streaming) until an Anthropic-compatible shim sits in front.
+`WILL_LLM_BASE_URL` points `glm` at any **Anthropic-compatible** endpoint — a gateway (LiteLLM, claude-code-router), or one fronting the open weights (GLM-5.2 is MIT-licensed). Note the wire, not just the model: vLLM/SGLang serve an *OpenAI*-shaped API, so a bare self-host belongs on `WILL_LLM_PROVIDER=vllm` until an Anthropic-compatible shim sits in front.
 
 A Will's identity survives the swap either way: the [PMA](#pma--the-persistent-mind-artifact) carries the self across a model change, and `runPMAEval` scores how faithfully — continuity across providers is measurable, not asserted.
 

@@ -183,7 +183,7 @@ describe('the host\'s fields for a model', () => {
 
   it('are sent on the OpenAI wire too', async () => {
     await director( { provider: 'deepseek', model: 'ds', requestFields: { deepseek: { ds: { reasoning_effort: 'none' } } } } ).call('s', 'u', 1, undefined, META )
-    expect( seen[ 0 ] ).toMatchObject( { reasoning_effort: 'none', max_completion_tokens: 64 } )
+    expect( seen[ 0 ] ).toMatchObject( { reasoning_effort: 'none', max_tokens: 64 } )
   } )
 
   it('are on the record of what was asked', async () => {

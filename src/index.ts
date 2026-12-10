@@ -81,6 +81,7 @@ export {
   type LLMWire,
   type LLMCallMeta,
   type ProviderCredential,
+  type ApiKey,
   type RequestFields,
   type RequestFieldsTable,
 } from '#llm/index'
