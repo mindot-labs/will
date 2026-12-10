@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { ac as EffectorHandler, d8 as Will } from '../../will-G1Rqg3vM.js';
+import { ac as EffectorHandler, d8 as Will } from '../../will-BbDcWjHa.js';
 
 /** Where the tools live: spawn a local server, reach a remote one, or bring a connected client. */
 type McpToolsSource = {

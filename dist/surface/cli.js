@@ -11993,6 +11993,12 @@ function readSubjects(stored) {
     ...about.length > 0 ? { about: [...about] } : {}
   };
 }
+function wordingOf(statement) {
+  return statement.toLowerCase().replace(/[.,;:!…]+(?=\s|$)/g, "").replace(/\s+/g, " ").trim();
+}
+function identityOf(b, says = wordingOf(b.statement)) {
+  return [b.category, ...[...b.about ?? []].sort(), says].join("\n");
+}
 
 // src/cognition/faculties/semantic.engine/integrator.ts
 var SemanticIntegrator = class _SemanticIntegrator {
@@ -12444,8 +12450,8 @@ var SemanticIntegrator = class _SemanticIntegrator {
    * seen again and the mind was surer.
    */
   _integrateBelief(newBelief, cause = "created", stated = newBelief.confidence) {
-    const says = _SemanticIntegrator._identity(newBelief);
-    const existing = this._beliefs.find((b) => b.category === newBelief.category && _SemanticIntegrator._identity(b) === says);
+    const says = identityOf(newBelief);
+    const existing = this._beliefs.find((b) => b.category === newBelief.category && identityOf(b) === says);
     if (existing) {
       const prev = existing.confidence;
       existing.supportingEpisodes += newBelief.supportingEpisodes;
@@ -12494,7 +12500,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
     const held = /* @__PURE__ */ new Map();
     const doubled = /* @__PURE__ */ new Set();
     for (const b of this._beliefs) {
-      const key = _SemanticIntegrator._identity(b);
+      const key = identityOf(b);
       const first = held.get(key);
       if (!first) {
         held.set(key, b);
@@ -12512,30 +12518,6 @@ var SemanticIntegrator = class _SemanticIntegrator {
       this._leftoverCopies.push(b.id);
     }
     if (doubled.size > 0) this._beliefs = this._beliefs.filter((b) => !doubled.has(b));
-  }
-  /**
-   * What makes two beliefs one: the same kind of belief, about the same someone or
-   * something, saying the same thing.
-   *
-   * Merging DROPS the incoming statement, so it is allowed only when that loses
-   * nothing. Holding two ways of saying one thing costs a line the prompt's own
-   * de-duplication hides; merging two different facts costs one of them for good.
-   *
-   * It used to go by shared tags, and four facts about two people were one. How
-   * alike the words are does not settle it either: overlap reads "is allergic to
-   * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
-   * Mara" as its own reverse. (ONTOLOGY P0)
-   */
-  static _identity(b) {
-    return [b.category, ...[...b.about ?? []].sort(), _SemanticIntegrator._wording(b)].join("\n");
-  }
-  /**
-   * A statement without what never changes its meaning: capitals, spacing, and the
-   * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
-   * -5, D-9, < 40) and stays.
-   */
-  static _wording(b) {
-    return b.statement.toLowerCase().replace(/[.,;:!…]+(?=\s|$)/g, "").replace(/\s+/g, " ").trim();
   }
   /**
    * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
@@ -14825,7 +14807,6 @@ var FACTS_SHOWN_WITH = 12;
 var RECENCY_HALF_LIFE = 200;
 var RECENCY_FLOOR = 0.4;
 var GOAL_BOOST = 1.4;
-var MOSTLY_SAID = 0.7;
 function viewBeliefs(o) {
   const known = new Map(o.people.map((p) => [p.keid, p]));
   const goalTags = new Set(o.goals.flatMap((g) => g.tags));
@@ -14848,7 +14829,6 @@ function viewBeliefs(o) {
       }
     };
   }).sort((a, b) => b.score - a.score).map((r) => r.view);
-  const alike = rewordings(known);
   const shown = /* @__PURE__ */ new Set();
   const theirs = /* @__PURE__ */ new Map();
   for (const b of ranked)
@@ -14862,9 +14842,13 @@ function viewBeliefs(o) {
     const held = theirs.get(p.keid);
     if (!held) return p;
     const facts = [];
+    const told2 = /* @__PURE__ */ new Set();
     for (const b of held) {
       if (facts.length === (o.withMe.has(p.keid) ? FACTS_SHOWN_WITH : FACTS_SHOWN)) break;
-      if (!facts.some((f) => alike(f, b))) facts.push(b);
+      const says = saysOf(b, known);
+      if (told2.has(says)) continue;
+      told2.add(says);
+      facts.push(b);
     }
     if (i < o.inView) {
       onLines.add(p.keid);
@@ -14873,23 +14857,26 @@ function viewBeliefs(o) {
     return { ...p, facts, factsHeld: held.length };
   });
   const beliefs = [];
-  const said = /* @__PURE__ */ new Set();
+  const told = /* @__PURE__ */ new Set();
+  const repeats = /* @__PURE__ */ new Set();
   const counts = /* @__PURE__ */ new Map();
   for (const b of ranked) {
     if (beliefs.length === BELIEFS_SHOWN) break;
     if (b.about?.some((id) => onLines.has(id))) continue;
     const count = counts.get(b.category) ?? 0;
     if (count === PER_CATEGORY_CAP) continue;
-    if (beliefs.some((s) => alike(s, b))) {
-      said.add(b);
+    const says = saysOf(b, known);
+    if (told.has(says)) {
+      repeats.add(b);
       continue;
     }
+    told.add(says);
     counts.set(b.category, count + 1);
     beliefs.push(b);
     shown.add(b);
   }
   const rest = ranked.filter((b) => !shown.has(b));
-  return { beliefs, people, beyond: [...rest.filter((b) => !said.has(b)), ...rest.filter((b) => said.has(b))] };
+  return { beliefs, people, beyond: [...rest.filter((b) => !repeats.has(b)), ...rest.filter((b) => repeats.has(b))] };
 }
 function subjectLabel(b, known) {
   const unnamed = (b.about ?? []).flatMap((id) => {
@@ -14907,33 +14894,11 @@ function names(statement, name) {
   const full = words2(name);
   return full.length > 0 && (said.includes(` ${full.join(" ")} `) || said.includes(` ${full[0]} `));
 }
-var FILLER = new Set("a an the and or of to in on at by for with from that this these those is are was were be been being am have has had do does did as it its i my me we our very just so also will would can could should".split(" "));
-var DENIES = /^(?:no|not|never|none|nobody|nothing|neither|nor|without|cannot|.+n't)$/;
-function rewordings(known) {
-  const read = /* @__PURE__ */ new Map();
-  const of = (b) => {
-    let r = read.get(b);
-    if (!r) {
-      const all = words2(b.statement);
-      const named = new Set((b.about ?? []).flatMap((id) => words2(known.get(id)?.name ?? "")));
-      r = {
-        what: [b.category, ...[...b.about ?? []].sort()].join("\n"),
-        // With one subject the line names them, so whether the sentence does too is
-        // no difference. With two, which comes first is what it says.
-        words: all.filter((w) => !FILLER.has(w) && !DENIES.test(w) && !(b.about?.length === 1 && named.has(w))),
-        denied: all.filter((w) => DENIES.test(w)).length
-      };
-      read.set(b, r);
-    }
-    return r;
-  };
-  return (shown, other) => {
-    const a = of(shown), b = of(other);
-    if (a.what !== b.what || a.denied !== b.denied || b.words.length === 0 || b.words.length < a.words.length * MOSTLY_SAID) return false;
-    let i = 0;
-    for (const w of a.words) if (w === b.words[i]) i++;
-    return i === b.words.length;
-  };
+function saysOf(b, known) {
+  const said = wordingOf(b.statement);
+  const name = wordingOf(b.about?.length === 1 && known.get(b.about[0])?.name || "");
+  const lead = [name, name.split(" ")[0]].find((n) => n && said.startsWith(`${n} `));
+  return identityOf(b, lead ? said.slice(lead.length + 1) : said);
 }
 
 // src/cognition/faculties/executive.engine/context.ts

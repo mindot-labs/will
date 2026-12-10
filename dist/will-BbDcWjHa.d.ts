@@ -4484,26 +4484,6 @@ declare class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
      */
     private _followSubjects;
     /**
-     * What makes two beliefs one: the same kind of belief, about the same someone or
-     * something, saying the same thing.
-     *
-     * Merging DROPS the incoming statement, so it is allowed only when that loses
-     * nothing. Holding two ways of saying one thing costs a line the prompt's own
-     * de-duplication hides; merging two different facts costs one of them for good.
-     *
-     * It used to go by shared tags, and four facts about two people were one. How
-     * alike the words are does not settle it either: overlap reads "is allergic to
-     * nuts" and "is not allergic to nuts" as the same sentence, and "Ines manages
-     * Mara" as its own reverse. (ONTOLOGY P0)
-     */
-    private static _identity;
-    /**
-     * A statement without what never changes its meaning: capitals, spacing, and the
-     * marks that end a word. A mark INSIDE or before one can carry the meaning (2.5,
-     * -5, D-9, < 40) and stays.
-     */
-    private static _wording;
-    /**
      * Restore beliefs verbatim from a PMA / snapshot — NOT through the live
      * executive-integration path. A stored belief is a known prior state: its id
      * and final confidence must be preserved exactly. integrateExecutiveBelief()
