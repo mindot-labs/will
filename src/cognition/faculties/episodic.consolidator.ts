@@ -59,6 +59,14 @@ export interface EpisodicConsolidatorConfig {
   willId?: string
 }
 
+/** How a semantic query narrows and ranks what it returns. */
+export interface SemanticQueryFilters {
+  minSimilarity?: number
+  limit?:         number
+  /** Mood-congruent re-ranking: target valence [-1,1] + blend weight [0,1]. */
+  affectiveBias?: { valence: number; weight: number }
+}
+
 export interface EpisodicMemory {
   id: string
   timestamp: Tick
@@ -476,8 +484,14 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
    * Search, and chain what came back where it came back (RECORD_ANCHORING step 4).
    * `null` when the recall timed out. In a replay the recorded answer is handed
    * back instead, at its place in the chain, and chained again as recorded.
+   *
+   * `land` runs in the same synchronous step that chains the answer, and it is
+   * where everything the answer does to memory belongs. The chain records the
+   * order answers landed in, not how far apart: done even one `await` later, a
+   * second answer may or may not have landed in between, and a replay cannot
+   * know which.
    */
-  private async _recall( query: unknown, limit: number, minSimilarity: number | undefined ): Promise<RecallHit[] | null> {
+  private async _recall<T>( query: unknown, limit: number, minSimilarity: number | undefined, land: ( hits: RecallHit[] | null ) => T ): Promise<T> {
     const tap    = this._willId ? getRecordTap( this._willId ) : undefined
     const source = this._willId ? getRecallSource( this._willId ) : undefined
     const chain  = ( record: RecallRecord ) => {
@@ -488,7 +502,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     if( source ){
       const record = await source.nextRecall( query )
       chain( record )
-      return record.timedOut ? null : record.hits
+      return land( record.timedOut ? null : record.hits )
     }
 
     // Timeout guard — recall is BEST-EFFORT. The search embeds the query, which
@@ -518,28 +532,27 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     if( results === timedOut ){
       logger.warn(`[EpisodicConsolidator] semanticQuery timed out after ${timeoutMs}ms — returning no recall (embedder slow/unreachable?)`)
       chain( { ...base, hits: [], timedOut: true } )
-      return null
+      return land( null )
     }
     const hits: RecallHit[] = results.map( r => ( { episodeId: r.episodeId, similarity: r.similarity, ...( r.page ? { page: r.page } : {} ) } ) )
     chain( { ...base, hits } )
-    return hits
+    return land( hits )
   }
 
   /** Await any background indexing still in flight. Shutdown and tests only. */
   async flushIndexing(): Promise<void> { while( this._indexing.size > 0 ) await Promise.all( this._indexing ) }
 
-  async semanticQuery(
-    query: unknown,
-    filters?: {
-      minSimilarity?: number
-      limit?: number
-      /** Mood-congruent re-ranking: target valence [-1,1] + blend weight [0,1]. */
-      affectiveBias?: { valence: number; weight: number }
-    }
-  ): Promise<EpisodicMemory[]> {
+  async semanticQuery( query: unknown, filters?: SemanticQueryFilters ): Promise<EpisodicMemory[]>
+  /**
+   * The same, with what the caller does to the store because of the answer — read
+   * it, mark what was retrieved — done by `use` as the answer lands (`_recall`).
+   */
+  async semanticQuery<T>( query: unknown, filters: SemanticQueryFilters | undefined, use: ( episodes: EpisodicMemory[] ) => T ): Promise<T>
+  async semanticQuery<T>( query: unknown, filters?: SemanticQueryFilters, use?: ( episodes: EpisodicMemory[] ) => T ): Promise<T | EpisodicMemory[]> {
+    const give = ( episodes: EpisodicMemory[] ) => use ? use( episodes ) : episodes
     if( !this._vectorMemory ){
       logger.warn('[EpisodicConsolidator] semanticQuery called without vectorMemory adapter')
-      return []
+      return give( [] )
     }
 
     const limit     = filters?.limit ?? 10
@@ -550,22 +563,24 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     // ranked just outside the top-`limit` by pure similarity.
     const fetch = useAffect ? Math.min( limit * 3, 50 ) : limit
 
-    const results = await this._recall( query, fetch, filters?.minSimilarity )
-    if( results === null ) return []
+    return this._recall( query, fetch, filters?.minSimilarity, hits => give( this._resolveHits( hits ?? [], limit, useAffect ? bias : undefined ) ) )
+  }
 
+  /** The episodes behind a recall's hits, re-ranked by mood when asked, as they are in the store now. */
+  private _resolveHits( hits: RecallHit[], limit: number, bias: { valence: number; weight: number } | undefined ): EpisodicMemory[] {
     const resolved: Array<{ episode: EpisodicMemory; similarity: number; page?: number }> = []
-    for( const r of results ){
+    for( const r of hits ){
       const episode = this._storeMap.get( r.episodeId )
       if( episode ) resolved.push( { episode, similarity: r.similarity, ...( r.page ? { page: r.page } : {} ) } )
       // A vector for a memory that is gone took a slot a living one should have
       // had, and would take it again on every query near it. Let it go now.
       // (An index saved before the race was closed can hold thousands.)
-      else void this._vectorMemory.delete( r.episodeId ).catch( () => {} )
+      else void this._vectorMemory!.delete( r.episodeId ).catch( () => {} )
     }
 
-    if( useAffect ){
-      const target = Math.max( -1, Math.min( 1, bias!.valence ) )
-      const w      = Math.max( 0, Math.min( 1, bias!.weight ) )
+    if( bias ){
+      const target = Math.max( -1, Math.min( 1, bias.valence ) )
+      const w      = Math.max( 0, Math.min( 1, bias.weight ) )
       // Congruence ∈ [0,1]: 1 when an episode's encoded valence equals the
       // current mood, 0 at opposite poles (|Δ| spans [0,2] for valence∈[-1,1]).
       const score = ( s: { episode: EpisodicMemory; similarity: number } ) =>

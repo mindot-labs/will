@@ -55,7 +55,7 @@ describe('buildExecutiveContext — collects relevant planIds from recall (Stage
       { tick: 5, metrics: new Map(), entities: new Map() } as any,
       {
         workingMemory: null, goalManager: null, semanticIntegrator: null,
-        episodicConsolidator: { semanticQuery: async () => [ episode ], query: () => [], getAllEpisodes: () => [ episode ], markRetrieved: () => {} } as any,
+        episodicConsolidator: { semanticQuery: async ( _q: unknown, _f: unknown, use: ( found: unknown[] ) => unknown ) => use( [ episode ] ), query: () => [], getAllEpisodes: () => [ episode ], markRetrieved: () => {} } as any,
       },
     )
     expect( ctx.relevantPlanIds ).toContain('plan-7')

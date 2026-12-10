@@ -215,7 +215,7 @@ function episode( i: number, text: string ){
 }
 
 function consolidator( episodes: ReturnType<typeof episode>[], semantic: ( q: unknown, f: { limit: number } ) => Promise<unknown[]>, retrieved: string[] = [] ){
-  return { semanticQuery: ( q: unknown, f: { limit: number } ) => semantic( q, f ), query: () => [],
+  return { semanticQuery: async ( q: unknown, f: { limit: number }, use: ( found: unknown[] ) => unknown ) => use( await semantic( q, f ) ), query: () => [],
     getAllEpisodes: () => episodes, markRetrieved: ( id: string ) => { retrieved.push( id ) } }
 }
 

@@ -142,7 +142,7 @@ describe('recall finds the page that answers — and says so', () => {
 
   it('the memory she is shown names that page as the way in', async () => {
     const ep = { ...observation('episodic-3-0'), matchedPage: 3 }
-    const store = { semanticQuery: async () => [ ep ], query: () => [], getAllEpisodes: () => [ ep ], markRetrieved(){} }
+    const store = { semanticQuery: async ( _q: unknown, _f: unknown, use: ( found: unknown[] ) => unknown ) => use( [ ep ] ), query: () => [], getAllEpisodes: () => [ ep ], markRetrieved(){} }
     const state = { tick: 9, entities: new Map(), metrics: new Map() } as never
     const context = await buildExecutiveContext( state, { workingMemory: null, goalManager: null, episodicConsolidator: store as never, semanticIntegrator: null } )
     expect( context.memories[0] ).toMatchObject( { handle: 'percept-77', matchedPage: 3 } )
