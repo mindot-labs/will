@@ -14,6 +14,7 @@
 import type { TokenTracker } from '#cognition/utilities/token.tracker'
 import type { LLMCallFunction } from '#cognition/utilities/token.tracker'
 import { LLMSemaphore, withGate } from '#llm/gate'
+import { resolveApiKey, type ApiKey } from '#llm/index'
 
 /** Embedding is only ever a read or a write. */
 export type EmbedFunction = Extract<LLMCallFunction, 'recall' | 'index'>
@@ -59,7 +60,7 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
   readonly maxInputTokens?: number
 
   private _apiUrl: string
-  private _apiKey: string | null
+  private _apiKey: ApiKey | null
   private _maxConcurrency: number
   private _timeoutMs: number
   private _tokenTracker: TokenTracker | null
@@ -75,7 +76,7 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
     modelName: string
     dimensions: number
     apiUrl: string
-    apiKey?: string | null
+    apiKey?: ApiKey | null
     /**
      * Max embedding requests in flight at once — across ALL callers, not just one
      * embedBatch(). Default 4, chosen from measured provider behaviour rather than
@@ -126,7 +127,7 @@ export class OpenAICompatibleEmbedder implements EmbeddingProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...( this._apiKey ? { 'Authorization': `Bearer ${this._apiKey}` } : {} )
+          ...( this._apiKey ? { 'Authorization': `Bearer ${ await resolveApiKey( this._apiKey ) }` } : {} )
         },
         body: JSON.stringify({
           model: this.modelName,

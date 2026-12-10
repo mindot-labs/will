@@ -1660,6 +1660,8 @@ interface TokenUsage {
      * confidence under exactly the analysis this exists to enable.
      */
     demand?: number;
+    /** Whether the mind chose to deliberate. Absent where no such choice was made. */
+    deliberate?: boolean;
     category: LLMCallCategory;
     attribute: LLMCallAttribute;
     process: LLMCallProcess;
@@ -1688,6 +1690,12 @@ interface TokenTrackerConfig {
      * fallback table. Omitted ⇒ fallback only.
      */
     prices?: PriceTable;
+    /**
+     * The same prices by provider. One that states its own is priced from them and
+     * nothing else: two vendors serve one model at very different prices, and a
+     * model it left out is unpriced, not somebody else's price.
+     */
+    providerPrices?: Partial<Record<string, PriceTable>>;
     /** Whether to emit cost events */
     emitCostEvents?: boolean;
     /** Cost threshold for warning events */
@@ -1706,6 +1714,7 @@ declare class TokenTracker implements SimulationEngine {
     private _emitCostEvents;
     private _costWarningThreshold;
     private _prices;
+    private _providerPrices;
     private _usageLog;
     private _totalPromptTokens;
     private _totalCompletionTokens;
@@ -1798,6 +1807,596 @@ declare class TokenTracker implements SimulationEngine {
     private _averageTickCost;
 }
 
+/** Forwards each entry to the consumer (the stem bridges it onto the transport). */
+type SessionLogEmit = (record: Record<string, unknown>) => void;
+type LogEntryType = 'session.start' | 'session.end' | 'tick' | 'event' | 'executive.call' | 'executive.response' | 'executive.output' | 'executive.facet.spawn' | 'executive.facet.call' | 'executive.facet.response' | 'executive.facet.output' | 'executive.facet.destroy' | 'action.execute' | 'action.error' | 'effector.acked' | 'belief.integrate' | 'conversation.in' | 'conversation.out' | 'plan.step.activated' | 'plan.step.outcome' | 'goal.progress' | 'goal.achieved' | 'goal.blocked' | 'goal.abandoned' | 'outbox.push' | 'outbox.expire';
+interface BaseEntry {
+    type: LogEntryType;
+    wallTime: number;
+    tick?: number;
+}
+type LogEntry = BaseEntry & Record<string, unknown>;
+interface SessionLoggerOptions {
+    /**
+     * Forward every entry to the consumer (typically the stem, which emits it as a
+     * `session_log` envelope on the transport). May also be set later via
+     * {@link SessionLogger.attachEmit} once the Will instance exists.
+     */
+    emit?: SessionLogEmit | null;
+    /** Also write a local NDJSON file. Dev convenience only; off in production. */
+    fileLogging?: boolean;
+    /** Override the data directory for the dev file (default `./data`). */
+    dataDir?: string;
+}
+declare class SessionLogger {
+    readonly sessionId: string;
+    /** Local file path — empty string when file logging is disabled. */
+    readonly filePath: string;
+    private readonly _stream;
+    private _emit;
+    private _closed;
+    private _count;
+    constructor(willId: string, dataDir?: string, opts?: SessionLoggerOptions);
+    /**
+     * Late-bind the consumer forwarder (the stem sets this once the Will instance
+     * exists, so it can emit a `session_log` envelope on the instance's transport).
+     */
+    attachEmit(emit: SessionLogEmit): void;
+    write(entry: Omit<LogEntry, 'wallTime'>): void;
+    /**
+     * Emits `session.end` and closes the local file stream (if any). Persistence
+     * of the streamed entries is the consumer's responsibility — the Will no longer
+     * uploads anywhere itself.
+     */
+    close(): void;
+    get entryCount(): number;
+    get isClosed(): boolean;
+}
+
+/**
+ * Where a single call should go. Every field except `model` falls back to the
+ * Will's default when omitted.
+ */
+interface ModelRoute {
+    /**
+     * Omit to keep the Will's default provider and change only the model — the
+     * common "same vendor, different model for this kind of work" route, and what
+     * the per-role model map compiles to (a role has never had a provider of its
+     * own). Name a provider to cross vendors; it must appear in `llm.providers`
+     * or the route falls back to the default.
+     */
+    provider?: LLMProvider;
+    model: string;
+    /** Override the provider's API base (self-hosted / OpenAI-compatible servers). */
+    baseUrl?: string;
+    /** Override the output-token ceiling for this call. */
+    maxOutputTokens?: number;
+    /**
+     * Fields for this route's calls, over the ones its model has
+     * (`llm.providers.<name>.requestFields`). It is how one model serves two
+     * levels of effort, and why moving between them need not change the model: a
+     * model's prompt cache is its own.
+     */
+    requestFields?: Record<string, unknown>;
+}
+/**
+ * Chooses a model for a call.
+ *
+ * Returning `null` means "no opinion" — the Will's default model is used. A
+ * router should return `null` rather than guess when it does not recognise a
+ * call: falling back is always safe, and a wrong route is not.
+ */
+interface ModelRouter {
+    /** Stable identifier, recorded alongside routing telemetry. */
+    readonly name: string;
+    route(meta: LLMCallMeta): ModelRoute | null;
+}
+/**
+ * The default. Has no opinion about anything, allocates nothing.
+ *
+ * A Will running this must be byte-identical to one built before the routing
+ * seam existed — that property is asserted by test, and it is what lets this
+ * ship dark.
+ */
+declare const NULL_ROUTER: ModelRouter;
+/** True when the router is the no-op default (used to skip the seam entirely). */
+declare function isNullRouter(router: ModelRouter | null | undefined): boolean;
+/**
+ * One entry in a {@link TableRouter}'s table. All present conditions must match
+ * (logical AND); an absent condition matches anything.
+ */
+interface RoutingRule {
+    /**
+     * Match `LLMCallMeta.category` exactly (e.g. 'executive', 'summarizer').
+     *
+     * The axes are typed rather than free strings so a rule that names a bucket
+     * the engine never emits fails to compile instead of silently never matching
+     * — a routing table's worst failure is the rule that looks right and is dead.
+     */
+    category?: LLMCallMeta['category'];
+    /** Match `LLMCallMeta.attribute` exactly (e.g. 'master', 'facet', 'guard'). */
+    attribute?: LLMCallMeta['attribute'];
+    /** Match `LLMCallMeta.process` exactly (e.g. 'decision', 'ideation'). */
+    process?: LLMCallMeta['process'];
+    /** Match `LLMCallMeta.function` exactly (e.g. 'decision', 'consolidation'). */
+    function?: LLMCallMeta['function'];
+    /**
+     * Inclusive lower bound on `LLMCallMeta.demand`. A call with no demand
+     * reported never matches a rule that sets this — absent means unknown, and
+     * unknown must not be treated as zero.
+     */
+    minDemand?: number;
+    /** Exclusive upper bound on `LLMCallMeta.demand`. Same absence rule. */
+    maxDemand?: number;
+    /**
+     * Match on whether the mind chose to deliberate (`LLMCallMeta.deliberate`).
+     * A call that does not say never matches, whichever value is asked for.
+     */
+    deliberate?: boolean;
+    /** Where a matching call goes. */
+    route: ModelRoute;
+}
+/**
+ * A worked example of the seam: first matching rule wins, otherwise no opinion.
+ *
+ * This ships so that the interface has a reference implementation and so that
+ * hosts have something to copy — it is deliberately dumb. It is not a routing
+ * strategy, and the engine ships no table of its own: what belongs where is the
+ * host's decision, expressed as configuration.
+ *
+ * Rules are evaluated in order, so put specific rules before general ones.
+ */
+declare class TableRouter implements ModelRouter {
+    readonly name: string;
+    private readonly _rules;
+    constructor(rules: readonly RoutingRule[], name?: string);
+    route(meta: LLMCallMeta): ModelRoute | null;
+}
+/**
+ * Ask each router in turn; the first with an opinion wins.
+ *
+ * This exists because a Will can have two sources of routing at once: the
+ * host's own router, and the one compiled from its per-role model map. Order
+ * expresses precedence — an explicit router is consulted before the role map,
+ * which is the precedence those two mechanisms already had when roles were
+ * served by separate directors.
+ *
+ * A throwing link is skipped, not propagated. The links are independent
+ * decisions, and one broken router must not take a working one down with it —
+ * that would silently demote every role-mapped call to the default model.
+ */
+declare function chainRouters(...routers: (ModelRouter | null | undefined)[]): ModelRouter;
+
+/**
+ * The request/response dialect an endpoint speaks. This — not the provider's
+ * name — is what the transport actually branches on.
+ */
+type LLMWire = 'anthropic' | 'openai' | 'google';
+/** Providers with built-in defaults. Any other string is equally valid. */
+type KnownProvider = 'anthropic' | 'glm' | 'openai' | 'google' | 'deepseek' | 'moonshot' | 'qwen' | 'xai' | 'minimax' | 'mistral' | 'ollama' | 'vllm';
+/**
+ * A provider name. Deliberately open: the field of providers changes monthly,
+ * and a closed union meant a host reaching Kimi or Qwen had to masquerade as
+ * `openai`, which then lied on the completion tape and in cost attribution.
+ *
+ * `(string & {})` keeps editor autocomplete for the known names while accepting
+ * anything. A provider outside {@link KNOWN_PROVIDERS} simply has to declare its
+ * `wire` and `baseUrl` — see `WillLLMConfig.providers`.
+ */
+type LLMProvider = KnownProvider | (string & {});
+/**
+ * Built-in wire + base URL per provider. This is *data*, not support: it saves
+ * a host from looking up an endpoint, and nothing more. Any provider absent
+ * from this table works identically once the host declares `wire` + `baseUrl`
+ * on its `llm.providers` entry.
+ *
+ * WHY THIS TABLE SURVIVES WHEN THE PRICE TABLE DID NOT. A stale price is
+ * invisible: it produces a confident wrong number nobody doubts. A stale base
+ * URL fails on the first call, loudly, with the endpoint in the message. They
+ * also move on completely different clocks — vendors reprice quarterly, and
+ * change an API host about once a decade. Convenience is worth it when being
+ * wrong is self-announcing.
+ *
+ * REGIONAL ENDPOINTS. `moonshot`, `qwen` and `minimax` all run separate
+ * mainland-China hosts (`api.moonshot.cn`, `dashscope.aliyuncs.com`,
+ * `api.minimaxi.com`). The international host is the default here; a key issued
+ * on the other one authenticates nowhere, so a host on a China account must set
+ * `baseUrl` explicitly.
+ */
+interface KnownProviderEntry {
+    wire: LLMWire;
+    baseUrl: string;
+    /**
+     * What an OpenAI-wire provider calls the output ceiling, when it is not
+     * `max_completion_tokens`. From each provider's own reference, 2026-12-10. One
+     * that does not know the field ignores it, and a ceiling nobody reads is no
+     * ceiling: DeepSeek's own default is 64K when it thinks.
+     */
+    ceilingField?: 'max_tokens';
+    /** Set where a provider's reference has no `stream_options`. It sends its usage unasked. */
+    noStreamOptions?: true;
+}
+declare const KNOWN_PROVIDERS: Record<string, KnownProviderEntry>;
+/** Built-in wire for a known provider, or undefined — the host must declare it. */
+declare function knownWireFor(provider: LLMProvider): LLMWire | undefined;
+/** Built-in base URL for a known provider, or undefined — the host must declare it. */
+declare function defaultBaseFor(provider: LLMProvider): string | undefined;
+/**
+ * A provider's key, or what gives one. A function is called for every request,
+ * so a key that expires, or is rotated, is never held past its time.
+ */
+type ApiKey = string | (() => string | Promise<string>);
+interface LLMDirectorConfig {
+    willId: string;
+    model: string;
+    maxOutputTokens: number;
+    apiKey: ApiKey;
+    provider: LLMProvider;
+    sessionLogger: SessionLogger | null;
+    /** When true, all LLM calls return canned deterministic responses — no API cost. */
+    mock?: boolean;
+    /**
+     * Override the provider's API base URL (including the version segment, e.g.
+     * `http://localhost:11434/v1` for Ollama). Defaults to the provider's
+     * official endpoint. This is what lets `deepseek` actually reach DeepSeek
+     * and lets `openai` point at any OpenAI-compatible server.
+     */
+    baseUrl?: string;
+    /**
+     * Timeout in ms. On the Anthropic streaming path this is a *first-byte*
+     * (time-to-first-token) deadline — a long-but-healthy completion is never
+     * aborted mid-generation. Other providers treat it as a whole-request
+     * deadline. Default 90s.
+     */
+    timeoutMs?: number;
+    /**
+     * Where `writeDebugPrompt` / `writeDebugResponse` put each call whole. Unset
+     * or null writes nothing: the stem passes one only when file logging is on and
+     * the Will is not in test mode, the gate every other file it writes obeys.
+     */
+    debugDir?: string | null;
+    /**
+     * Per-Will token tracker (R4). When provided, completed live calls record
+     * their usage/cost here. Omitted/null → recording is skipped (e.g. mock or
+     * replay runs). This replaces the former process-global getTokenTracker().
+     */
+    tokenTracker?: TokenTracker | null;
+    /**
+     * MODEL_ROUTING W3 — per-call model selection. Absent (or NULL_ROUTER) means
+     * every call uses the default model below, exactly as before the seam existed.
+     * A router that throws, or names a provider with no usable credential, falls
+     * back to the default: a routing problem must never kill a running mind.
+     */
+    router?: ModelRouter | null;
+    /**
+     * Per-provider credentials for routed calls. The top-level `apiKey`/`baseUrl`
+     * remain the default entry; a route to a provider absent from this map falls
+     * back to the default endpoint.
+     */
+    credentials?: Partial<Record<string, ProviderCredential>>;
+    /**
+     * Dialect for the default provider. Required when the provider is not one of
+     * {@link KNOWN_PROVIDERS} — the engine will not guess how to talk to an
+     * endpoint it has never heard of.
+     */
+    wire?: LLMWire;
+    /** The default model's context window, in tokens (host-declared). */
+    contextWindow?: number;
+    /**
+     * Context windows by model id, from the host's per-provider maps — matched like
+     * prices: exact id first, then its bare form, so `glm-5.2[1m]` can be declared
+     * apart from `glm-5.2`. A window, unlike a price, changes what a call is SHOWN,
+     * so it is configuration a replay must share (prompts replay byte for byte).
+     */
+    contextWindows?: Record<string, number>;
+    /** The same by provider, which comes first: two may serve one model with different windows. */
+    providerWindows?: Partial<Record<string, Record<string, number>>>;
+    /** What the host adds to the request, by provider then model. See {@link RequestFields}. */
+    requestFields?: Partial<Record<string, RequestFieldsTable>>;
+}
+/**
+ * Fields sent as they are in the body of every call to one model: how long it
+ * thinks before it answers, and whatever else its provider lets a caller set.
+ *
+ * They are the provider's own words, not ours, because they differ between two
+ * models of one vendor: `thinking: { type: 'between_tools' }` is the only way
+ * to switch thinking off on one Claude model and an error on every other. So
+ * they belong to the MODEL, as a price does, and follow it wherever a route or
+ * an operator's pin sends a call.
+ */
+type RequestFields = Record<string, unknown>;
+/** {@link RequestFields} by model id, matched as prices are: exact, then bare. */
+type RequestFieldsTable = Record<string, RequestFields>;
+/**
+ * Everything a single call needs to reach a model. Resolved once per call and
+ * threaded through the provider methods — never stored on the instance, because
+ * the concurrency gate lets several calls be in flight on one director at once
+ * and per-call state on `this` would race between them.
+ */
+/** What a host supplies so a routed provider can be reached. */
+interface ProviderCredential {
+    apiKey: ApiKey;
+    baseUrl?: string;
+    /** Required for providers outside {@link KNOWN_PROVIDERS}. */
+    wire?: LLMWire;
+}
+interface LLMCallResult {
+    text: string;
+    /** The provider's own reason for stopping, as it sent it. */
+    stopReason?: string;
+    /**
+     * The response hit `maxOutputTokens` and is INCOMPLETE. Normalised across
+     * wires (`max_tokens`, `length`, `MAX_TOKENS`). Before this nothing read the
+     * stop reason, so a cut response was parsed as though it were whole — an
+     * unclosed block silently completed to the end of the string (LOSSLESS P1).
+     */
+    truncated?: boolean;
+    inputTok: number;
+    outputTok: number;
+    /** Anthropic prompt-cache: tokens served from cache (~0.1× cost). Telemetry. */
+    cacheReadTok?: number;
+    /** Anthropic prompt-cache: tokens written to cache this call (~1.25× cost). Telemetry. */
+    cacheWriteTok?: number;
+}
+/**
+ * Cost-attribution metadata for a single LLM call. The same director instance is
+ * shared by the master executive, every facet (conversation/planning/outreach),
+ * the summarizer, and the ideation/propose pass — so the *call site* tags itself
+ * here, letting the TokenTracker break spend down per category for transparency.
+ */
+interface LLMCallMeta {
+    /** Top-level cost bucket. */
+    category: LLMCallCategory;
+    /** The actor/subsystem doing the work. */
+    attribute: LLMCallAttribute;
+    /** The specific cognitive function. */
+    process: LLMCallProcess;
+    /** The specific cognitive function. */
+    function: LLMCallFunction;
+    /** Optional specific id or namespace: facet id, entity id, model name. */
+    scope?: string;
+    /** Free-form human-readable label. Auto-composed from the axes when omitted. */
+    label?: string;
+    /**
+     * How much this call demands, 0..1 — MODEL_ROUTING W0.
+     *
+     * A *cognitive* measure, never a commercial one: it says how consequential or
+     * uncertain this moment is, never who is paying for it.
+     *
+     * What actually reports it today:
+     *   · the master and every facet — including the deliberation facet — forward
+     *     `effortScore`, the a-priori effort gate (uncertainty, prior confidence,
+     *     novelty, a pending reply, stress load);
+     *   · structurally background work (summarising, the identity guard) reports a
+     *     low constant, because it is background whether the mind is calm or in
+     *     crisis.
+     *
+     * Note what is NOT here: agency's `stakes( winner, bias )` — the consequence
+     * of the specific choice under contest — is computed in
+     * `agency/selection.scoring.ts` and never reaches a call. So a deliberation
+     * facet currently reports the tick's general effort, not the stakes of the
+     * choice it is deliberating. Carrying it is MODEL_ROUTING W1, still open.
+     * This comment previously claimed deliberation passed those stakes; it does
+     * not, and a doc comment that ships to npm is a bad place to be aspirational.
+     *
+     * Absent means UNKNOWN, not zero: a consumer must fall back to its default
+     * rather than treat a missing value as "cheapest possible".
+     *
+     * This field is inert with respect to cognition. It rides along to whoever
+     * resolves the model for a call; no engine may read it back and behave
+     * differently, or the routing layer becomes a hidden input to the mind.
+     */
+    demand?: number;
+    /**
+     * Whether the mind chose to deliberate on this moment rather than answer at
+     * once: the effort gate's own choice (`selectProcess`), at the bound this Will
+     * has developed, where `demand` is only its score. True on the decision and on
+     * the propose pass before it; absent where no such choice was made.
+     *
+     * Inert with respect to cognition, as `demand` is.
+     */
+    deliberate?: boolean;
+}
+/** Structurally background work — see `LLMCallMeta.demand`. */
+declare const BACKGROUND_DEMAND = 0.1;
+/**
+ * Escalation is elevated by construction: the buffer only fires once something
+ * has already failed to resolve on its own.
+ */
+declare const ESCALATION_DEMAND = 0.7;
+declare class LLMDirector {
+    private _willId;
+    private _model;
+    private _maxOutputTokens;
+    private _contextWindow;
+    private _contextWindows;
+    private _providerWindows;
+    private _apiKey;
+    private _provider;
+    private _sessionLogger;
+    private _mock;
+    private _baseUrl;
+    private _timeoutMs;
+    private _debugDir;
+    private _tokenTracker;
+    private _router;
+    private _credentials;
+    /** Default endpoint — what every call used before the routing seam existed. */
+    private _defaultEndpoint;
+    /** Routes already warned about (missing credential / bad provider) — log once. */
+    private _routeWarned;
+    private _requestFields;
+    /** Models that refused a sampling temperature, as `provider/model`. */
+    private _noTemperature;
+    constructor(config: LLMDirectorConfig);
+    /** The endpoint with what the host declared for its model, when it declared any. */
+    private _withRequestFields;
+    /**
+     * The window and output ceiling of the model THIS call will be routed to —
+     * resolved before the prompt is built, because what fits depends on it. The
+     * router is a pure function of the call's attribution, so this is too.
+     * Undeclared → DEFAULT_CONTEXT_WINDOW (LOSSLESS_P5 D2).
+     */
+    callLimits(meta?: LLMCallMeta): {
+        contextWindow: number;
+        maxOutputTokens: number;
+    };
+    /**
+     * Resolve which model serves this call. Falls back to the default endpoint
+     * whenever the router has no opinion, throws, or names a provider we hold no
+     * credential for — degrade, never crash.
+     */
+    private _resolveEndpoint;
+    private _warnRouteOnce;
+    /**
+     * Returns a structurally valid executive output with zero API cost.
+     * Used when `mock: true` — e.g. for `bw_test_` key holders and the Playground.
+     *
+     * The response rotates through a small set of cognitively distinct actions so
+     * the Will's state panel shows believable variety across ticks.
+     */
+    /**
+     * Returns a deterministic mock LLM response parseable by the executive engine.
+     *
+     * Format for a conversation-facet turn (AuditionEngine): the facet focus renders
+     *   Speaker: <name> (id: <entityId>)
+     *   Current message: "<content>"
+     * and CONVERSATION_OUTPUT_FORMAT expects a JSON reasoning object followed by a
+     * [REPLY_TEXT] block — the block is the only part that reaches the speaker
+     * (streamed live, then landed in the outbox by the facet decision).
+     *
+     * Format for background ticks (no conversation focus):
+     *   {"actions":[{"type":"...","reasoning":"...","expectedOutcome":"..."}],...}
+     *   Strategy 1 (JSON.parse) handles this directly.
+     */
+    private _mockResponse;
+    /**
+     * Stream tokens from the LLM. Calls `onChunk` for each text delta as it
+     * arrives, then returns the full result once the stream is done. The Anthropic
+     * and OpenAI wires stream; Google's answers whole, in one chunk.
+     */
+    callStream(systemPrompt: string, userMessage: string, tick: number, onChunk: (chunk: string) => void, 
+    /** Optional sampling temperature. Omitted ⇒ the provider's default. */
+    temperature?: number, 
+    /** Cost-attribution tag for this call. Defaults to the master executive. */
+    meta?: LLMCallMeta): Promise<LLMCallResult>;
+    /**
+     * Record a completed live call's token usage + cost into this Will's tracker,
+     * tagged with the caller's attribution (category/label). Optional — absent on
+     * mock/replay directors, so the call is simply skipped. Cache read/write tokens
+     * are forwarded so the tracker prices them at 0.1× / 1.25× input.
+     */
+    private _track;
+    /** Pre-cache prompt size estimate (chars/4) — mirrors the old token-report `ourEstTok`. */
+    private _estPromptTokens;
+    /**
+     * Capture an LLM completion into the active replay recorder for this Will,
+     * when one is registered (see core/completion.recorder). No-op otherwise.
+     * The LLM is the non-deterministic oracle; recording its input+output is the
+     * prerequisite for deterministic re-execution (REORIENT R2, deferred).
+     */
+    private _recordCompletion;
+    /**
+     * A live call whose failure is chained like an answer: the caller sees a
+     * rejection, and a replay must hand it the same one at the same place
+     * (RECORD_ANCHORING step 4). Only the record chain takes it — the replay
+     * tape's sources have always treated a missing answer as the miss.
+     */
+    private _chainingFailure;
+    /**
+     * A recorded answer, when the replay hands it over. In a replay from the
+     * record chain it is chained again exactly as recorded, so the replay's
+     * completion entries match hash for hash; a recorded failure is thrown.
+     * One handed over at once is chained at once — a mock answer was chained
+     * inside the call, before anything after it ran.
+     */
+    private _answerFromTape;
+    /**
+     * Replay re-feed (REORIENT R2-c). When a completion source is registered for
+     * this Will, return the recorded completion for `tick` instead of calling the
+     * non-deterministic model. The source verifies the prompt and throws on a miss
+     * or divergence, so a replay can never silently re-call the LLM. Returns
+     * `undefined` when no source is registered (the normal live path).
+     */
+    private _replayCompletion;
+    private _callAnthropicStream;
+    private _callOpenAIStream;
+    /**
+     * POST, and hand each server-sent event to `onEvent` as it arrives. An error
+     * the provider sends inside the stream is thrown: skipped, it left half a
+     * reply that read as a whole one.
+     */
+    private _readEvents;
+    /**
+     * Call the LLM directly via fetch — no SDK, no middleware.
+     * Routes through withGate for concurrency limiting and 429 retry.
+     */
+    call(systemPrompt: string, userMessage: string, tick: Tick, 
+    /** Optional sampling temperature. Omitted ⇒ the provider's default (behaviour
+     *  unchanged). Used by the deliberate path's ideation (propose) pass to diverge. */
+    temperature?: number, 
+    /** Cost-attribution tag for this call. Defaults to the master executive. */
+    meta?: LLMCallMeta): Promise<LLMCallResult>;
+    /**
+     * Make a call where it was routed, or at the Will's default model when that
+     * place cannot answer: down past its retries, a model retired, a key refused.
+     * A route is a preference, and a mind must not fall silent for one. The
+     * endpoint that answered is returned, because the record and the bill say
+     * what happened and not what was meant to.
+     *
+     * The default failing too fails the call, as it would with no router. A route
+     * to the default's own model moves only when its request was refused (400): the
+     * fields it adds are what differs, and a busy provider is busy for both.
+     */
+    private _orDefault;
+    /** Stream a reply on whichever wire it goes; one that cannot stream answers in one chunk. */
+    private _stream;
+    /**
+     * Make a call with its temperature, or without one where the model takes none.
+     *
+     * Newer models refuse any sampling temperature with a 400, and which ones do
+     * changes with each release, so the engine keeps no list: the first refusal
+     * says so, the call is made again without it, and this model is not asked
+     * again. Nothing has been streamed by then, so no reader sees a word twice.
+     *
+     * Only the temperature is given up. Any other refusal fails the call.
+     */
+    private _withTemperature;
+    private _callProvider;
+    /** Resolved API base: explicit override wins, else the provider default. */
+    private _resolvedBase;
+    /**
+     * fetch() with a hard per-request deadline. A hung connection is aborted
+     * after _timeoutMs and surfaced as a clear error instead of hanging forever.
+     * Mirrors the embedder hardening in vector.embedder.ts.
+     */
+    private _fetchWithTimeout;
+    /**
+     * Anthropic `system` field with a single prompt-cache breakpoint. The system
+     * prompt is fully stable per context (PromptFactory keeps every volatile section
+     * — including `## Current Focus` — in the user message), so one ephemeral
+     * breakpoint caches the whole thing: reused across master ticks and shared
+     * across a Will's conversation facets. GA — no beta header required.
+     */
+    private _systemField;
+    private _callAnthropic;
+    private _openAIBody;
+    private _callOpenAI;
+    private _callGoogle;
+    /**
+     * Write the full prompt to a debug file for inspection. Returns the path, or
+     * '' when nothing was written (no `debugDir`, or the write failed).
+     */
+    writeDebugPrompt(tick: Tick, systemPrompt: string, userMessage: string): string;
+    /**
+     * Write the full LLM response text to `response-tick-N.txt` alongside the
+     * corresponding `prompt-tick-N.txt`. This gives developers the complete
+     * reasoning trace without truncation — useful for debugging planning failures.
+     * Returns the path, or '' when nothing was written.
+     */
+    writeDebugResponse(tick: Tick, responseText: string, inputTok: number, outputTok: number, latencyMs: number): string;
+}
+
 /**
  * Embedding provider interface — abstracts different embedding models.
  *
@@ -1846,7 +2445,7 @@ declare class OpenAICompatibleEmbedder implements EmbeddingProvider {
         modelName: string;
         dimensions: number;
         apiUrl: string;
-        apiKey?: string | null;
+        apiKey?: ApiKey | null;
         /**
          * Max embedding requests in flight at once — across ALL callers, not just one
          * embedBatch(). Default 4, chosen from measured provider behaviour rather than
@@ -3625,52 +4224,6 @@ declare class WorkingMemory implements SimulationEngine, CognitiveEngine {
     private _weakestIndex;
 }
 
-/** Forwards each entry to the consumer (the stem bridges it onto the transport). */
-type SessionLogEmit = (record: Record<string, unknown>) => void;
-type LogEntryType = 'session.start' | 'session.end' | 'tick' | 'event' | 'executive.call' | 'executive.response' | 'executive.output' | 'executive.facet.spawn' | 'executive.facet.call' | 'executive.facet.response' | 'executive.facet.output' | 'executive.facet.destroy' | 'action.execute' | 'action.error' | 'effector.acked' | 'belief.integrate' | 'conversation.in' | 'conversation.out' | 'plan.step.activated' | 'plan.step.outcome' | 'goal.progress' | 'goal.achieved' | 'goal.blocked' | 'goal.abandoned' | 'outbox.push' | 'outbox.expire';
-interface BaseEntry {
-    type: LogEntryType;
-    wallTime: number;
-    tick?: number;
-}
-type LogEntry = BaseEntry & Record<string, unknown>;
-interface SessionLoggerOptions {
-    /**
-     * Forward every entry to the consumer (typically the stem, which emits it as a
-     * `session_log` envelope on the transport). May also be set later via
-     * {@link SessionLogger.attachEmit} once the Will instance exists.
-     */
-    emit?: SessionLogEmit | null;
-    /** Also write a local NDJSON file. Dev convenience only; off in production. */
-    fileLogging?: boolean;
-    /** Override the data directory for the dev file (default `./data`). */
-    dataDir?: string;
-}
-declare class SessionLogger {
-    readonly sessionId: string;
-    /** Local file path — empty string when file logging is disabled. */
-    readonly filePath: string;
-    private readonly _stream;
-    private _emit;
-    private _closed;
-    private _count;
-    constructor(willId: string, dataDir?: string, opts?: SessionLoggerOptions);
-    /**
-     * Late-bind the consumer forwarder (the stem sets this once the Will instance
-     * exists, so it can emit a `session_log` envelope on the instance's transport).
-     */
-    attachEmit(emit: SessionLogEmit): void;
-    write(entry: Omit<LogEntry, 'wallTime'>): void;
-    /**
-     * Emits `session.end` and closes the local file stream (if any). Persistence
-     * of the streamed entries is the consumer's responsibility — the Will no longer
-     * uploads anywhere itself.
-     */
-    close(): void;
-    get entryCount(): number;
-    get isClosed(): boolean;
-}
-
 interface SemanticIntegratorConfig {
     minIntervalTicks?: number;
     minNewEpisodes?: number;
@@ -4405,489 +4958,6 @@ declare class CompletionInbox {
     clear(): number;
 }
 
-/**
- * Where a single call should go. Every field except `model` falls back to the
- * Will's default when omitted.
- */
-interface ModelRoute {
-    /**
-     * Omit to keep the Will's default provider and change only the model — the
-     * common "same vendor, different model for this kind of work" route, and what
-     * the per-role model map compiles to (a role has never had a provider of its
-     * own). Name a provider to cross vendors; it must appear in `llm.providers`
-     * or the route falls back to the default.
-     */
-    provider?: LLMProvider;
-    model: string;
-    /** Override the provider's API base (self-hosted / OpenAI-compatible servers). */
-    baseUrl?: string;
-    /** Override the output-token ceiling for this call. */
-    maxOutputTokens?: number;
-}
-/**
- * Chooses a model for a call.
- *
- * Returning `null` means "no opinion" — the Will's default model is used. A
- * router should return `null` rather than guess when it does not recognise a
- * call: falling back is always safe, and a wrong route is not.
- */
-interface ModelRouter {
-    /** Stable identifier, recorded alongside routing telemetry. */
-    readonly name: string;
-    route(meta: LLMCallMeta): ModelRoute | null;
-}
-/**
- * The default. Has no opinion about anything, allocates nothing.
- *
- * A Will running this must be byte-identical to one built before the routing
- * seam existed — that property is asserted by test, and it is what lets this
- * ship dark.
- */
-declare const NULL_ROUTER: ModelRouter;
-/** True when the router is the no-op default (used to skip the seam entirely). */
-declare function isNullRouter(router: ModelRouter | null | undefined): boolean;
-/**
- * One entry in a {@link TableRouter}'s table. All present conditions must match
- * (logical AND); an absent condition matches anything.
- */
-interface RoutingRule {
-    /**
-     * Match `LLMCallMeta.category` exactly (e.g. 'executive', 'summarizer').
-     *
-     * The axes are typed rather than free strings so a rule that names a bucket
-     * the engine never emits fails to compile instead of silently never matching
-     * — a routing table's worst failure is the rule that looks right and is dead.
-     */
-    category?: LLMCallMeta['category'];
-    /** Match `LLMCallMeta.attribute` exactly (e.g. 'master', 'facet', 'guard'). */
-    attribute?: LLMCallMeta['attribute'];
-    /** Match `LLMCallMeta.process` exactly (e.g. 'decision', 'ideation'). */
-    process?: LLMCallMeta['process'];
-    /** Match `LLMCallMeta.function` exactly (e.g. 'decision', 'consolidation'). */
-    function?: LLMCallMeta['function'];
-    /**
-     * Inclusive lower bound on `LLMCallMeta.demand`. A call with no demand
-     * reported never matches a rule that sets this — absent means unknown, and
-     * unknown must not be treated as zero.
-     */
-    minDemand?: number;
-    /** Exclusive upper bound on `LLMCallMeta.demand`. Same absence rule. */
-    maxDemand?: number;
-    /** Where a matching call goes. */
-    route: ModelRoute;
-}
-/**
- * A worked example of the seam: first matching rule wins, otherwise no opinion.
- *
- * This ships so that the interface has a reference implementation and so that
- * hosts have something to copy — it is deliberately dumb. It is not a routing
- * strategy, and the engine ships no table of its own: what belongs where is the
- * host's decision, expressed as configuration.
- *
- * Rules are evaluated in order, so put specific rules before general ones.
- */
-declare class TableRouter implements ModelRouter {
-    readonly name: string;
-    private readonly _rules;
-    constructor(rules: readonly RoutingRule[], name?: string);
-    route(meta: LLMCallMeta): ModelRoute | null;
-}
-/**
- * Ask each router in turn; the first with an opinion wins.
- *
- * This exists because a Will can have two sources of routing at once: the
- * host's own router, and the one compiled from its per-role model map. Order
- * expresses precedence — an explicit router is consulted before the role map,
- * which is the precedence those two mechanisms already had when roles were
- * served by separate directors.
- *
- * A throwing link is skipped, not propagated. The links are independent
- * decisions, and one broken router must not take a working one down with it —
- * that would silently demote every role-mapped call to the default model.
- */
-declare function chainRouters(...routers: (ModelRouter | null | undefined)[]): ModelRouter;
-
-/**
- * The request/response dialect an endpoint speaks. This — not the provider's
- * name — is what the transport actually branches on.
- */
-type LLMWire = 'anthropic' | 'openai' | 'google';
-/** Providers with built-in defaults. Any other string is equally valid. */
-type KnownProvider = 'anthropic' | 'glm' | 'openai' | 'google' | 'deepseek' | 'moonshot' | 'qwen' | 'xai' | 'minimax' | 'mistral' | 'ollama' | 'vllm';
-/**
- * A provider name. Deliberately open: the field of providers changes monthly,
- * and a closed union meant a host reaching Kimi or Qwen had to masquerade as
- * `openai`, which then lied on the completion tape and in cost attribution.
- *
- * `(string & {})` keeps editor autocomplete for the known names while accepting
- * anything. A provider outside {@link KNOWN_PROVIDERS} simply has to declare its
- * `wire` and `baseUrl` — see `WillLLMConfig.providers`.
- */
-type LLMProvider = KnownProvider | (string & {});
-/**
- * Built-in wire + base URL per provider. This is *data*, not support: it saves
- * a host from looking up an endpoint, and nothing more. Any provider absent
- * from this table works identically once the host declares `wire` + `baseUrl`
- * on its `llm.providers` entry.
- *
- * WHY THIS TABLE SURVIVES WHEN THE PRICE TABLE DID NOT. A stale price is
- * invisible: it produces a confident wrong number nobody doubts. A stale base
- * URL fails on the first call, loudly, with the endpoint in the message. They
- * also move on completely different clocks — vendors reprice quarterly, and
- * change an API host about once a decade. Convenience is worth it when being
- * wrong is self-announcing.
- *
- * REGIONAL ENDPOINTS. `moonshot`, `qwen` and `minimax` all run separate
- * mainland-China hosts (`api.moonshot.cn`, `dashscope.aliyuncs.com`,
- * `api.minimaxi.com`). The international host is the default here; a key issued
- * on the other one authenticates nowhere, so a host on a China account must set
- * `baseUrl` explicitly.
- */
-declare const KNOWN_PROVIDERS: Record<string, {
-    wire: LLMWire;
-    baseUrl: string;
-}>;
-/** Built-in wire for a known provider, or undefined — the host must declare it. */
-declare function knownWireFor(provider: LLMProvider): LLMWire | undefined;
-/** Built-in base URL for a known provider, or undefined — the host must declare it. */
-declare function defaultBaseFor(provider: LLMProvider): string | undefined;
-interface LLMDirectorConfig {
-    willId: string;
-    model: string;
-    maxOutputTokens: number;
-    apiKey: string;
-    provider: LLMProvider;
-    sessionLogger: SessionLogger | null;
-    /** When true, all LLM calls return canned deterministic responses — no API cost. */
-    mock?: boolean;
-    /**
-     * Override the provider's API base URL (including the version segment, e.g.
-     * `http://localhost:11434/v1` for Ollama). Defaults to the provider's
-     * official endpoint. This is what lets `deepseek` actually reach DeepSeek
-     * and lets `openai` point at any OpenAI-compatible server.
-     */
-    baseUrl?: string;
-    /**
-     * Timeout in ms. On the Anthropic streaming path this is a *first-byte*
-     * (time-to-first-token) deadline — a long-but-healthy completion is never
-     * aborted mid-generation. Other providers treat it as a whole-request
-     * deadline. Default 90s.
-     */
-    timeoutMs?: number;
-    /**
-     * Where `writeDebugPrompt` / `writeDebugResponse` put each call whole. Unset
-     * or null writes nothing: the stem passes one only when file logging is on and
-     * the Will is not in test mode, the gate every other file it writes obeys.
-     */
-    debugDir?: string | null;
-    /**
-     * Per-Will token tracker (R4). When provided, completed live calls record
-     * their usage/cost here. Omitted/null → recording is skipped (e.g. mock or
-     * replay runs). This replaces the former process-global getTokenTracker().
-     */
-    tokenTracker?: TokenTracker | null;
-    /**
-     * MODEL_ROUTING W3 — per-call model selection. Absent (or NULL_ROUTER) means
-     * every call uses the default model below, exactly as before the seam existed.
-     * A router that throws, or names a provider with no usable credential, falls
-     * back to the default: a routing problem must never kill a running mind.
-     */
-    router?: ModelRouter | null;
-    /**
-     * Per-provider credentials for routed calls. The top-level `apiKey`/`baseUrl`
-     * remain the default entry; a route to a provider absent from this map falls
-     * back to the default endpoint.
-     */
-    credentials?: Partial<Record<string, ProviderCredential>>;
-    /**
-     * Dialect for the default provider. Required when the provider is not one of
-     * {@link KNOWN_PROVIDERS} — the engine will not guess how to talk to an
-     * endpoint it has never heard of.
-     */
-    wire?: LLMWire;
-    /** The default model's context window, in tokens (host-declared). */
-    contextWindow?: number;
-    /**
-     * Context windows by model id, from the host's per-provider maps — matched like
-     * prices: exact id first, then its bare form, so `glm-5.2[1m]` can be declared
-     * apart from `glm-5.2`. A window, unlike a price, changes what a call is SHOWN,
-     * so it is configuration a replay must share (prompts replay byte for byte).
-     */
-    contextWindows?: Record<string, number>;
-    /** What the host adds to the request, by provider then model. See {@link RequestFields}. */
-    requestFields?: Partial<Record<string, RequestFieldsTable>>;
-}
-/**
- * Fields sent as they are in the body of every call to one model: how long it
- * thinks before it answers, and whatever else its provider lets a caller set.
- *
- * They are the provider's own words, not ours, because they differ between two
- * models of one vendor: `thinking: { type: 'between_tools' }` is the only way
- * to switch thinking off on one Claude model and an error on every other. So
- * they belong to the MODEL, as a price does, and follow it wherever a route or
- * an operator's pin sends a call.
- */
-type RequestFields = Record<string, unknown>;
-/** {@link RequestFields} by model id, matched as prices are: exact, then bare. */
-type RequestFieldsTable = Record<string, RequestFields>;
-/**
- * Everything a single call needs to reach a model. Resolved once per call and
- * threaded through the provider methods — never stored on the instance, because
- * the concurrency gate lets several calls be in flight on one director at once
- * and per-call state on `this` would race between them.
- */
-/** What a host supplies so a routed provider can be reached. */
-interface ProviderCredential {
-    apiKey: string;
-    baseUrl?: string;
-    /** Required for providers outside {@link KNOWN_PROVIDERS}. */
-    wire?: LLMWire;
-}
-interface LLMCallResult {
-    text: string;
-    /** The provider's own reason for stopping, as it sent it. */
-    stopReason?: string;
-    /**
-     * The response hit `maxOutputTokens` and is INCOMPLETE. Normalised across
-     * wires (`max_tokens`, `length`, `MAX_TOKENS`). Before this nothing read the
-     * stop reason, so a cut response was parsed as though it were whole — an
-     * unclosed block silently completed to the end of the string (LOSSLESS P1).
-     */
-    truncated?: boolean;
-    inputTok: number;
-    outputTok: number;
-    /** Anthropic prompt-cache: tokens served from cache (~0.1× cost). Telemetry. */
-    cacheReadTok?: number;
-    /** Anthropic prompt-cache: tokens written to cache this call (~1.25× cost). Telemetry. */
-    cacheWriteTok?: number;
-}
-/**
- * Cost-attribution metadata for a single LLM call. The same director instance is
- * shared by the master executive, every facet (conversation/planning/outreach),
- * the summarizer, and the ideation/propose pass — so the *call site* tags itself
- * here, letting the TokenTracker break spend down per category for transparency.
- */
-interface LLMCallMeta {
-    /** Top-level cost bucket. */
-    category: LLMCallCategory;
-    /** The actor/subsystem doing the work. */
-    attribute: LLMCallAttribute;
-    /** The specific cognitive function. */
-    process: LLMCallProcess;
-    /** The specific cognitive function. */
-    function: LLMCallFunction;
-    /** Optional specific id or namespace: facet id, entity id, model name. */
-    scope?: string;
-    /** Free-form human-readable label. Auto-composed from the axes when omitted. */
-    label?: string;
-    /**
-     * How much this call demands, 0..1 — MODEL_ROUTING W0.
-     *
-     * A *cognitive* measure, never a commercial one: it says how consequential or
-     * uncertain this moment is, never who is paying for it.
-     *
-     * What actually reports it today:
-     *   · the master and every facet — including the deliberation facet — forward
-     *     `effortScore`, the a-priori effort gate (uncertainty, prior confidence,
-     *     novelty, a pending reply, stress load);
-     *   · structurally background work (summarising, the identity guard) reports a
-     *     low constant, because it is background whether the mind is calm or in
-     *     crisis.
-     *
-     * Note what is NOT here: agency's `stakes( winner, bias )` — the consequence
-     * of the specific choice under contest — is computed in
-     * `agency/selection.scoring.ts` and never reaches a call. So a deliberation
-     * facet currently reports the tick's general effort, not the stakes of the
-     * choice it is deliberating. Carrying it is MODEL_ROUTING W1, still open.
-     * This comment previously claimed deliberation passed those stakes; it does
-     * not, and a doc comment that ships to npm is a bad place to be aspirational.
-     *
-     * Absent means UNKNOWN, not zero: a consumer must fall back to its default
-     * rather than treat a missing value as "cheapest possible".
-     *
-     * This field is inert with respect to cognition. It rides along to whoever
-     * resolves the model for a call; no engine may read it back and behave
-     * differently, or the routing layer becomes a hidden input to the mind.
-     */
-    demand?: number;
-}
-/** Structurally background work — see `LLMCallMeta.demand`. */
-declare const BACKGROUND_DEMAND = 0.1;
-/**
- * Escalation is elevated by construction: the buffer only fires once something
- * has already failed to resolve on its own.
- */
-declare const ESCALATION_DEMAND = 0.7;
-declare class LLMDirector {
-    private _willId;
-    private _model;
-    private _maxOutputTokens;
-    private _contextWindow;
-    private _contextWindows;
-    private _apiKey;
-    private _provider;
-    private _sessionLogger;
-    private _mock;
-    private _baseUrl;
-    private _timeoutMs;
-    private _debugDir;
-    private _tokenTracker;
-    private _router;
-    private _credentials;
-    /** Default endpoint — what every call used before the routing seam existed. */
-    private _defaultEndpoint;
-    /** Routes already warned about (missing credential / bad provider) — log once. */
-    private _routeWarned;
-    private _requestFields;
-    /** Models that refused a sampling temperature, as `provider/model`. */
-    private _noTemperature;
-    constructor(config: LLMDirectorConfig);
-    /** The endpoint with what the host declared for its model, when it declared any. */
-    private _withRequestFields;
-    /**
-     * The window and output ceiling of the model THIS call will be routed to —
-     * resolved before the prompt is built, because what fits depends on it. The
-     * router is a pure function of the call's attribution, so this is too.
-     * Undeclared → DEFAULT_CONTEXT_WINDOW (LOSSLESS_P5 D2).
-     */
-    callLimits(meta?: LLMCallMeta): {
-        contextWindow: number;
-        maxOutputTokens: number;
-    };
-    /**
-     * Resolve which model serves this call. Falls back to the default endpoint
-     * whenever the router has no opinion, throws, or names a provider we hold no
-     * credential for — degrade, never crash.
-     */
-    private _resolveEndpoint;
-    private _warnRouteOnce;
-    /**
-     * Returns a structurally valid executive output with zero API cost.
-     * Used when `mock: true` — e.g. for `bw_test_` key holders and the Playground.
-     *
-     * The response rotates through a small set of cognitively distinct actions so
-     * the Will's state panel shows believable variety across ticks.
-     */
-    /**
-     * Returns a deterministic mock LLM response parseable by the executive engine.
-     *
-     * Format for a conversation-facet turn (AuditionEngine): the facet focus renders
-     *   Speaker: <name> (id: <entityId>)
-     *   Current message: "<content>"
-     * and CONVERSATION_OUTPUT_FORMAT expects a JSON reasoning object followed by a
-     * [REPLY_TEXT] block — the block is the only part that reaches the speaker
-     * (streamed live, then landed in the outbox by the facet decision).
-     *
-     * Format for background ticks (no conversation focus):
-     *   {"actions":[{"type":"...","reasoning":"...","expectedOutcome":"..."}],...}
-     *   Strategy 1 (JSON.parse) handles this directly.
-     */
-    private _mockResponse;
-    /**
-     * Stream tokens from the LLM. Calls `onChunk` for each text delta as it
-     * arrives, then returns the full result once the stream is done.
-     * Currently Anthropic only — other providers fall back to a single-chunk call.
-     */
-    callStream(systemPrompt: string, userMessage: string, tick: number, onChunk: (chunk: string) => void, 
-    /** Optional sampling temperature. Omitted ⇒ the provider's default. */
-    temperature?: number, 
-    /** Cost-attribution tag for this call. Defaults to the master executive. */
-    meta?: LLMCallMeta): Promise<LLMCallResult>;
-    /**
-     * Record a completed live call's token usage + cost into this Will's tracker,
-     * tagged with the caller's attribution (category/label). Optional — absent on
-     * mock/replay directors, so the call is simply skipped. Cache read/write tokens
-     * are forwarded so the tracker prices them at 0.1× / 1.25× input.
-     */
-    private _track;
-    /** Pre-cache prompt size estimate (chars/4) — mirrors the old token-report `ourEstTok`. */
-    private _estPromptTokens;
-    /**
-     * Capture an LLM completion into the active replay recorder for this Will,
-     * when one is registered (see core/completion.recorder). No-op otherwise.
-     * The LLM is the non-deterministic oracle; recording its input+output is the
-     * prerequisite for deterministic re-execution (REORIENT R2, deferred).
-     */
-    private _recordCompletion;
-    /**
-     * A live call whose failure is chained like an answer: the caller sees a
-     * rejection, and a replay must hand it the same one at the same place
-     * (RECORD_ANCHORING step 4). Only the record chain takes it — the replay
-     * tape's sources have always treated a missing answer as the miss.
-     */
-    private _chainingFailure;
-    /**
-     * A recorded answer, when the replay hands it over. In a replay from the
-     * record chain it is chained again exactly as recorded, so the replay's
-     * completion entries match hash for hash; a recorded failure is thrown.
-     * One handed over at once is chained at once — a mock answer was chained
-     * inside the call, before anything after it ran.
-     */
-    private _answerFromTape;
-    /**
-     * Replay re-feed (REORIENT R2-c). When a completion source is registered for
-     * this Will, return the recorded completion for `tick` instead of calling the
-     * non-deterministic model. The source verifies the prompt and throws on a miss
-     * or divergence, so a replay can never silently re-call the LLM. Returns
-     * `undefined` when no source is registered (the normal live path).
-     */
-    private _replayCompletion;
-    private _callAnthropicStream;
-    /**
-     * Call the LLM directly via fetch — no SDK, no middleware.
-     * Routes through withGate for concurrency limiting and 429 retry.
-     */
-    call(systemPrompt: string, userMessage: string, tick: Tick, 
-    /** Optional sampling temperature. Omitted ⇒ the provider's default (behaviour
-     *  unchanged). Used by the deliberate path's ideation (propose) pass to diverge. */
-    temperature?: number, 
-    /** Cost-attribution tag for this call. Defaults to the master executive. */
-    meta?: LLMCallMeta): Promise<LLMCallResult>;
-    /**
-     * Make a call with its temperature, or without one where the model takes none.
-     *
-     * Newer models refuse any sampling temperature with a 400, and which ones do
-     * changes with each release, so the engine keeps no list: the first refusal
-     * says so, the call is made again without it, and this model is not asked
-     * again. Nothing has been streamed by then, so no reader sees a word twice.
-     *
-     * Only the temperature is given up. Any other refusal fails the call.
-     */
-    private _withTemperature;
-    private _callProvider;
-    /** Resolved API base: explicit override wins, else the provider default. */
-    private _resolvedBase;
-    /**
-     * fetch() with a hard per-request deadline. A hung connection is aborted
-     * after _timeoutMs and surfaced as a clear error instead of hanging forever.
-     * Mirrors the embedder hardening in vector.embedder.ts.
-     */
-    private _fetchWithTimeout;
-    /**
-     * Anthropic `system` field with a single prompt-cache breakpoint. The system
-     * prompt is fully stable per context (PromptFactory keeps every volatile section
-     * — including `## Current Focus` — in the user message), so one ephemeral
-     * breakpoint caches the whole thing: reused across master ticks and shared
-     * across a Will's conversation facets. GA — no beta header required.
-     */
-    private _systemField;
-    private _callAnthropic;
-    private _callOpenAI;
-    private _callGoogle;
-    /**
-     * Write the full prompt to a debug file for inspection. Returns the path, or
-     * '' when nothing was written (no `debugDir`, or the write failed).
-     */
-    writeDebugPrompt(tick: Tick, systemPrompt: string, userMessage: string): string;
-    /**
-     * Write the full LLM response text to `response-tick-N.txt` alongside the
-     * corresponding `prompt-tick-N.txt`. This gives developers the complete
-     * reasoning trace without truncation — useful for debugging planning failures.
-     * Returns the path, or '' when nothing was written.
-     */
-    writeDebugResponse(tick: Tick, responseText: string, inputTok: number, outputTok: number, latencyMs: number): string;
-}
-
 interface SummarizerConfig {
     /** How many executive calls between summarization runs. Default: 10 */
     summaryInterval?: number;
@@ -5527,7 +5597,7 @@ declare class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     /** Per-Will LLM transport overrides (config.llm). Set before the first tick. */
     set llm(c: {
         provider?: string;
-        apiKey?: string;
+        apiKey?: ApiKey;
         baseUrl?: string;
         maxOutputTokens?: number;
         timeoutMs?: number;
@@ -5536,6 +5606,7 @@ declare class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
         wire?: LLMWire;
         contextWindow?: number;
         contextWindows?: Record<string, number>;
+        providerWindows?: Partial<Record<string, Record<string, number>>>;
         requestFields?: Partial<Record<string, RequestFieldsTable>>;
     } | null);
     get latestOutput(): ExecutiveOutputFull | null;
@@ -7689,7 +7760,7 @@ interface PerceptEntity {
 declare class VisionEngine extends ShellSenseEngine {
     readonly name = "vision-engine";
     readonly domain: "vision";
-    protected readonly acceptedKinds: Set<"text" | "ambient" | "system" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 /**
@@ -7714,7 +7785,7 @@ declare class VisionEngine extends ShellSenseEngine {
 declare class SomatosensationEngine extends BaseSenseEngine {
     readonly name = "somatosensation-engine";
     readonly domain: "somatosensation";
-    protected readonly acceptedKinds: Set<"text" | "ambient" | "system" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
     protected _perceive(input: SensoryInput): Promise<void>;
     private _fromSignal;
     private _fromWebhook;
@@ -7723,13 +7794,13 @@ declare class SomatosensationEngine extends BaseSenseEngine {
 declare class OlfactionEngine extends ShellSenseEngine {
     readonly name = "olfaction-engine";
     readonly domain: "olfaction";
-    protected readonly acceptedKinds: Set<"text" | "ambient" | "system" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 declare class GustationEngine extends ShellSenseEngine {
     readonly name = "gustation-engine";
     readonly domain: "gustation";
-    protected readonly acceptedKinds: Set<"text" | "ambient" | "system" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 /**
@@ -8258,7 +8329,7 @@ declare class AuditionEngine extends BaseSenseEngine {
     readonly name = "audition-engine";
     readonly domain: "audition";
     /** Audition consumes language input; the base filters every other kind out. */
-    protected readonly acceptedKinds: Set<"text" | "ambient" | "system" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
     /** Inbound is gated on the 'listen' effector — the base enforces it before _perceive(). */
     protected readonly gateEffector = "listen";
     private _executiveEngine;
@@ -9227,10 +9298,15 @@ interface WillModelConfig {
  * session logs, or the PMA.
  */
 interface WillProviderConfig {
-    /** Credential for this provider. Held in memory only — never state/logs/PMA. */
-    apiKey?: string;
+    /**
+     * Credential for this provider, or a function that gives one, called for each
+     * request. Held in memory only — never state/logs/PMA.
+     */
+    apiKey?: ApiKey;
     /** Base URL override — self-hosted or OpenAI-compatible endpoints. */
     baseUrl?: string;
+    /** The dialect it speaks. Required for a provider outside `KNOWN_PROVIDERS`. */
+    wire?: LLMWire;
     /**
      * USD per 1M tokens, keyed by model id. Host-owned on purpose: prices change
      * on a vendor's schedule, differ per account, and are ~0 self-hosted, so they
@@ -9259,7 +9335,7 @@ interface WillProviderConfig {
 }
 interface WillLLMConfig {
     provider?: LLMProvider;
-    apiKey?: string;
+    apiKey?: ApiKey;
     baseUrl?: string;
     maxOutputTokens?: number;
     timeoutMs?: number;
@@ -10807,4 +10883,4 @@ declare class Will {
     private _emitError;
 }
 
-export { DefaultStateManager as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, type ChainEntry as C, type ChainHead as D, type ChainVerification as E, type ChunkEnvelope as F, type CircadianConfig as G, CircadianOscillator as H, type ClockConfig as I, type Cognition as J, type CognitiveHealth as K, ConfidenceCalibrator as L, type ConfidenceCalibratorConfig as M, type ConflictReport as N, type ConflictResolution as O, type ConflictStrategy as P, type Coordinates as Q, type CreateWillOptions as R, DefaultEventBus as S, DefaultMetricCollector as T, DefaultOrchestrator as U, DefaultReplayRecorder as V, DefaultReplaySession as W, DefaultScenario as X, DefaultSerializer as Y, DefaultSimulation as Z, DefaultSimulationClock as _, type AckResult as a, type MetricCollector as a$, DefaultVectorMemoryAdapter as a0, DeliberationEngine as a1, DeltaEncoder as a2, type DeltaSnapshot as a3, type DenialFinality as a4, DreamSimulator as a5, type DreamSimulatorConfig as a6, type Duration as a7, ESCALATION_DEMAND as a8, type EffectorDeclaration as a9, FrustrationEvaluator as aA, type FrustrationEvaluatorConfig as aB, GENESIS_HASH as aC, GoalManager as aD, type GoalManagerConfig as aE, GustationEngine as aF, type InboundEnvelope as aG, type InboundMessageEnvelope as aH, type InboundPerceptEnvelope as aI, InhibitionController as aJ, type InhibitionControllerConfig as aK, Interoception as aL, type InteroceptionConfig as aM, IntrospectionEngine as aN, type IntrospectionEngineConfig as aO, KNOWN_PROVIDERS as aP, KnownEntityTracker as aQ, type KnownEntityTrackerConfig as aR, type KnownProvider as aS, type LLMCallMeta as aT, type LLMCompletionRecord as aU, type LLMCompletionSink as aV, type LLMProvider as aW, type LLMWire as aX, LossEvaluator as aY, type LossEvaluatorConfig as aZ, type MessageEnvelope as a_, type EffectorEntry as aa, type EffectorHandler as ab, type EffectorResult as ac, type EffectorSpec as ad, type EmbeddingProvider as ae, EmpathySimulator as af, type EmpathySimulatorConfig as ag, EnergyRegulator as ah, type EnergyRegulatorConfig as ai, type EngineRegistry as aj, type EngineResult as ak, type Envelope as al, EpisodicConsolidator as am, type EpisodicConsolidatorConfig as an, type EventBus as ao, type EventBusConfig as ap, type EventFilter as aq, type EventHandler as ar, type EventPayload as as, ExecutiveEngine as at, type ExecutiveEngineConfig$1 as au, type ExternalTransport as av, Exteroception as aw, type ExteroceptionConfig as ax, ForgettingCurve as ay, type ForgettingCurveConfig as az, type ActionRequest as b, type RewardEvaluatorConfig as b$, type MetricPoint as b0, type MinimalContext as b1, MockEmbedder as b2, type ModelPrice as b3, type ModelRoute as b4, type ModelRouter as b5, MoralEvaluator as b6, type MoralEvaluatorConfig as b7, MotorSchemaExecutor as b8, NULL_ARBITER as b9, type PriceTable as bA, type ProviderCredential as bB, RECORD_CHAIN as bC, type ReadonlySimulationState as bD, ReafferenceEngine as bE, type ReasoningFootprint as bF, type ReconstructionFidelityReport as bG, type ReconstructionFidelityScores as bH, RecordChain as bI, type RecordDigest as bJ, type RecordStream as bK, type RecordUsageInput as bL, type ReplayComparison as bM, type ReplayConfig as bN, type ReplayDifference as bO, ReplayManager as bP, type ReplayMetadata as bQ, type ReplayRecord as bR, type ReplayRecorder as bS, type ReplaySession as bT, type ReplyEnvelope as bU, ReputationTracker as bV, type ReputationTrackerConfig as bW, type RequestFields as bX, type RequestFieldsTable as bY, type RestoreOptions as bZ, RewardEvaluator as b_, NULL_ROUTER as ba, NoveltyDetector as bb, type NoveltyDetectorConfig as bc, OlfactionEngine as bd, OpenAICompatibleEmbedder as be, type Orchestrator as bf, type OrchestratorConfig as bg, type OutboundEnvelope as bh, type OutboxMessage as bi, type PMABehavioral as bj, type PMABelief as bk, type PMAEmotionalBaseline as bl, PMAEvalHarness as bm, type PMAGoal as bn, type PMAIdentity as bo, type PMAProbe as bp, type PMASnapshot as bq, type PerceptEnvelope as br, PersonaConsolidator as bs, type PersonaConsolidatorConfig as bt, PlanningEngine as bu, type PlanningEngineConfig as bv, type PolicyArbiter as bw, type PolicyCounterfactual as bx, type PolicyDecision as by, type PolicyInvocation as bz, type ActionResult as c, type VectorMemoryAdapter as c$, type RoutingRule as c0, type Scenario as c1, type ScenarioConfig as c2, type ScenarioValidationResult as c3, type SchemaPrecondition as c4, type SeededPRNG as c5, SelfModelUpdater as c6, type SelfModelUpdaterConfig as c7, SemanticIntegrator as c8, type SemanticIntegratorConfig as c9, type SpacedRepetitionConfig as cA, type StateCommands as cB, type StateManager as cC, type StateSnapshot as cD, type Stimulus as cE, type StorageAdapter as cF, StressRegulator as cG, type StressRegulatorConfig as cH, TableRouter as cI, TaskSwitcher as cJ, type TaskSwitcherConfig as cK, type TextMessage as cL, TheoryOfMind as cM, type TheoryOfMindConfig as cN, ThreatEvaluator as cO, type ThreatEvaluatorConfig as cP, type Tick as cQ, type TickListener as cR, type Timestamp as cS, type TokenLedgerRecord as cT, type TokenReportEnvelope as cU, TokenTracker as cV, type TokenTrackerConfig as cW, type TokenUsage as cX, type Transduced as cY, type TransportStatus as cZ, type VectorIndex as c_, type SensoryInput as ca, type SensorySignal as cb, type SerializationConfig as cc, type SerializationFormat as cd, type SerializedEntity as ce, type SerializedState as cf, type Serializer as cg, type SessionLogEnvelope as ch, type SharedFile as ci, type SignalProvenance as cj, type Simulation as ck, type SimulationClock as cl, type SimulationConfig as cm, type SimulationContext as cn, type SimulationEngine as co, type SimulationEntity as cp, type SimulationEvent as cq, type SimulationEventBase as cr, type SimulationEventListener as cs, type SimulationState as ct, type SleepPressureConfig as cu, SleepPressureRegulator as cv, SocialPerception as cw, type SocialPerceptionConfig as cx, SomatosensationEngine as cy, SpacedRepetition as cz, ActionSelector as d, type VectorMemoryConfig as d0, type VectorQueryFilter as d1, type VectorQueryResult as d2, type VectorRecord as d3, type Verdict as d4, VisionEngine as d5, type VoiceChunk as d6, Will as d7, type WillAffect as d8, type WillConfig as d9, recordHash as dA, resolvePricing as dB, setCompletionRecorder as dC, verifyChain as dD, type WillEffectorAct as da, type WillInstance as db, type WillMessage as dc, type WillStateSummary as dd, type WillStatus as de, WillStem as df, type WillSummary as dg, WorkingMemory as dh, type WorkingMemoryConfig as di, type WorldEntity as dj, type WorldInterface as dk, asFinality as dl, asProvenance as dm, assembleMind as dn, canonical as dp, chainRouters as dq, clearCompletionRecorder as dr, defaultBaseFor as ds, type effectorInvocation as dt, type effectorInvocationEnvelope as du, finalityOf as dv, getCompletionRecorder as dw, isNullArbiter as dx, isNullRouter as dy, knownWireFor as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, AsyncEngine as n, type AsyncEngineConfig as o, AttachmentEvaluator as p, type AttachmentEvaluatorConfig as q, AttentionAllocator as r, type AttentionAllocatorConfig as s, AuditionEngine as t, AutobiographicalNarrator as u, type AutobiographicalNarratorConfig as v, type BehavioralProbeResult as w, BiasDetector as x, type BiasDetectorConfig as y, BunStorageAdapter as z };
+export { DefaultSimulationClock as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, DefaultEventBus as T, DefaultMetricCollector as U, DefaultOrchestrator as V, DefaultReplayRecorder as W, DefaultReplaySession as X, DefaultScenario as Y, DefaultSerializer as Z, DefaultSimulation as _, type AckResult as a, type MessageEnvelope as a$, DefaultStateManager as a0, DefaultVectorMemoryAdapter as a1, DeliberationEngine as a2, DeltaEncoder as a3, type DeltaSnapshot as a4, type DenialFinality as a5, DreamSimulator as a6, type DreamSimulatorConfig as a7, type Duration as a8, ESCALATION_DEMAND as a9, type ForgettingCurveConfig as aA, FrustrationEvaluator as aB, type FrustrationEvaluatorConfig as aC, GENESIS_HASH as aD, GoalManager as aE, type GoalManagerConfig as aF, GustationEngine as aG, type InboundEnvelope as aH, type InboundMessageEnvelope as aI, type InboundPerceptEnvelope as aJ, InhibitionController as aK, type InhibitionControllerConfig as aL, Interoception as aM, type InteroceptionConfig as aN, IntrospectionEngine as aO, type IntrospectionEngineConfig as aP, KNOWN_PROVIDERS as aQ, KnownEntityTracker as aR, type KnownEntityTrackerConfig as aS, type KnownProvider as aT, type LLMCallMeta as aU, type LLMCompletionRecord as aV, type LLMCompletionSink as aW, type LLMProvider as aX, type LLMWire as aY, LossEvaluator as aZ, type LossEvaluatorConfig as a_, type EffectorDeclaration as aa, type EffectorEntry as ab, type EffectorHandler as ac, type EffectorResult as ad, type EffectorSpec as ae, type EmbeddingProvider as af, EmpathySimulator as ag, type EmpathySimulatorConfig as ah, EnergyRegulator as ai, type EnergyRegulatorConfig as aj, type EngineRegistry as ak, type EngineResult as al, type Envelope as am, EpisodicConsolidator as an, type EpisodicConsolidatorConfig as ao, type EventBus as ap, type EventBusConfig as aq, type EventFilter as ar, type EventHandler as as, type EventPayload as at, ExecutiveEngine as au, type ExecutiveEngineConfig$1 as av, type ExternalTransport as aw, Exteroception as ax, type ExteroceptionConfig as ay, ForgettingCurve as az, type ActionRequest as b, RewardEvaluator as b$, type MetricCollector as b0, type MetricPoint as b1, type MinimalContext as b2, MockEmbedder as b3, type ModelPrice as b4, type ModelRoute as b5, type ModelRouter as b6, MoralEvaluator as b7, type MoralEvaluatorConfig as b8, MotorSchemaExecutor as b9, type PolicyInvocation as bA, type PriceTable as bB, type ProviderCredential as bC, RECORD_CHAIN as bD, type ReadonlySimulationState as bE, ReafferenceEngine as bF, type ReasoningFootprint as bG, type ReconstructionFidelityReport as bH, type ReconstructionFidelityScores as bI, RecordChain as bJ, type RecordDigest as bK, type RecordStream as bL, type RecordUsageInput as bM, type ReplayComparison as bN, type ReplayConfig as bO, type ReplayDifference as bP, ReplayManager as bQ, type ReplayMetadata as bR, type ReplayRecord as bS, type ReplayRecorder as bT, type ReplaySession as bU, type ReplyEnvelope as bV, ReputationTracker as bW, type ReputationTrackerConfig as bX, type RequestFields as bY, type RequestFieldsTable as bZ, type RestoreOptions as b_, NULL_ARBITER as ba, NULL_ROUTER as bb, NoveltyDetector as bc, type NoveltyDetectorConfig as bd, OlfactionEngine as be, OpenAICompatibleEmbedder as bf, type Orchestrator as bg, type OrchestratorConfig as bh, type OutboundEnvelope as bi, type OutboxMessage as bj, type PMABehavioral as bk, type PMABelief as bl, type PMAEmotionalBaseline as bm, PMAEvalHarness as bn, type PMAGoal as bo, type PMAIdentity as bp, type PMAProbe as bq, type PMASnapshot as br, type PerceptEnvelope as bs, PersonaConsolidator as bt, type PersonaConsolidatorConfig as bu, PlanningEngine as bv, type PlanningEngineConfig as bw, type PolicyArbiter as bx, type PolicyCounterfactual as by, type PolicyDecision as bz, type ActionResult as c, type VectorIndex as c$, type RewardEvaluatorConfig as c0, type RoutingRule as c1, type Scenario as c2, type ScenarioConfig as c3, type ScenarioValidationResult as c4, type SchemaPrecondition as c5, type SeededPRNG as c6, SelfModelUpdater as c7, type SelfModelUpdaterConfig as c8, SemanticIntegrator as c9, SpacedRepetition as cA, type SpacedRepetitionConfig as cB, type StateCommands as cC, type StateManager as cD, type StateSnapshot as cE, type Stimulus as cF, type StorageAdapter as cG, StressRegulator as cH, type StressRegulatorConfig as cI, TableRouter as cJ, TaskSwitcher as cK, type TaskSwitcherConfig as cL, type TextMessage as cM, TheoryOfMind as cN, type TheoryOfMindConfig as cO, ThreatEvaluator as cP, type ThreatEvaluatorConfig as cQ, type Tick as cR, type TickListener as cS, type Timestamp as cT, type TokenLedgerRecord as cU, type TokenReportEnvelope as cV, TokenTracker as cW, type TokenTrackerConfig as cX, type TokenUsage as cY, type Transduced as cZ, type TransportStatus as c_, type SemanticIntegratorConfig as ca, type SensoryInput as cb, type SensorySignal as cc, type SerializationConfig as cd, type SerializationFormat as ce, type SerializedEntity as cf, type SerializedState as cg, type Serializer as ch, type SessionLogEnvelope as ci, type SharedFile as cj, type SignalProvenance as ck, type Simulation as cl, type SimulationClock as cm, type SimulationConfig as cn, type SimulationContext as co, type SimulationEngine as cp, type SimulationEntity as cq, type SimulationEvent as cr, type SimulationEventBase as cs, type SimulationEventListener as ct, type SimulationState as cu, type SleepPressureConfig as cv, SleepPressureRegulator as cw, SocialPerception as cx, type SocialPerceptionConfig as cy, SomatosensationEngine as cz, ActionSelector as d, type VectorMemoryAdapter as d0, type VectorMemoryConfig as d1, type VectorQueryFilter as d2, type VectorQueryResult as d3, type VectorRecord as d4, type Verdict as d5, VisionEngine as d6, type VoiceChunk as d7, Will as d8, type WillAffect as d9, knownWireFor as dA, recordHash as dB, resolvePricing as dC, setCompletionRecorder as dD, verifyChain as dE, type WillConfig as da, type WillEffectorAct as db, type WillInstance as dc, type WillMessage as dd, type WillStateSummary as de, type WillStatus as df, WillStem as dg, type WillSummary as dh, WorkingMemory as di, type WorkingMemoryConfig as dj, type WorldEntity as dk, type WorldInterface as dl, asFinality as dm, asProvenance as dn, assembleMind as dp, canonical as dq, chainRouters as dr, clearCompletionRecorder as ds, defaultBaseFor as dt, type effectorInvocation as du, type effectorInvocationEnvelope as dv, finalityOf as dw, getCompletionRecorder as dx, isNullArbiter as dy, isNullRouter as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
