@@ -143,6 +143,19 @@ describe('P4 — resolution', () => {
     }
   })
 
+  it('an answer to an ask nobody made is not kept for one that comes later', () => {
+    const { instance, entities } = stub('i-1')
+    const c = new effectorController(); c.setArbiter( escalateArbiter )
+    c.resolveEscalation( asInstance( instance ), 'i-1', true )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+
+    c.bufferInvocation( asInstance( instance ), payload() )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+    c.applyPolicyOutcomes( asInstance( instance ) )
+    expect( entities.get('i-1')!.metadata!['escalated'] ).toBe( true )   // still waiting for a yes
+    expect( instance.pendingEffectorInvocations ).toHaveLength( 0 )
+  })
+
   it('resolving an unknown intent is a harmless no-op', () => {
     const { instance } = stub('i-1')
     const c = new effectorController()

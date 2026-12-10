@@ -73,13 +73,12 @@ export class EscalationLifecycle {
     // after us). It is kept for the next one. Dropped, a person's yes was lost
     // without a word and the act refused as unanswered when its hold ran out.
     const raised = new Set( this._newEscalations.get( instance.config.id )?.map( e => e.intentId ) )
-    const queue  = answers.filter( a => !raised.has( a.intentId ) )
     this._pendingResolutions.set( instance.config.id, answers.filter( a => raised.has( a.intentId ) ) )
 
     const active = this._activeEscalations.get( instance.config.id )
-    for( const { intentId, approved, finality } of queue ){
+    for( const { intentId, approved, finality } of answers ){
       const esc = active?.get( intentId )
-      if( !esc ) continue                        // unknown / already resolved — ignore
+      if( !esc ) continue                        // not raised yet / unknown / already resolved
       active!.delete( intentId )
       this._clearEscalated( instance, intentId ) // release the executor's hold
       if( approved ){

@@ -491,7 +491,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
    * second answer may or may not have landed in between, and a replay cannot
    * know which.
    */
-  private async _recall<T>( query: unknown, limit: number, minSimilarity: number | undefined, land: ( hits: RecallHit[] | null ) => T ): Promise<T> {
+  private async _recall<T>( query: unknown, limit: number, minSimilarity: number | undefined, land: ( hits: RecallHit[] ) => T ): Promise<T> {
     const tap    = this._willId ? getRecordTap( this._willId ) : undefined
     const source = this._willId ? getRecallSource( this._willId ) : undefined
     const chain  = ( record: RecallRecord ) => {
@@ -502,7 +502,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     if( source ){
       const record = await source.nextRecall( query )
       chain( record )
-      return land( record.timedOut ? null : record.hits )
+      return land( record.hits )
     }
 
     // Timeout guard — recall is BEST-EFFORT. The search embeds the query, which
@@ -532,7 +532,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     if( results === timedOut ){
       logger.warn(`[EpisodicConsolidator] semanticQuery timed out after ${timeoutMs}ms — returning no recall (embedder slow/unreachable?)`)
       chain( { ...base, hits: [], timedOut: true } )
-      return land( null )
+      return land( [] )
     }
     const hits: RecallHit[] = results.map( r => ( { episodeId: r.episodeId, similarity: r.similarity, ...( r.page ? { page: r.page } : {} ) } ) )
     chain( { ...base, hits } )
@@ -563,7 +563,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     // ranked just outside the top-`limit` by pure similarity.
     const fetch = useAffect ? Math.min( limit * 3, 50 ) : limit
 
-    return this._recall( query, fetch, filters?.minSimilarity, hits => give( this._resolveHits( hits ?? [], limit, useAffect ? bias : undefined ) ) )
+    return this._recall( query, fetch, filters?.minSimilarity, hits => give( this._resolveHits( hits, limit, useAffect ? bias : undefined ) ) )
   }
 
   /** The episodes behind a recall's hits, re-ranked by mood when asked, as they are in the store now. */
