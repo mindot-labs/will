@@ -63,7 +63,34 @@ export interface Belief {
   supportingEpisodes: number
   lastUpdatedAt: Tick
   tags: string[]
+  /**
+   * Who or what it is about: anchors, where the mind has a record of them, else
+   * what it called them. Absent: the world at large, or the mind itself.
+   *
+   * An index and not the content. If it is wrong the mind has misfiled something
+   * it still knows; `statement` is the belief (ONTOLOGY §4.3).
+   */
+  about?: string[]
   /** Bounded trajectory of confidence changes. Max 20 entries; oldest dropped when full.
    *  Becomes a first-class PMM input — the causal story of how a belief formed. */
   history?: BeliefHistoryEntry[]
+}
+
+/**
+ * A stored belief's subjects and tags. Before `about`, a fact carried its subject
+ * as a tag — `keid:` and whatever the model had typed — beside `social` and
+ * `known-entity`, which every fact carried and so told none from another. Those are
+ * read as subjects and not kept, or one belief would name its subject twice and
+ * differently.
+ */
+export function readSubjects( stored: { about?: unknown; tags?: unknown } ): { about?: string[]; tags: string[] } {
+  const tags  = Array.isArray( stored.tags ) ? stored.tags as string[] : []
+  const about = Array.isArray( stored.about )
+    ? stored.about as string[]
+    : tags.filter( t => t.startsWith('keid:') ).map( t => t.slice( 'keid:'.length ) ).filter( Boolean )
+  const marked = tags.includes('known-entity')
+  return {
+    tags: tags.filter( t => !t.startsWith('keid:') && !( marked && ( t === 'known-entity' || t === 'social' ) ) ),
+    ...( about.length > 0 ? { about: [ ...about ] } : {} ),
+  }
 }

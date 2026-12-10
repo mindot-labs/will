@@ -2,17 +2,18 @@
 // src/cognition/faculties/executive.engine/commands.ts
 // ─────────────────────────────────────────────────────────────
 
-import type { ReadonlySimulationState, StateCommands, ReasoningFootprint, EntityInput } from '#core/types'
+import type { ReadonlySimulationState, StateCommands, ReasoningFootprint, EntityInput, Tick } from '#core/types'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import type { CognitiveBus } from '#cognition/bus'
 import type { ExecutiveSummarizer } from '#llm/summarizer'
 import type { GoalManager } from '#faculties/goal.manager'
 import type { GenerativeModel } from '#cognition/generative.model'
 import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
+import type { Belief } from '#faculties/semantic.engine/types'
 import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { logger } from '#core/logger'
-import { resolveKeid } from '#cognition/social.identity'
+import { resolveKeid, resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 
 /** Maps the LLM's evidence enum to a numeric supportingEpisodes value for the belief store. */
 export const EVIDENCE_TO_COUNT: Record<string, number> = {
@@ -109,68 +110,39 @@ export function buildStateCommands(
   // Active-Plans awareness as phantom drafts — encouraging yet another
   // re-authoring. (The PlanningEngine sweeps legacy ones on wake.)
 
-  // ── Apply New Beliefs ──────────────────────────────────────
-  if( output.newBeliefs && deps.semanticIntegrator ){
+  // ── What this cycle learned ────────────────────────────────
+  // Beliefs, and facts about someone (which are beliefs with a subject, so they
+  // fade, are rehearsed and travel like any other). The state copy and the deferred
+  // write carry the same record: what one leaves out, the other loses (FN12).
+  if( deps.semanticIntegrator ){
     const integrator = deps.semanticIntegrator
-    for( let idx = 0; idx < output.newBeliefs.length; idx++ ){
-      const nb = output.newBeliefs[ idx ]!
-      const belief = {
-        // FN12: deterministic id from the sim clock (tickObserved) + batch index,
-        // not Date.now()+Math.random() — so the same seed+inputs reproduce the
-        // same entity graph on replay.
-        id: `belief-executive-${footprint.tickObserved}-${idx}`,
-        statement: nb.statement,
-        category: nb.category as any, // Belief['category'] — 'world_fact' | 'self_belief' | 'social_belief' | 'causal_rule' | 'pattern'
-        confidence: nb.confidence,
-        supportingEpisodes: EVIDENCE_TO_COUNT[ nb.evidence ] ?? 1,
-        lastUpdatedAt: footprint.tickObserved,
-        tags: nb.tags ?? []
-      }
+    const learned = learnedBeliefs( output, footprint.tickObserved, resolverOf( state.entities as never ),
+      ( kind, n ) => `belief-${ kind === 'fact' ? 'ke' : 'executive' }-${ footprint.tickObserved }-${ n }`)
 
+    for( const belief of learned ){
       effects.push( () => integrator.integrateExecutiveBelief( belief, footprint.tickObserved ) )
-
       commands.set!.push({
-        id: belief.id,
+        id:   belief.id,
         type: 'belief',
         metadata: {
-          statement: belief.statement,
-          category: belief.category,
-          confidence: belief.confidence,
+          statement:          belief.statement,
+          category:           belief.category,
+          confidence:         belief.confidence,
           supportingEpisodes: belief.supportingEpisodes,
-          tags: belief.tags
-        }
+          tags:               belief.tags,
+          ...( belief.about ? { about: belief.about } : {} ),
+        },
       })
     }
   }
 
-  // ── Apply Known-Entity Updates (Phase 2.2 — conscious learning about others) ──
-  // Learned facts become keid-tagged social beliefs (so they ride the episodic
-  // consolidator + vector memory and surface in working memory — like any belief). The
-  // identity/affective bits (name, felt valence) go to known.entity.tracker via an event,
-  // keeping it the single writer of the ke-<keid> dossier.
+  // ── Who it learned about (Phase 2.2 — conscious learning about others) ──
+  // The identity/affective bits (name, felt valence, "the same someone as") go to
+  // known.entity.tracker via an event, keeping it the single writer of the dossier.
   if( output.knownEntityUpdates && output.knownEntityUpdates.length > 0 ){
-    const integrator = deps.semanticIntegrator
-    const bus        = deps.bus
-    output.knownEntityUpdates.forEach( ( u, ui ) => {
+    const bus = deps.bus
+    output.knownEntityUpdates.forEach( u => {
       if( !u.keid || u.keid === 'agent-self') return
-
-      const facts = u.learned ?? []
-      facts.forEach( ( fact, fi ) => {
-        if( !fact || !integrator ) return
-        const belief = {
-          id:                 `belief-ke-${footprint.tickObserved}-${ui}-${fi}`,
-          statement:          fact,
-          category:           'social_belief' as const,
-          confidence:         0.7,
-          supportingEpisodes: 1,
-          lastUpdatedAt:      footprint.tickObserved,
-          tags:               [ 'social', 'known-entity', `keid:${u.keid}` ],
-        }
-        effects.push( () => integrator.integrateExecutiveBelief( belief, footprint.tickObserved ) )
-        commands.set!.push({ id: belief.id, type: 'belief', metadata: {
-          statement: belief.statement, category: belief.category, confidence: belief.confidence,
-          supportingEpisodes: belief.supportingEpisodes, tags: belief.tags } })
-      })
 
       if( bus && ( u.name || u.feeling != null || u.sameAs ) )
         effects.push( () => bus.publish({
@@ -369,6 +341,61 @@ export const COMMUNICATE_ACTION_TYPES = new Set([
 const WORDS_ARG_KEYS   = new Set([ 'content', 'message', 'text', 'body' ])
 /** Arg keys naming the addressee — already resolved into `targetEntityId`. */
 const ADDRESS_ARG_KEYS = new Set([ 'to', 'recipient', 'target', 'targetEntityId', 'entityId' ])
+
+// ── What a cycle learned ──────────────────────────────────────
+
+/** A list the model was asked for: it may come back as one item, or not at all. */
+const listed = <T>( v: T[] | T | undefined | null ): T[] => Array.isArray( v ) ? v : v === undefined || v === null ? [] : [ v ]
+
+/**
+ * What a cycle learned, as beliefs — the same for the executive and for a facet,
+ * because they are one mind and differ in what they attend to. There were two
+ * copies of this, one per seat, and each had to be told everything twice.
+ *
+ * `id` names each record; the caller owns that, since a tick and a counter are
+ * each deterministic where it runs (FN12).
+ */
+export function learnedBeliefs(
+  learned: Pick<ExecutiveOutputFull, 'newBeliefs' | 'knownEntityUpdates'>,
+  tick:    Tick,
+  resolve: Resolver,
+  id:      ( kind: 'belief' | 'fact', n: string ) => string,
+): Belief[] {
+  const out: Belief[] = []
+  const add = ( b: Omit<Belief, 'about' | 'lastUpdatedAt'>, subjects: unknown ): void => {
+    const about = resolveSubjects( subjects, resolve )
+    out.push({ ...b, lastUpdatedAt: tick, ...( about ? { about } : {} ) })
+  }
+
+  listed( learned.newBeliefs ).forEach( ( nb, i ) => {
+    if( !nb?.statement ) return
+    add({
+      id:                 id( 'belief', `${ i }` ),
+      statement:          nb.statement,
+      category:           nb.category as Belief['category'],
+      confidence:         nb.confidence,
+      supportingEpisodes: EVIDENCE_TO_COUNT[ nb.evidence ] ?? 1,
+      tags:               nb.tags ?? [],
+    }, nb.about )
+  } )
+
+  listed( learned.knownEntityUpdates ).forEach( ( u, ui ) => {
+    if( !u?.keid || u.keid === 'agent-self') return
+    listed( u.learned ).forEach( ( fact, fi ) => {
+      if( !fact ) return
+      add({
+        id:                 id( 'fact', `${ ui }-${ fi }` ),
+        statement:          fact,
+        category:           'social_belief',
+        confidence:         0.7,
+        supportingEpisodes: 1,
+        tags:               [],
+      }, u.keid )
+    } )
+  } )
+
+  return out
+}
 
 /** Resolve an executive action target (a display name OR a keid) to a known-entity keid. */
 function resolveKnownEntity( target: string, state: ReadonlySimulationState ): string | undefined {

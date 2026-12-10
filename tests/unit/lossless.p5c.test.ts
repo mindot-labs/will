@@ -54,11 +54,11 @@ function world( n = { people: 9, percepts: 14, said: 8, observations: 9 } ){
   return { tick: 120, time: 120_000, metrics: new Map(), entities } as unknown as ReadonlySimulationState
 }
 
-/** Forty distinct beliefs over five categories (thirty shown), plus a near-duplicate, plus three about payments. */
+/** Forty distinct beliefs over five categories (thirty shown), plus a rewording of the first, plus three about payments. */
 function beliefs(){
   const out = Array.from( { length: 40 }, ( _, i ) => ( { statement: `Belief ${ i } concerns topic ${ TOPICS[ i % TOPICS.length ] } number ${ i }`,
     category: CATS[ i % CATS.length ]!, confidence: 0.9 - i * 0.01, lastUpdatedAt: 100, tags: [] } ) )
-  out.push( { statement: 'Belief 0 concerns topic alpha number 0 again', category: CATS[0]!, confidence: 0.2, lastUpdatedAt: 100, tags: [] } )
+  out.push( { statement: 'Belief 0 also concerns the topic alpha, number 0', category: CATS[0]!, confidence: 0.85, lastUpdatedAt: 100, tags: [] } )
   // The weakest match ranks above the second-best, so only matching orders them.
   PAYMENTS.forEach( ( statement, i ) => out.push( { statement, category: 'world_fact', confidence: [ 0.99, 0.05, 0.06 ][ i ]!, lastUpdatedAt: 100, tags: [] } ) )
   return out
@@ -115,9 +115,9 @@ describe('she can reach past any count — a page, or a search', () => {
     expect( prompt ).toContain(`- Beliefs I hold about "payments migration" — 3 found:\n- [world_fact] ${ PAYMENTS[0] } (confidence: 99%)\n- [world_fact] ${ PAYMENTS[1] } (confidence: 5%)\n- [world_fact] ${ PAYMENTS[2] } (confidence: 6%)`)
   } )
 
-  it('a near-duplicate she holds is reachable too — last, after every belief the caps passed over', async () => {
+  it('a rewording of one in view is reachable too — last, after every belief the caps passed over', async () => {
     const ctx = await buildExecutiveContext( world(), { ...NONE, semanticIntegrator: integrator as never } )
-    expect( ctx.outOfView!.beliefs.at( -1 )!.statement ).toBe('Belief 0 concerns topic alpha number 0 again')
+    expect( ctx.outOfView!.beliefs.at( -1 )!.statement ).toBe('Belief 0 also concerns the topic alpha, number 0')
     expect( ctx.beliefsOmitted ).toBe( ctx.outOfView!.beliefs.length )
     expect( ctx.beliefs.length + ctx.beliefsOmitted ).toBe( beliefs().length )
   } )

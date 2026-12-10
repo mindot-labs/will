@@ -1026,7 +1026,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       goalManager: this._goalManager,
       episodicConsolidator: this._episodicConsolidator,
       semanticIntegrator: this._semanticIntegrator
-    }, state )
+    }, state, undefined, this._activeConversations().map( c => c.entityId ) )
 
     stream.report('context_assembled', {
       workingMemoryItems: execContext.workingMemory.length,

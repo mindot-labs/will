@@ -50,6 +50,7 @@ import type { ExecutiveSummarizer } from '#llm/summarizer'
 import type { ExecutiveContext, IdeationCandidate } from '#faculties/executive.engine/types'
 import { buildExecutiveContext, SECTION_PAGE_SIZE, type ContextDependencies, type SectionRecall } from '#faculties/executive.engine/context'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
+import { OUTPUT_BLOCKS } from '#faculties/executive.engine/parser'
 import { isGenericStyle } from '#cognition/identity.entity'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
@@ -151,9 +152,9 @@ export function ruminationLine(
   return `- [${ w.type }] ${ w.summary } (activation: ${ w.activation.toFixed( 2 ) })${ renderItemData( w.data, w.handle, view ) }`
 }
 
-/** One belief, as `## My Beliefs` shows it. */
+/** One belief, as `## My Beliefs` shows it, naming whom it is about when its own words do not. */
 export function beliefLine( b: ExecutiveContext['beliefs'][number] ): string {
-  return `- [${b.category}] ${b.statement} (confidence: ${( b.confidence * 100 ).toFixed( 0 )}%)`
+  return `- [${b.category}] ${ b.subject ? `${ b.subject }: ` : '' }${b.statement} (confidence: ${( b.confidence * 100 ).toFixed( 0 )}%)`
 }
 
 /** One memory, as `## Relevant Memories` shows it. A memory never inlines a page: it is a pointer to follow, not a re-reading. */
@@ -255,13 +256,23 @@ function recalledSection(
 
   let got: { lines: string[]; pages: number; found: number }
   switch( r.section ){
-    case 'beliefs':
-      got = pick( [ ...context.beliefs, ...( out?.beliefs ?? [] ) ], context.beliefs.length, beliefLine, b => `${ b.category } ${ b.statement }`)
+    case 'beliefs': {
+      // A search reaches what is on someone's line too. Asked for by someone's own name
+      // or id, it is everything about them, then whatever else names them.
+      const people = [ ...( context.knownEntities ?? [] ), ...( out?.people ?? [] ) ]
+      const asked  = r.query?.trim().toLowerCase()
+      const meant  = asked ? people.find( p => [ p.name, p.keid, ...( p.handles ?? [] ).map( h => h.keid ) ].some( k => k?.toLowerCase() === asked ) )?.keid : undefined
+      const called = new Map( people.map( p => [ p.keid, p.name ?? '' ] ) )
+      const onLines = r.query === undefined ? [] : ( context.knownEntities ?? [] ).flatMap( p => p.facts ?? [] )
+      got = pick( [ ...new Set( [ ...context.beliefs, ...onLines, ...( out?.beliefs ?? [] ) ] ) ], context.beliefs.length, beliefLine,
+        b => meant && b.about?.includes( meant ) ? r.query! : [ b.category, ...( b.about ?? [] ).map( id => called.get( id ) ?? id ), b.statement ].join(' ') )
       break
+    }
     case 'people': {
       const shown = context.knownEntities ?? []
-      got = pick( [ ...shown, ...( out?.people ?? [] ) ], shown.length, personLine,
-        p => [ p.name, p.intention, ...( p.handles ?? [] ).map( h => h.keid ) ].filter( Boolean ).join(' '))
+      const facts = has('beliefs')
+      got = pick( [ ...shown, ...( out?.people ?? [] ) ], shown.length, p => personLine( p, facts ),
+        p => [ p.name, p.intention, ...( p.handles ?? [] ).map( h => h.keid ), ...( facts ? p.facts ?? [] : [] ).map( f => f.statement ) ].filter( Boolean ).join(' '))
       break
     }
     case 'percepts':
@@ -305,8 +316,11 @@ function moreTail( count: number, noun: string, section: RecallSection ): string
   return line ? `\n${ line }` : ''
 }
 
-/** One person I know, as `## People I Know` shows them — and as a page of them brought back. */
-export function personLine( s: NonNullable<ExecutiveContext['knownEntities']>[number] ): string {
+/**
+ * One person I know, as `## People I Know` shows them — and as a page of them brought
+ * back. `facts`: whether this focus is aware of what I believe.
+ */
+export function personLine( s: NonNullable<ExecutiveContext['knownEntities']>[number], facts = true ): string {
   const bits: string[] = []
   if( s.intention ) bits.push(`seems to want: ${s.intention}`)
   if( s.emotion )   bits.push(`seems to feel: ${s.emotion}`)
@@ -335,7 +349,15 @@ export function personLine( s: NonNullable<ExecutiveContext['knownEntities']>[nu
     ? `\n  I hold a separate record for ${ s.mayBeSameAs.join(' and ') } — this may be the same someone under another handle. I do not know. If I find out they are, I say so with **sameAs**.`
     : ''
 
-  return `- ${who}${bits.length ? ' — ' + bits.join(', ') : ''}${ reach }${ doubt }`
+  // What I know about them, here and not among my beliefs, where nothing said whom
+  // "is allergic to nuts" was about.
+  const known = facts ? s.facts ?? [] : []
+  const more  = known.length > 0 ? ( s.factsHeld ?? known.length ) - known.length : 0
+  const about = known.length === 0 ? ''
+    : `\n  what I know of them:${ known.map( f => `\n  - ${ f.statement } (confidence: ${ ( f.confidence * 100 ).toFixed( 0 ) }%)` ).join('') }${
+        more > 0 ? `\n  ${ more } more not in view — {"recall": [${ JSON.stringify( { section: 'beliefs', query: s.name ?? s.handles?.[ 0 ]?.keid ?? s.keid } ) }]} brings them.` : '' }`
+
+  return `- ${who}${bits.length ? ' — ' + bits.join(', ') : ''}${ reach }${ about }${ doubt }`
 }
 
 /**
@@ -673,7 +695,7 @@ ${roleDescription}${architectureBlock}
 ## Output Guidelines
 - **actions**: What I intend to do. I express intent — my body finds the fit. My own stances are always with me (listed with the output schema below); *acquired* abilities, if any, appear under "## Abilities Available Now", and when there is no such section I have none of those — so a thing I want done that needs one is a thing to say I cannot do, not to attempt. When enacting a named ability that needs specifics (a query, a message, a value), put them in the action's "args" object and my body enacts it with exactly those args.
 - **plans**: Include for goals without existing plans or where plans need revision. I may keep multiple plans per goal — set **planId** to act on a specific existing plan (validate/execute/revise/cancel); omit it to draft a new one. My current plans are listed under "## Active Plans".
-- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it — do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established).
+- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it — do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established). When it is about someone or something in particular, **about** names them — each as "## People I Know" shows them, or by the id I see beside them — and I leave it out when it is about the world or myself.
 - **introspection**: Include when significant events occurred or I notice patterns. When I spot a cognitive bias in my own reasoning, name it in 'identifiedBiases' using its common term where one fits (e.g. overgeneralization, confirmation bias, recency bias) — this lets my self-assessment line up with the patterns my faculties detect on their own. What I can introspect on is what is written above: my state, my goals, my percepts, what I did and what came of it. I have NO view of the machinery underneath — no entity ids, no salience numbers, no queue depths, no engine internals. So when I am asked why I did something, I answer from what I can actually see, and where I cannot see, I say I do not know. Naming a mechanism I have no access to is not introspection, it is invention, and it is worse than the silence it replaces: it sends whoever asked me looking for something that was never there.
 - **narrative**: Extend my life story only from events grounded in my episodic memory or current percepts. Do not extend with invented scenarios.
 - **newGoals/goalsToAbandon/goalsToReprioritize**: Manage my goal hierarchy.
@@ -682,7 +704,7 @@ ${roleDescription}${architectureBlock}
 - **identityUpdates.values**: Values I hold that are not yet listed — each is added to mine; none is removed.
 - **identityUpdates.style**: How I speak, as a short phrase — taken while my style is still generic.
 - **recall**: Something I hold that is larger than one page shows as a document — its size and a handle (\`doc:…\`) — with only a page, or none, in view. Naming the handle and a page brings that page back whole on my next cycle, under "## Brought Back". A section that shows only some of what I hold — beliefs, people, percepts, memories, self-observations, what I said, traits — says exactly how many more there are; naming the section with a page, or with a query, brings those back the same way (\`{"section": "beliefs", "query": "payments"}\`). It is my own memory as it arrived, not something new: to learn what the world says NOW, I act again.
-- **knownEntityUpdates**: What I've learned about someone/something I'm dealing with. Array of {keid, name?, learned?, feeling?, sameAs?}. Use the keid from "## People I Know". Set name only when I actually learn their name; learned is an array of facts about them (stored as memories); feeling is how I feel toward them (-1..1). **sameAs** is another keid I have concluded is this same someone met under a different handle — it fuses my two records into one, so I use it only when I actually know, not when I merely suspect. Record only what I genuinely learned this turn.
+- **knownEntityUpdates**: What I've learned about someone/something I'm dealing with. Array of {keid, name?, learned?, feeling?, sameAs?}. **keid** is who: their name as "## People I Know" shows it, or the id I see beside them. Set name only when I actually learn their name; learned is an array of facts about them (stored as memories); feeling is how I feel toward them (-1..1). **sameAs** is another keid I have concluded is this same someone met under a different handle — it fuses my two records into one, so I use it only when I actually know, not when I merely suspect. Record only what I genuinely learned this turn.
 
 ## Required Output
 Output a single JSON object with these fields:
@@ -751,7 +773,7 @@ simultaneously — this is how I achieve parallel execution without
 specifying it explicitly.
 
 [BELIEFS]
-{"newBeliefs": [{"statement": "...", "category": "self_belief|world_fact|social_belief|causal_rule|pattern", "confidence": 0.8, "evidence": "single_observation|recurring_pattern|strong_pattern", "tags": [...]}]}
+{"newBeliefs": [{"statement": "...", "category": "self_belief|world_fact|social_belief|causal_rule|pattern", "confidence": 0.8, "evidence": "single_observation|recurring_pattern|strong_pattern", "tags": [...], "about": ["Mara"]}]}
 [/BELIEFS]
 
 [INTROSPECTION]
@@ -1015,7 +1037,7 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
     // closeness). Surfaces the social-cognition stack so the Will reasons about *whom* it
     // is dealing with. Empty/absent ⇒ no block.
     const socialBlock = ( context.knownEntities && context.knownEntities.length > 0 )
-      ? `## People I Know\n${context.knownEntities.map( personLine ).join('\n')}${
+      ? `## People I Know\n${context.knownEntities.map( p => personLine( p, has('beliefs') ) ).join('\n')}${
           moreTail( context.outOfView?.people.length ?? 0, 'people I know are', 'people') }`
       : ''
 
@@ -1109,8 +1131,6 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
    *               facets never send messages.
    */
   static buildOutputFormatInstruction( mode: 'master' | 'facet' = 'master'): string {
-    const availableTags = 'PLANS, BELIEFS, INTROSPECTION, NARRATIVE, IDENTITY, GOALS_NEW, GOALS_ABANDON, GOALS_REPRIORITIZE, SELF_OBS, RECALL'
-
     return `\n\n## Response Format (REQUIRED)
 Respond with a single JSON object (optionally wrapped in a \`\`\`json code block).
 
@@ -1122,7 +1142,7 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
 }
 \`\`\`
 
-The "reasoning" field MUST contain ALL my thinking. Embed optional outputs as tagged blocks inside the reasoning field. Available tags: ${availableTags}. Only include tags for sections that have meaningful content.`
+The "reasoning" field MUST contain ALL my thinking. Embed optional outputs as tagged blocks inside the reasoning field. Available tags: ${ OUTPUT_BLOCKS.join(', ') }. Only include tags for sections that have meaningful content.`
   }
 
   /**
@@ -1157,8 +1177,9 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     deps: ContextDependencies,
     state: ReadonlySimulationState,
     recallQuery?: string,
+    attending?: readonly string[],
   ): Promise<ExecutiveContext> {
-    return buildExecutiveContext( state, deps, recallQuery )
+    return buildExecutiveContext( state, deps, recallQuery, attending )
   }
 
   // ── Computed metrics ───────────────────────────────────────
@@ -1183,9 +1204,11 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     context: ExecutiveContext,
     state:   ReadonlySimulationState
   ): number {
-    const beliefCount  = context.beliefs.length
+    // What is known about someone counts, wherever it is shown.
+    const beliefs      = [ ...new Set( [ ...context.beliefs, ...( context.knownEntities ?? [] ).flatMap( p => p.facts ?? [] ) ] ) ]
+    const beliefCount  = beliefs.length
     const avgConf      = beliefCount > 0
-      ? context.beliefs.reduce( ( s, b ) => s + b.confidence, 0 ) / beliefCount
+      ? beliefs.reduce( ( s, b ) => s + b.confidence, 0 ) / beliefCount
       : 0
     const episodicSize = state.metrics.get('memory.episodic_total') ?? 0
     const topSalience  = context.percepts[ 0 ]?.salience ?? 0

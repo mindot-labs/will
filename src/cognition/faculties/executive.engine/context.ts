@@ -13,8 +13,9 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
-import { nameOf as referentName } from '#cognition/social.identity'
+import { nameOf as referentName, resolverOf, resolveSubjects } from '#cognition/social.identity'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
+import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
 import { compactText, queryMatch, type BroughtBack, type RecallRequest, type RecallSection } from '#faculties/executive.engine/view'
 
 /** How many of the mind's own recent utterances it is shown. Enough to notice a
@@ -49,6 +50,12 @@ export async function buildExecutiveContext(
    * surface (no separate per-focus recall block).
    */
   recallQuery?: string,
+  /**
+   * Who this call is with, by any reference to them: the person a facet is talking
+   * to, everyone the executive has a conversation open with. They are always among
+   * the people shown, and more of what is known about them is.
+   */
+  attending: readonly string[] = [],
 ): Promise<ExecutiveContext> {
   // Identity — read directly from the identity-self entity.
   const identityEntity  = state.entities.get('identity-self')
@@ -149,7 +156,6 @@ export async function buildExecutiveContext(
 
   // Goals — built before beliefs so their tags can inform belief relevance scoring.
   const goalsList = deps.goalManager?.getActiveGoals() ?? []
-  const activeGoalTags = new Set( goalsList.flatMap( g => g.tags ) )
   const goals = goalsList.map( g => ({
     id: g.id,
     description: g.description,
@@ -161,95 +167,22 @@ export async function buildExecutiveContext(
     lastActionType:        g.lastActionType,
   }))
 
-  // Beliefs — deduplicated, scored by relevance, and capped to prevent attention dilution.
-  //
-  // Pipeline:
-  //   1. Dedup: within the same category, drop beliefs with >DEDUP_THRESHOLD Jaccard
-  //      similarity to an already-accepted belief (keep higher-confidence version).
-  //   2. Score: confidence × recency × goal-tag-match.
-  //   3. Cap: at most PER_CATEGORY_CAP per category, then global BELIEF_PROMPT_LIMIT.
-  //
-  // Constants:
-  //   BELIEF_PROMPT_LIMIT    — max beliefs in the prompt (was 50, reduced to 30)
-  //   PER_CATEGORY_CAP       — no single category dominates attention
-  //   DEDUP_THRESHOLD        — Jaccard similarity above which a belief is a duplicate
-  //   RECENCY_HALF_LIFE      — ticks after which a belief's recency score halves
-  //   GOAL_TAG_BOOST         — multiplier when a belief shares tags with active goals
-  //   RECENCY_FLOOR          — minimum recency so old high-value beliefs aren't buried
-  const BELIEF_PROMPT_LIMIT = 30
-  const PER_CATEGORY_CAP    = 8
-  const DEDUP_THRESHOLD     = 0.70
-  const RECENCY_HALF_LIFE   = 200
-  const GOAL_TAG_BOOST      = 1.4
-  const RECENCY_FLOOR       = 0.4
-
-  const allBeliefs  = deps.semanticIntegrator?.getBeliefs() ?? []
-  const currentTick = state.tick as unknown as number
-
-  // ── Stage 1: Deduplication ────────────────────────────────
-  const _tokenize = ( s: string ): Set<string> =>
-    new Set( s.toLowerCase().replace( /[^a-z0-9 ]/g, '').split( /\s+/ ).filter( Boolean ) )
-
-  const _jaccard = ( a: Set<string>, b: Set<string> ): number => {
-    let intersection = 0
-    for( const t of a ) if( b.has( t ) ) intersection++
-    return intersection / ( a.size + b.size - intersection )
-  }
-
-  // Sort highest-confidence first so the winner of each duplicate cluster is kept.
-  const sortedForDedup = [ ...allBeliefs ].sort( ( a, b ) => b.confidence - a.confidence )
-  const acceptedBeliefs: Array<(typeof allBeliefs)[number]> = []
-  const acceptedTokens: Array<{ tokens: Set<string>; category: string }> = []
-
-  for( const belief of sortedForDedup ){
-    const tokens = _tokenize( belief.statement )
-    const isDuplicate = acceptedTokens.some( ({ tokens: ut, category: uc }) =>
-      uc === belief.category && _jaccard( tokens, ut ) > DEDUP_THRESHOLD
-    )
-    if( !isDuplicate ){
-      acceptedBeliefs.push( belief )
-      acceptedTokens.push({ tokens, category: belief.category })
-    }
-  }
-
-  const beliefsOmittedByDedup = allBeliefs.length - acceptedBeliefs.length
-
-  // ── Stage 2: Relevance scoring ────────────────────────────
-  const scoredBeliefs = acceptedBeliefs
-    .map( b => {
-      const ticksSince = Math.max( 0, currentTick - ( b.lastUpdatedAt as unknown as number ) )
-      const recency    = Math.max( RECENCY_FLOOR, 1 / ( 1 + ticksSince / RECENCY_HALF_LIFE ) )
-      const goalMatch  = b.tags.some( t => activeGoalTags.has( t ) ) ? GOAL_TAG_BOOST : 1.0
-      return { b, score: b.confidence * recency * goalMatch }
-    } )
-    .sort( ( a, b ) => b.score - a.score )
-
-  // ── Stage 3: Per-category cap + global cap ────────────────
-  const categoryCount = new Map<string, number>()
-  const cappedBeliefs: typeof scoredBeliefs = []
-  for( const item of scoredBeliefs ){
-    const cat   = item.b.category
-    const count = categoryCount.get( cat ) ?? 0
-    if( count >= PER_CATEGORY_CAP ) continue
-    categoryCount.set( cat, count + 1 )
-    cappedBeliefs.push( item )
-    if( cappedBeliefs.length >= BELIEF_PROMPT_LIMIT ) break
-  }
-
-  const asBelief = ( b: (typeof allBeliefs)[number] ) => ({ statement: b.statement, category: b.category, confidence: b.confidence })
-  const beliefs = cappedBeliefs.map( ( { b } ) => asBelief( b ) )
-
-  // Every belief not shown, ranked as the view ranks: the ones the caps passed
-  // over, then the near-duplicates of ones shown — each still a belief she holds,
-  // reachable by `[RECALL]` (LOSSLESS P5c).
-  const shownBeliefs = new Set( cappedBeliefs.map( ( { b } ) => b ) )
-  const accepted     = new Set( acceptedBeliefs )
-  const beliefsBeyond = [
-    ...scoredBeliefs.filter( ( { b } ) => !shownBeliefs.has( b ) ).map( ( { b } ) => asBelief( b ) ),
-    ...sortedForDedup.filter( b => !accepted.has( b ) ).map( asBelief ),
-  ]
-  const beliefsOmitted = beliefsBeyond.length
-  void beliefsOmittedByDedup  // surfaced via beliefsOmitted total
+  // People, those this call is with first, and what is known about each of them on
+  // their own line; every other belief under its own heading, naming its subject.
+  const who    = resolverOf( state.entities )
+  const withMe = new Set( resolveSubjects( attending, who ) )
+  const ranked = rankKnownEntities( state )
+  const inOrder = [ ...ranked.filter( p => withMe.has( p.keid ) ), ...ranked.filter( p => !withMe.has( p.keid ) ) ]
+  const peopleInView = Math.max( PEOPLE_SHOWN, inOrder.filter( p => withMe.has( p.keid ) ).length )
+  const { beliefs, beyond: beliefsBeyond, people } = viewBeliefs( {
+    held:    deps.semanticIntegrator?.getBeliefs() ?? [],
+    people:  inOrder,
+    inView:  peopleInView,
+    withMe,
+    tick:    state.tick as unknown as number,
+    goals:   goalsList,
+    resolve: who,
+  } )
 
   // Percepts — extract from state entities, sort by salience, take top 10.
   const perceptsRanked = rankPercepts( state )
@@ -317,7 +250,6 @@ export async function buildExecutiveContext(
     }) )
   const spokenTurns = spokenRanked.slice( 0, SPOKEN_TURNS_SHOWN )
 
-  const people = rankKnownEntities( state )
   // How many memories recall could reach (goal episodes are shown as goals).
   const memoriesHeld = deps.episodicConsolidator?.getAllEpisodes().filter( ep => ep.sourceType !== 'goal').length
 
@@ -378,15 +310,15 @@ export async function buildExecutiveContext(
     ...( memoriesHeld !== undefined ? { memoriesHeld } : {} ),
     ...( memoryQuery !== undefined ? { memoryQuery } : {} ),
     beliefs,
-    beliefsOmitted,
+    beliefsOmitted: beliefsBeyond.length,
     recentActions: recentActionsCapped,
     spokenTurns,
     behavioralDisposition,
     selfTuning,
-    knownEntities: people.length > 0 ? people.slice( 0, PEOPLE_SHOWN ) : undefined,
+    knownEntities: people.length > 0 ? people.slice( 0, peopleInView ) : undefined,
     outOfView: {
       beliefs:     beliefsBeyond,
-      people:      people.slice( PEOPLE_SHOWN ),
+      people:      people.slice( peopleInView ),
       percepts:    perceptsRanked.slice( PERCEPTS_SHOWN ),
       spokenTurns: spokenRanked.slice( SPOKEN_TURNS_SHOWN ),
     },
@@ -561,7 +493,7 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
     }
     else if( e.type === 'attachment.bond'){
       const keid = ( m.keid as string ) ?? e.id.replace( /^bond-/, '')
-      get( keid ).closeness = m.attachmentStrength as number
+      get( keid ).closeness = m.strength as number
     }
   }
 
@@ -903,6 +835,14 @@ async function recallMemories(
         ? held.map( ( ep, i ) => ( { ep, i, score: queryMatch( r.query!, _extractEpisodeContent( ep.content ) ) } ) )
             .filter( m => m.score > 0 ).sort( ( a, b ) => b.score - a.score || a.i - b.i ).map( m => m.ep )
         : [ ...held ].sort( ( a, b ) => ( b.createdAt as unknown as number ?? 0 ) - ( a.createdAt as unknown as number ?? 0 ) )
+
+    // Asked for someone by name or id: what happened with them, then what only sounds
+    // like it. An exchange rarely says who it was with, so its words do not find it.
+    if( r.query ){
+      const withThem = store.query({ about: [ r.query ], limit: Infinity }).filter( ep => ep.sourceType !== 'goal')
+      const first    = new Set( withThem.map( ep => ep.id ) )
+      ranked = [ ...withThem, ...ranked.filter( ep => !first.has( ep.id ) ) ]
+    }
 
     // A search's page n is its nth best `size`; a plain page n is the (n−1)th
     // `size` of those not already in view (page 1 is the view itself).

@@ -183,7 +183,7 @@ export class EmpathySimulator implements SimulationEngine, CognitiveEngine {
     // blender folds the vicarious valence/arousal into the blended PAD.
     let vicariousValence = 0, vicariousArousal = 0
     for( const es of empathicStates ){
-      const bond = ( state.entities.get(`bond-${es.targetKeid}`)?.metadata?.attachmentStrength as number ) ?? 0
+      const bond = ( state.entities.get(`bond-${es.targetKeid}`)?.metadata?.strength as number ) ?? 0
       const w = es.resonanceStrength * ( 1 + EMPATHY_BOND_AMPLIFY * bond )
       vicariousValence += es.estimatedEmotion.valence * w
       vicariousArousal += es.estimatedEmotion.arousal * w

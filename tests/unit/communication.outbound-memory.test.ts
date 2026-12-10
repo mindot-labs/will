@@ -49,7 +49,7 @@ describe('ProactiveCommunicator — outbound conversation memory (§8 option a)'
     expect( items ).toHaveLength( 1 )
     const m = items[0].metadata
     expect( m.wmType ).toBe('conversation.exchange')
-    expect( m.tags ).toContain('entity:alice')
+    expect( m.about ).toEqual( [ 'alice' ] )
     expect( m.tags ).toContain('conversation')
     // Will-initiated shape: "I → <name>: …"
     expect( m.summary ).toContain('I → Alice')

@@ -35,6 +35,8 @@ export interface ExecutiveOutputFull {
      */
     evidence: 'single_observation' | 'recurring_pattern' | 'strong_pattern'
     tags: string[]
+    /** Whom or what it is about, named as `knownEntityUpdates.keid` is. Absent: the world at large. */
+    about?: string[]
   }>
   introspection?: {
     explanation: string
@@ -48,10 +50,11 @@ export interface ExecutiveOutputFull {
   identityUpdates?: IdentityUpdates
   /**
    * What the Will consciously learned about the *others* it is dealing with (the analogue
-   * of identityUpdates, but about someone/something else). `keid` is the referent from the
-   * known-entity dossier / "## People I Know" context. `name` is a learned identifying
-   * name; `learned` are facts (→ keid-tagged social beliefs, so they ride the memory
-   * pipeline); `feeling` is a felt valence toward them (a bounded nudge).
+   * of identityUpdates, but about someone/something else). `keid` is who, in any way the
+   * mind can name them: a name, or an id it was shown (`resolveKeid` turns either into the
+   * anchor). `name` is a learned identifying name; `learned` are facts (→ beliefs about
+   * them, so they ride the memory pipeline); `feeling` is a felt valence toward them (a
+   * bounded nudge).
    */
   knownEntityUpdates?: Array<{
     keid:     string
@@ -307,8 +310,12 @@ export interface ExecutiveContext {
     statement: string
     category: string
     confidence: number
+    /** Who or what it is about (see Belief). */
+    about?: string[]
+    /** What its line calls them — absent when the sentence names them, or it is about no one. */
+    subject?: string
   }>
-  /** How many beliefs exist but were not included due to the relevance cap. */
+  /** How many beliefs are in view nowhere: not here, and not on anyone's line. */
   beliefsOmitted: number
   /**
    * What each counted section ranked and did not show, in rank order — kept so its
@@ -413,6 +420,9 @@ export interface ExecutiveContext {
     closeness?:      number
     reliability?:    number
     confidence?:     number
+    /** What is known about them, the best of it first, and how much there is in all. */
+    facts?:          ExecutiveContext['beliefs']
+    factsHeld?:      number
   }>
   /**
    * What the Will is currently focused on (task.switcher) and how committed — surfaces

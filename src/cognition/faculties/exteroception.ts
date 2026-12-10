@@ -36,6 +36,7 @@ import {
   liveConsequences, matchConsequenceText, matchConsequenceEntity,
 } from '#agency/consequence'
 import { MIND_OWN_ENTITY_TYPES } from '#cognition/sense.boundary'
+import { resolverOf, type Resolver } from '#cognition/social.identity'
 
 export interface ExteroceptionConfig {
   /** Default salience for unmarked percepts */
@@ -252,6 +253,7 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
     const percepts: RawPercept[] = []
     const currentIds = new Set<string>()
     const mine       = this._endogenous()
+    const who        = resolverOf( state.entities )
 
     for( const [ id, entity ] of state.entities ){
       currentIds.add( id )
@@ -278,7 +280,7 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
           category: entity.type,
           summary: this._summarizeEntity( entity, 'appeared'),
           matchText: this._matchText( entity ),
-          ...this._valenceOf( id, state ),
+          ...this._valenceOf( id, state, who ),
         })
       }
       else if( content !== previous.content ){
@@ -289,7 +291,7 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
           category: entity.type,
           summary: this._summarizeEntity( entity, 'modified'),
           matchText: this._matchText( entity ),
-          ...this._valenceOf( id, state ),
+          ...this._valenceOf( id, state, who ),
         })
       }
 
@@ -343,15 +345,17 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
    * pre-seam behaviour.
    */
   /** Spread-friendly form of `_valenceFor` for percept construction. */
-  private _valenceOf( entityId: string, state: ReadonlySimulationState ):
+  private _valenceOf( entityId: string, state: ReadonlySimulationState, who: Resolver ):
     { valence?: number; valenceSource?: 'entity' | 'ambient' } {
-    const v = this._valenceFor( entityId, state )
+    const v = this._valenceFor( entityId, state, who )
     return v ? { valence: v.valence, valenceSource: v.source } : {}
   }
 
-  private _valenceFor( entityId: string, state: ReadonlySimulationState ):
+  private _valenceFor( entityId: string, state: ReadonlySimulationState, who: Resolver ):
     { valence: number; source: 'entity' | 'ambient' } | undefined {
-    const dossier = state.entities.get(`ke-${ entityId }`)
+    // Held under who they are, not the address they are perceived at.
+    const keid    = who( entityId )
+    const dossier = keid ? state.entities.get(`ke-${ keid }`) : undefined
     const felt = dossier?.metadata?.['valence']
     if( typeof felt === 'number' && Number.isFinite( felt ) )
       return { valence: felt, source: 'entity' }

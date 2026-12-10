@@ -60,6 +60,7 @@ import type { ExecutiveEngine } from '#faculties/executive.engine'
 import type { ExecutiveFacetHandle, FacetDecision } from '#faculties/executive.engine/facet'
 import { DEFAULT_FACET_AWARENESS, type FocusSection } from '#faculties/executive.engine/prompt.factory'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
+import { CONVERSATION_BLOCKS } from '#faculties/executive.engine/parser'
 import { COMMUNICATE_ACTION_TYPES } from '#faculties/executive.engine/commands'
 import type { EpisodicConsolidator } from '#faculties/episodic.consolidator'
 import type { OutboxWriter } from '#stem/tracts/outbox.writer'
@@ -216,7 +217,7 @@ Step 1 — JSON object (my private reasoning, optionally in a \`\`\`json code bl
 }
 \`\`\`
 
-Available reasoning tags: BELIEFS, GOALS_NEW, GOALS_ABANDON, SELF_OBS, RECALL. Include only those with meaningful content.
+Available reasoning tags: ${ CONVERSATION_BLOCKS.join(', ') }. Include only those with meaningful content.
 
 Step 2 — My reply to the speaker (plain text, streamed live to them):
 

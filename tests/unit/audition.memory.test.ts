@@ -64,7 +64,7 @@ describe('AuditionEngine — conversation memory (Section 5)', () => {
     expect( e.metadata.wmType ).toBe('conversation.exchange')
     expect( e.metadata.summary ).toContain('hello there')
     expect( e.metadata.summary ).toContain('Mock reply')
-    expect( e.metadata.tags ).toContain('entity:alice')
+    expect( e.metadata.about ).toEqual( [ 'alice' ] )
     expect( e.metadata.tags ).toContain('conversation')
     expect( e.metadata.activation ).toBeGreaterThanOrEqual( 0.6 )
     expect( e.metadata.activation ).toBeLessThanOrEqual( 1 )

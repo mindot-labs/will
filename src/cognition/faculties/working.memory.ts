@@ -41,6 +41,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
+import { resolverOf, resolveSubjects } from '#cognition/social.identity'
 
 export interface WorkingMemoryConfig {
   /** Maximum chunks in working memory (default 7, Miller's Law) */
@@ -65,6 +66,11 @@ interface WMItem {
   createdAt: Tick
   sourceEntityId?: string
   tags: string[]
+  /**
+   * Who or what it is about (ONTOLOGY §4.3). Not `content.entityId`, which is the
+   * percept's own id and the handle recall finds it by.
+   */
+  about?: string[]
   /** A percept's salience when it arrived — breaks ties between equally active items. */
   salience?: number
   /** The activation it was encoded with — what consolidation weighs (see _persistItems). */
@@ -315,6 +321,7 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
     for( const id of this._consideredPercepts )
       if( !present.has( id ) ) this._consideredPercepts.delete( id )
 
+    const who = resolverOf( state.entities as never )
     fresh.sort( ( a, b ) => b.salience - a.salience || ( a.entity.id < b.entity.id ? -1 : a.entity.id > b.entity.id ? 1 : 0 ) )
 
     for( const { entity, summary, salience } of fresh ){
@@ -343,6 +350,8 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
         attendedAt: [],
         createdAt: tick,
         sourceEntityId: entity.id,
+        // What it was about was dropped here, so a memory of it could not say.
+        about: resolveSubjects( entity.metadata?.entityId, who ),
         tags: [ 'percept', ...(( entity.metadata?.tags as string[] ) ?? []) ],
         salience,
       })
@@ -441,6 +450,7 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
           encoding: item.encoding ?? item.activation,
           attendedCount: item.attendedAt.length,
           tags: item.tags,
+          ...( item.about ? { about: [ ...item.about ] } : {} ),
           tick
         }
       })

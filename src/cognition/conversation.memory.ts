@@ -71,7 +71,10 @@ export function buildConversationExchange( input: ConversationExchangeInput ): C
       wmType:        'conversation.exchange',
       activation,
       attendedCount,
-      tags:          [ 'conversation', 'exchange', `entity:${ entityId }` ],
+      tags:          [ 'conversation', 'exchange' ],
+      // The address they spoke from. It becomes the someone when it becomes a memory
+      // (EpisodicConsolidator), which has the state to say who that is.
+      about:         [ entityId ],
       // Whole. This label is what recall renders for the exchange, so a cut here
       // was a cut of her memory of the conversation, 100 characters a side.
       summary:       userMessage

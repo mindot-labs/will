@@ -1,0 +1,540 @@
+// ─────────────────────────────────────────────────────────────
+// tests/unit/facts.have-subjects.test.ts
+// ─────────────────────────────────────────────────────────────
+/**
+ * A fact says whom it is about, and is found under them (ONTOLOGY P1, §4.3).
+ *
+ * The prompt showed "is allergic to nuts" among the mind's beliefs and nothing said
+ * who was. The subject was a tag, dropped on the way to the line; it was whatever the
+ * model had typed, so one person's facts stood under their address, their first name,
+ * and never under them; and neither seat's closing list named the block that records
+ * what was learned about anyone.
+ *
+ * So these go through a whole mind where they can, and read the line the mind reads.
+ * The executive and a facet are one mind: what one learns the other knows, and both are
+ * shown it in the same words.
+ */
+
+import { describe, it, expect, afterEach } from 'vitest'
+import { SemanticIntegrator, type Belief } from '#faculties/semantic.engine/integrator'
+import { buildStateCommands } from '#faculties/executive.engine/commands'
+import { buildExecutiveContext, resolveRecall, PEOPLE_SHOWN } from '#faculties/executive.engine/context'
+import { FACTS_SHOWN, FACTS_SHOWN_WITH } from '#faculties/executive.engine/beliefs.view'
+import { buildUserMessage, PromptFactory, type FocusSection } from '#faculties/executive.engine/prompt.factory'
+import { OUTPUT_BLOCKS, CONVERSATION_BLOCKS, parseResponse } from '#faculties/executive.engine/parser'
+import { CONVERSATION_OUTPUT_FORMAT } from '#senses/audition.engine/engine'
+import { KnownEntityTracker } from '#faculties/known.entity.tracker'
+import { AttachmentEvaluator } from '#faculties/attachment.evaluator'
+import { composeOutput } from '#cognition/cache/composition'
+import { mintReferentId, resolveKeid, resolverOf, resolveSubjects } from '#cognition/social.identity'
+import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
+import type { ReadonlySimulationState, EntityInput } from '#core/types'
+import { DefaultStateManager } from '#core/state.manager'
+import { createContext } from '#core/utils'
+import { setCompletionSource, clearCompletionSource, type LLMCompletionRecord } from '#core/completion.recorder'
+import { assembleMind } from '#stem/mind'
+
+const ctx  = createContext('sim', 'run', 42 )
+const MARA = mintReferentId('web:42'), TOMAS = mintReferentId('web:77')
+
+// ── A mind that knows people ──────────────────────────────────
+
+const someone = ( keid: string, over: Record<string, unknown> = {} ): EntityInput => ( {
+  id: `ke-${ keid }`, type: 'known-entity',
+  metadata: { keid, kind: 'sentient', familiarity: 0.6, encounterCount: 4, firstSeenTick: 0, lastSeenTick: 1, resolutionConfidence: 0.6, valence: 0, reliability: 0.5, ...over },
+} )
+const alias = ( address: string, keid: string ): EntityInput =>
+  ( { id: `kea-${ address }`, type: 'known-entity-alias', metadata: { aliasKeid: address, canonicalKeid: keid } } )
+
+const BOTH = [
+  someone( MARA,  { name: 'Mara',  lastSeenTick: 2, handles: [ { keid: 'web:dm:42', kind: 'dm', lastSeenTick: 1 } ] } ), alias('web:42', MARA ),
+  someone( TOMAS, { name: 'Tomas' } ), alias('web:77', TOMAS ),
+]
+
+const knowing = ( ...entities: EntityInput[] ): ReadonlySimulationState => {
+  const sm = new DefaultStateManager()
+  sm.applyCommands( { set: entities } )
+  return { ...sm.snapshot(), tick: 100 } as ReadonlySimulationState
+}
+
+const belief = ( statement: string, over: Partial<Belief> = {} ): Belief => ( {
+  id: `b-${ statement }-${ over.about?.join() ?? '' }`, statement, category: 'social_belief', confidence: 0.6, supportingEpisodes: 1, lastUpdatedAt: 100, tags: [], ...over,
+} )
+
+const holding = ( ...beliefs: Belief[] ) => ( { workingMemory: null, goalManager: null, episodicConsolidator: null, semanticIntegrator: { getBeliefs: () => beliefs } } as never )
+
+const FOCUS: FocusSection = { title: 'T', content: 'c' }
+
+/** What the mind is shown, from one state and what it holds. */
+async function shown( state: ReadonlySimulationState, beliefs: Belief[], o: { attending?: string[]; focus?: FocusSection; mode?: 'master' | 'facet'; goals?: unknown[]; recall?: unknown[] } = {} ){
+  const deps = { ...( holding( ...beliefs ) as object ), goalManager: o.goals ? { getActiveGoals: () => o.goals } : null } as never
+  const context = await buildExecutiveContext( state, deps, undefined, o.attending )
+  const broughtBack = o.recall ? await resolveRecall( o.recall as never, state, deps, context ) : undefined
+  const prompt = buildUserMessage( { context, state, qualityModulation: 1, epistemicUncertainty: 0.3, deps: { summarizer: null },
+    focus: o.focus ?? FOCUS, mode: o.mode ?? 'master', ...( broughtBack ? { broughtBack } : {} ) } as never )
+  return { context, prompt, people: section( prompt, 'People I Know'), beliefs: section( prompt, 'My Beliefs'), back: section( prompt, 'Brought Back') }
+}
+
+const section = ( prompt: string, name: string ): string => {
+  const at = prompt.search( new RegExp( `^## ${ name }\\b`, 'm') )
+  return at < 0 ? '' : prompt.slice( at ).split( /\n\n(?=## )/ )[0]!
+}
+/** One person's entry: their line and what is under it. */
+const entryOf = ( people: string, name: string ): string =>
+  people.split( /\n(?=- )/ ).find( e => e.startsWith(`- ${ name }`) ) ?? ''
+
+/** A whole assembled mind, its model answering as `answers` says; `seen` is every prompt it was given. */
+function wholeMind( id: string, answers: ( asked: string ) => Partial<ExecutiveOutputFull>, entities: EntityInput[] = BOTH ){
+  const seen: string[] = []
+  setCompletionSource( id, { nextCompletion: ( tick, systemPrompt, userMessage ) => {
+    seen.push( userMessage )
+    const { newBeliefs, knownEntityUpdates } = answers( userMessage )
+    const reasoning = [ 'I take stock of what I know.',
+      newBeliefs         ? `[BELIEFS]\n${ JSON.stringify( { newBeliefs } ) }\n[/BELIEFS]` : '',
+      knownEntityUpdates ? `[KNOWN_ENTITIES]\n${ JSON.stringify( { knownEntityUpdates } ) }\n[/KNOWN_ENTITIES]` : '' ].join('\n')
+    return { tick, systemPrompt, userMessage, inputTok: 0, outputTok: 0,
+      text: JSON.stringify( { actions: [ { type: 'wait', reasoning: 'r', expectedOutcome: 'o' } ], reasoning, confidence: 0.6 } ) } as LLMCompletionRecord
+  } } )
+  const mind = assembleMind( id, {
+    id, name: 'M', profile: null, identity: { prompt: 'probe', values: [ 'x' ], traits: {}, style: 'x' },
+    anatomy: 'mind', persistentMemory: false, snapshotInterval: 999_999, tickIntervalMs: 0,
+    randomSeed: 1, executiveInterval: 2, testMode: true, clock: { fixedDeltaMs: 1000, startTime: 0 },
+  } )
+  mind.simulation.stateManager.applyCommands( { set: entities } )
+  const talk = async ( content: string, over: Partial<FocusSection> = {} ) => {
+    const { handle } = mind.cognition.executiveEngine.spawnFacet('conversation')
+    handle!.setFocus( { title: 'Active Conversation', function: 'conversation', content, ...over } )
+    await handle!.report( { type: 'message', payload: { content } } as never )
+    return handle!
+  }
+  /** The executive's latest view. A whole mind asks its model for smaller things too. */
+  const executive = () => seen.findLast( p => p.includes('## My Beliefs') && !/^## Current Focus — (Active Conversation|Deliberation)/m.test( p ) )!
+  const facet     = ( content: string ) => seen.find( p => p.includes('## My Beliefs') && p.includes( content ) )!
+  return { ...mind, seen, talk, executive, facet, held: () => mind.cognition.semanticIntegrator.getBeliefs() }
+}
+const MINDS = [ 'subj-facet', 'subj-master', 'subj-both', 'subj-outreach' ]
+afterEach( () => MINDS.forEach( clearCompletionSource ) )
+
+// ─────────────────────────────────────────────────────────────
+
+describe('what is learned about someone is read on their line, whichever seat learned it', () => {
+
+  it('learned in a conversation, by name; read by the executive', async () => {
+    const w = wholeMind('subj-facet', asked => asked.includes('Mara tells me')
+      ? { knownEntityUpdates: [ { keid: 'Mara', learned: [ 'is allergic to nuts' ] } ] } : {} )
+    await w.simulation.step( 8 )
+    await w.talk('Mara tells me what she cannot eat.')
+    await w.simulation.step( 8 )
+    expect( w.held().find( b => b.statement === 'is allergic to nuts')!.about ).toEqual( [ MARA ] )
+    const last = w.executive()
+    expect( last ).not.toContain('Mara tells me')          // the executive's prompt, not the conversation's
+    expect( entryOf( section( last, 'People I Know'), 'Mara') ).toContain('\n  - is allergic to nuts (confidence: ')
+    expect( entryOf( section( last, 'People I Know'), 'Tomas') ).not.toContain('nuts')
+    expect( section( last, 'My Beliefs') ).not.toContain('nuts')
+  } )
+
+  it('learned by the executive, by address; read in a conversation', async () => {
+    let told = 0
+    const w = wholeMind('subj-master', asked => !asked.includes('We talk of lunch') && told++ === 0
+      ? { knownEntityUpdates: [ { keid: 'web:42', learned: [ 'is allergic to nuts' ] } ] } : {} )
+    await w.simulation.step( 12 )
+    await w.talk('We talk of lunch.')
+    await w.simulation.step( 1 )
+    const facet = w.facet('We talk of lunch')
+    expect( entryOf( section( facet, 'People I Know'), 'Mara') ).toContain('\n  - is allergic to nuts (confidence: ')
+  } )
+
+  it('a belief formed while reaching out is the mind\'s too, though that focus keeps only the words said', async () => {
+    const w = wholeMind('subj-outreach', asked => asked.includes('I reach out')
+      ? { newBeliefs: [ { statement: 'prefers to be written to in the evening', category: 'social_belief', confidence: 0.6, evidence: 'single_observation', tags: [], about: [ 'Tomas' ] } ] } : {} )
+    await w.simulation.step( 8 )
+    await w.talk('I reach out to Tomas.', { extractDecision: () => ( { reply: 'hello' } ) } as never )
+    await w.simulation.step( 2 )
+    expect( w.held().map( b => [ b.statement, b.about ] ) ).toContainEqual( [ 'prefers to be written to in the evening', [ TOMAS ] ] )
+  } )
+
+  it('the same output through either seat leaves the same beliefs', async () => {
+    const output = {
+      newBeliefs: [ { statement: 'the north gate opens at six', category: 'world_fact', confidence: 0.7, evidence: 'recurring_pattern', tags: [ 'gate' ] },
+                    { statement: 'Mara waters the ferns', category: 'social_belief', confidence: 0.7, evidence: 'single_observation', tags: [], about: 'Mara' as never },
+                    { statement: 'I hedge when unsure', category: 'self_belief', confidence: 0.7, evidence: 'single_observation', tags: [], about: [ 'agent-self' ] } ],
+      knownEntityUpdates: [ { keid: 'web:dm:42', learned: [ 'studies coral reefs' ] }, { keid: 'Tomas', learned: 'repairs accordions' as never }, { keid: 'agent-self', learned: [ 'x' ] } ],
+    } as Partial<ExecutiveOutputFull>
+    const state  = knowing( ...BOTH )
+    const what   = ( si: SemanticIntegrator ) => si.getBeliefs().map( ( { statement, category, confidence, supportingEpisodes, tags, about, lastUpdatedAt } ) =>
+      ( { statement, category, confidence, supportingEpisodes, tags, about, lastUpdatedAt } ) )
+
+    const master = new SemanticIntegrator(), facet = new SemanticIntegrator()
+    for( const si of [ master, facet ] ) await si.react( 1000 as never, 100 as never, state, ctx )
+    const { commands, effects } = buildStateCommands( { actions: [], reasoning: 'r', confidence: 0.6, ...output } as ExecutiveOutputFull,
+      { tickObserved: 100, entityIds: [] } as never, state, { semanticIntegrator: master } as never, [] )
+    effects.forEach( fx => fx() )
+    facet.onCognitiveEvent( { type: 'executive.facet.progress', version: 1, sourceEngine: 'f', salience: 0.6, payload: { facetId: 'f1', tick: 100, ...output } } as never )
+
+    expect( what( facet ) ).toEqual( what( master ) )
+    expect( what( master ).map( b => b.about ) ).toEqual( [ undefined, [ MARA ], undefined, [ MARA ], [ TOMAS ] ] )
+    // The executive's own copy in state says the same of each, or a restart would lose it.
+    expect( commands.set!.filter( e => e.type === 'belief').map( e => e.metadata!['about'] ) ).toEqual( what( master ).map( b => b.about ) )
+  } )
+} )
+
+describe('one mind, one prompt', () => {
+
+  const held = [
+    belief('is allergic to nuts', { about: [ MARA ] } ), belief('repairs accordions', { about: [ TOMAS ] } ),
+    belief('the north gate opens at six', { category: 'world_fact' } ),
+  ]
+
+  it('the executive and a facet with the same person are shown the same people and the same beliefs', async () => {
+    const state  = knowing( ...BOTH )
+    const master = await shown( state, held, { attending: [ 'web:42' ] } )
+    const facet  = await shown( state, held, { attending: [ 'web:42' ], mode: 'facet' } )
+    expect( master.people ).toContain('is allergic to nuts')
+    expect( master.beliefs ).toContain('north gate')
+    expect( facet.people ).toBe( master.people )
+    expect( facet.beliefs ).toBe( master.beliefs )
+  } )
+
+  it('a conversation, and the executive while it is open, both have that person in view with more of what is known', async () => {
+    const crowd = Array.from( { length: 8 }, ( _, i ) => someone( mintReferentId(`web:${ 100 + i }`), { name: `Guest${ i }`, lastSeenTick: 50 + i } ) )
+    const w = wholeMind('subj-both', () => ( {} ), [ ...crowd, ...BOTH ] )
+    const facts = [ 'is allergic to nuts', 'lives by the sea', 'studies coral reefs', 'keeps two cats', 'plays the cello', 'was born in Faro' ]
+    w.cognition.semanticIntegrator.restoreBeliefs( facts.map( f => belief( f, { about: [ MARA ], lastUpdatedAt: 1 } ) ) )
+    await w.simulation.step( 8 )
+    expect( section( w.executive(), 'People I Know') ).not.toContain('- Mara')      // eight others were met since
+
+    await w.talk('We are talking.', { subjectEntityId: 'web:42', subjectName: 'Mara' } )
+    await w.simulation.step( 4 )
+    const facet = w.facet('We are talking.'), master = w.executive()
+    expect( master ).toContain('## In Conversation Now')
+    for( const prompt of [ facet, master ] ){
+      const people = section( prompt, 'People I Know')
+      expect( people.split('\n')[1] ).toMatch( /^- Mara/ )                   // first, and
+      for( const f of facts ) expect( entryOf( people, 'Mara') ).toContain( f )   // all six, not four
+    }
+  } )
+
+  it('every block the instructions describe is on the list both seats are given, and is read', async () => {
+    const { context } = await shown( knowing(), [] )
+    const described = [ ...PromptFactory.buildSystemPrompt( { context, focus: FOCUS, deps: { summarizer: null }, mode: 'facet' } )
+      .matchAll( /^\[([A-Z_]+)\]\n(\{[\s\S]*?\})\n\[\/\1\]/gm ) ].map( m => m[1]! )
+    expect( [ ...described ].sort() ).toEqual( [ ...OUTPUT_BLOCKS ].sort() )
+    for( const mode of [ 'master', 'facet' ] as const )
+      expect( PromptFactory.buildOutputFormatInstruction( mode ) ).toContain(`Available tags: ${ OUTPUT_BLOCKS.join(', ') }.`)
+
+    // A conversation's own format is the shorter list, and getting to know them is on it.
+    expect( CONVERSATION_BLOCKS ).toContain('KNOWN_ENTITIES')
+    expect( CONVERSATION_BLOCKS.every( b => OUTPUT_BLOCKS.includes( b ) ) ).toBe( true )
+    expect( CONVERSATION_OUTPUT_FORMAT ).toContain(`Available reasoning tags: ${ CONVERSATION_BLOCKS.join(', ') }.`)
+
+    const read: Record<typeof OUTPUT_BLOCKS[number], [ string, object ]> = {
+      PLANS: [ 'plans', { plans: [ { goalId: 'g', status: 'draft', action: 'draft', steps: [], estimatedCost: 1, feasibility: 1 } ] } ],
+      BELIEFS: [ 'newBeliefs', { newBeliefs: [ { statement: 's' } ] } ],
+      INTROSPECTION: [ 'introspection', { introspection: { explanation: 'e' } } ],
+      NARRATIVE: [ 'narrative', { narrative: 'n' } ],
+      IDENTITY: [ 'identityUpdates', { identityUpdates: { values: [ 'v' ] } } ],
+      KNOWN_ENTITIES: [ 'knownEntityUpdates', { knownEntityUpdates: [ { keid: 'k', learned: [ 'l' ] } ] } ],
+      GOALS_NEW: [ 'newGoals', { newGoals: [ { description: 'd', priority: 0.5, tags: [] } ] } ],
+      GOALS_ABANDON: [ 'goalsToAbandon', { goalsToAbandon: [ { goalId: 'g', reason: 'r' } ] } ],
+      GOALS_REPRIORITIZE: [ 'goalsToReprioritize', { goalsToReprioritize: [ { goalId: 'g', newPriority: 0.5, reason: 'r' } ] } ],
+      SELF_OBS: [ 'selfObservations', { selfObservations: [ 'o' ] } ],
+      SKILLS: [ 'newSkills', { newSkills: [ { id: 'i', composedOf: [ 'a', 'b' ] } ] } ],
+      RECALL: [ 'recall', { recall: [ { section: 'people', page: 2 } ] } ],
+    }
+    for( const block of OUTPUT_BLOCKS ){
+      const [ field, payload ] = read[ block ]
+      const out = parseResponse( JSON.stringify( { actions: [], confidence: 0.5, reasoning: `Thinking.\n[${ block }]\n${ JSON.stringify( payload ) }\n[/${ block }]` } ), knowing(), [] )
+      expect( ( out as unknown as Record<string, unknown> )[ field ], block ).toBeDefined()
+    }
+  } )
+} )
+
+describe('what is shown, and what is only counted', () => {
+
+  it('the strongest facts on the line, how many more, and the request that brings them', async () => {
+    const facts = Array.from( { length: 9 }, ( _, i ) => belief(`likes flower number ${ i }`, { about: [ MARA ], confidence: 0.9 - i * 0.05 } ) )
+    const { people, context, back } = await shown( knowing( ...BOTH ), [ ...facts, belief('the kiln is cold', { category: 'world_fact' } ) ],
+      { recall: [ { section: 'beliefs', query: 'Mara', page: 1 } ] } )
+    const mara = entryOf( people, 'Mara')
+    expect( mara.match( /likes flower number \d/g ) ).toEqual( [ 0, 1, 2, 3 ].map( i => `likes flower number ${ i }` ) )
+    expect( mara ).toContain(`${ 9 - FACTS_SHOWN } more not in view — {"recall": [{"section":"beliefs","query":"Mara"}]} brings them.`)
+    expect( context.beliefsOmitted ).toBe( 9 - FACTS_SHOWN )
+    expect( back ).toContain('Beliefs I hold about "Mara" — 9 found')         // and nothing that is not about them
+    expect( back ).toContain('Mara: likes flower number 8 (confidence: ')
+    expect( back ).not.toContain('kiln')
+  } )
+
+  it('asks for someone without a name by where they are reached', async () => {
+    const who   = mintReferentId('web:9'), other = mintReferentId('web:8')
+    const state = knowing( someone( who, { handles: [ { keid: 'web:9', kind: 'dm' } ] } ), someone( other, { handles: [ { keid: 'web:8', kind: 'dm' } ] } ) )
+    const facts = Array.from( { length: FACTS_SHOWN + 1 }, ( _, i ) => belief(`likes flower number ${ i }`, { about: [ who ] } ) )
+    const { people, back } = await shown( state, [ ...facts, belief('sings', { about: [ other ] } ) ], { recall: [ { section: 'beliefs', query: 'web:9', page: 1 } ] } )
+    expect( people ).toContain('1 more not in view — {"recall": [{"section":"beliefs","query":"web:9"}]} brings them.')
+    expect( people ).not.toMatch( /ke:[a-z0-9]/ )
+    expect( back ).toContain(`Beliefs I hold about "web:9" — ${ FACTS_SHOWN + 1 } found`)
+    expect( back ).toContain('someone (web:9): likes flower number 4')
+  } )
+
+  it('shows more of someone this call is with', async () => {
+    const facts = Array.from( { length: FACTS_SHOWN_WITH + 2 }, ( _, i ) => belief(`likes flower number ${ i }`, { about: [ MARA ] } ) )
+    const { people } = await shown( knowing( ...BOTH ), facts, { attending: [ 'web:dm:42' ] } )
+    expect( entryOf( people, 'Mara').match( /likes flower/g ) ).toHaveLength( FACTS_SHOWN_WITH )
+    expect( people ).toContain('2 more not in view')
+  } )
+
+  it('a fact about someone out of view is among my beliefs and names them, and comes with them when they are asked for', async () => {
+    const crowd = Array.from( { length: PEOPLE_SHOWN }, ( _, i ) => someone( mintReferentId(`web:${ 100 + i }`), { name: `Guest${ i }`, lastSeenTick: 50 + i } ) )
+    const held  = [ belief('is allergic to nuts', { about: [ MARA ] } ), belief('Tomas repairs accordions', { about: [ TOMAS ] } ), belief('teaches Tomas', { about: [ MARA, TOMAS ] } ) ]
+    const { people, beliefs, back } = await shown( knowing( ...crowd, ...BOTH ), held, { recall: [ { section: 'people', query: 'nuts', page: 1 } ] } )
+    expect( people ).not.toContain('Mara')
+    expect( beliefs ).toContain('- [social_belief] Mara: is allergic to nuts (confidence: 60%)')
+    expect( beliefs ).toContain('- [social_belief] Tomas repairs accordions (confidence: 60%)')     // its own words name them
+    expect( beliefs ).toContain('- [social_belief] Mara: teaches Tomas (confidence: 60%)')
+    expect( back ).toMatch( /- Mara[^]*\n {2}- is allergic to nuts/ )
+  } )
+
+  it('names someone heard of and never met as they were called, and never shows an anchor', async () => {
+    const { beliefs } = await shown( knowing(), [ belief('grows orchids', { about: [ 'Wren' ] } ), belief('is left-handed', { about: [ mintReferentId('gone') ] } ), belief('hums', { about: [ 'web:5' ] } ) ] )
+    expect( beliefs ).toContain('Wren: grows orchids')
+    expect( beliefs ).toContain('someone: is left-handed')
+    expect( beliefs ).toContain('someone (web:5): hums')
+  } )
+
+  it('a focus that is not aware of beliefs sees the people without what I believe of them', async () => {
+    const held  = [ belief('is allergic to nuts', { about: [ MARA ] } ) ]
+    const focus = { ...FOCUS, awareness: [ 'goals' ] } as FocusSection
+    const { people, prompt } = await shown( knowing( ...BOTH ), held, { mode: 'facet', focus, recall: [ { section: 'people', query: 'Mara', page: 1 } ] } )
+    expect( people ).toContain('- Mara')
+    expect( prompt ).not.toContain('nuts')
+  } )
+
+  it('counts what is on people\'s lines towards what it knows', async () => {
+    const state = knowing( ...BOTH )
+    const about = ( await shown( state, [ belief('is allergic to nuts', { about: [ MARA ] } ) ] ) ).context
+    const world = ( await shown( state, [ belief('is allergic to nuts') ] ) ).context
+    expect( about.beliefs ).toHaveLength( 0 )
+    expect( PromptFactory.computeEpistemicUncertainty( about, state ) ).toBe( PromptFactory.computeEpistemicUncertainty( world, state ) )
+  } )
+
+  it('a goal lifts what is known about its subject, and not about everyone', async () => {
+    const held  = [ belief('repairs accordions', { about: [ TOMAS ], confidence: 0.65 } ), belief('is allergic to nuts', { about: [ MARA ] } ) ]
+    const goal  = ( over: object ) => ( { id: 'g', description: 'd', priority: 0.5, progress: 0, status: 'active', tags: [ 'curiosity', 'known-entity' ], ...over } )
+    const crowd = Array.from( { length: PEOPLE_SHOWN }, ( _, i ) => someone( mintReferentId(`web:${ 100 + i }`), { name: `Guest${ i }`, lastSeenTick: 50 + i } ) )
+    const first = async ( goals: unknown[] ) => ( await shown( knowing( ...crowd, ...BOTH ), held, { goals } ) ).context.beliefs[0]!.subject
+    expect( await first( [] ) ).toBe('Tomas')
+    expect( await first( [ goal( {} ) ] ) ).toBe('Tomas')
+    expect( await first( [ goal( { tags: [ 'curiosity', 'known-entity', `keid:${ MARA }` ] } ) ] ) ).toBe('Mara')
+    expect( await first( [ goal( { requestingEntityId: 'web:42' } ) ] ) ).toBe('Mara')
+  } )
+} )
+
+describe('a belief is hidden only when one in view already says it', () => {
+
+  const inView = async ( ...held: Belief[] ) => ( await shown( knowing( someone( MARA, { name: 'Mara' } ) ), held ) ).prompt
+
+  it.each( [
+    [ 'what is denied',      'Mara is allergic to nuts', 'Mara is not allergic to nuts' ],
+    [ 'who does it to whom', 'Ines manages Mara in the north greenhouse', 'Mara manages Ines in the north greenhouse' ],
+    [ 'a number',            'the seed trays arrive at the gate on day 3 of the week', 'the seed trays arrive at the gate on day 5 of the week' ],
+    [ 'one word',            'the north greenhouse heating fails when the outside temperature drops below zero', 'the south greenhouse heating fails when the outside temperature drops below zero' ],
+    [ 'a word it adds',      'the pump starts in the morning', 'the pump only starts in the morning' ],
+  ] )('two that differ in %s are both shown', async ( _, a, b ) => {
+    const prompt = await inView( belief( a, { confidence: 0.6 } ), belief( b, { confidence: 0.5 } ) )
+    expect( prompt ).toContain( a )
+    expect( prompt ).toContain( b )
+  } )
+
+  it('the same words about two people are both shown', async () => {
+    const { people } = await shown( knowing( ...BOTH ), [ belief('is allergic to nuts', { about: [ MARA ] } ), belief('is allergic to nuts', { about: [ TOMAS ] } ) ] )
+    expect( entryOf( people, 'Mara') ).toContain('is allergic to nuts')
+    expect( entryOf( people, 'Tomas') ).toContain('is allergic to nuts')
+  } )
+
+  it('who does it to whom counts when it is about both of them', async () => {
+    const both = { about: [ MARA, TOMAS ] }
+    const { people } = await shown( knowing( ...BOTH ), [ belief('Mara manages Tomas', both ), belief('Tomas manages Mara', both ) ] )
+    expect( entryOf( people, 'Mara').match( /manages/g ) ).toHaveLength( 2 )
+  } )
+
+  it('a rewording is hidden, counted and still reachable — on a line as among my beliefs', async () => {
+    const world = { category: 'world_fact' as const }
+    const held  = [ belief('is allergic to nuts', { about: [ MARA ], confidence: 0.7 } ), belief('Mara is also allergic to nuts', { id: 'r', about: [ MARA ] } ),
+                    belief('the pump starts in the morning', { ...world, confidence: 0.7 } ), belief('the pump, it starts in the morning', { ...world, id: 'q' } ) ]
+    const { people, beliefs, context } = await shown( knowing( ...BOTH ), held )
+    expect( people.match( /allergic/g ) ).toHaveLength( 1 )
+    expect( people ).toContain('1 more not in view')
+    expect( beliefs.match( /pump/g ) ).toHaveLength( 1 )
+    expect( context.outOfView!.beliefs.map( b => b.statement ) ).toEqual( [ 'Mara is also allergic to nuts', 'the pump, it starts in the morning' ] )
+  } )
+} )
+
+// ─────────────────────────────────────────────────────────────
+
+describe('who a reference means', () => {
+
+  const room = 'web:room:1'
+  const state = () => knowing( ...BOTH,
+    someone( mintReferentId('web:5'), { handles: [ { keid: room, kind: 'room' }, { keid: 'web:dm:shared', kind: 'dm' } ] } ),
+    someone( mintReferentId('web:6'), { handles: [ { keid: 'web:dm:shared', kind: 'dm' } ] } ) )
+
+  it.each( [
+    [ 'an anchor',                              MARA,              MARA ],
+    [ 'an address',                             'web:42',          MARA ],
+    [ 'a name, however it is typed',            ' mara ',          MARA ],
+    [ 'a private thread only they are in',      'web:dm:42',       MARA ],
+    [ 'an address whose alias did not travel',  'web:5',           mintReferentId('web:5') ],
+    [ 'a private thread two people are in',     'web:dm:shared',   undefined ],
+    [ 'a room somebody was met in',             room,              undefined ],
+    [ 'nobody',                                 'Wren',            undefined ],
+    [ 'nothing',                                '  ',              undefined ],
+  ] )('%s', ( _, ref, who ) => {
+    expect( resolveKeid( state().entities, ref ) ).toBe( who )
+  } )
+
+  it('the two ways to ask agree, and a list keeps each someone once', () => {
+    const who = resolverOf( state().entities )
+    expect( resolveSubjects( [ 'Mara', 'web:42', 'Wren', 'agent-self', 7, '' ], who ) ).toEqual( [ MARA, 'Wren' ] )
+    expect( resolveSubjects( undefined, who ) ).toBeUndefined()
+    expect( resolveSubjects( [], who ) ).toBeUndefined()
+  } )
+} )
+
+describe('a subject follows the someone', () => {
+
+  const beat = async ( si: SemanticIntegrator, state: ReadonlySimulationState, tick = 100 ) =>
+    ( await si.react( 1000 as never, tick as never, state, ctx ) ).commands!
+
+  it('a name heard before its owner is met finds them', async () => {
+    const si = new SemanticIntegrator()
+    await beat( si, knowing() )
+    si.integrateExecutiveBelief( belief('grows orchids', { about: [ 'Wren' ] } ) )
+    await beat( si, knowing(), 101 )
+    expect( si.getBeliefs()[0]!.about ).toEqual( [ 'Wren' ] )
+    const wren = mintReferentId('web:12')
+    const { set } = await beat( si, knowing( someone( wren, { name: 'Wren' } ) ), 102 )
+    expect( si.getBeliefs()[0]!.about ).toEqual( [ wren ] )
+    expect( set!.find( e => e.type === 'belief')!.metadata!['about'] ).toEqual( [ wren ] )
+  } )
+
+  it('two records found to be one someone are one, and so is what was known of both', async () => {
+    const two   = mintReferentId('chat:m')
+    const apart = knowing( ...BOTH, someone( two, { name: 'M.' } ), alias('chat:m', two ) )
+    const one   = knowing( ...BOTH, alias('chat:m', MARA ), alias( two, MARA ) )
+    const sm    = new DefaultStateManager(), si = new SemanticIntegrator()
+    sm.applyCommands( await beat( si, apart ) )
+    si.integrateExecutiveBelief( belief('is allergic to nuts', { about: [ 'web:42' ], lastUpdatedAt: 100, supportingEpisodes: 3 } ) )
+    si.integrateExecutiveBelief( belief('Is allergic to nuts.', { id: 'again', about: [ 'chat:m' ], lastUpdatedAt: 140, tags: [ 'food' ] } ) )
+    si.integrateExecutiveBelief( belief('plays the cello', { about: [ 'chat:m' ] } ) )
+    sm.applyCommands( await beat( si, apart, 141 ) )
+    expect( si.getBeliefs() ).toHaveLength( 3 )
+
+    const commands = await beat( si, { ...one, entities: new Map( [ ...one.entities, ...sm.snapshot().entities ] ) } as never, 150 )
+    sm.applyCommands( commands )
+    expect( si.getBeliefs().map( b => [ b.statement, b.about ] ) ).toEqual( [ [ 'is allergic to nuts', [ MARA ] ], [ 'plays the cello', [ MARA ] ] ] )
+    const nuts = si.getBeliefs()[0]!
+    expect( nuts ).toMatchObject( { supportingEpisodes: 4, lastUpdatedAt: 140, tags: [ 'food' ] } )
+    expect( nuts.history!.map( h => h.tick ) ).toEqual( [ ...nuts.history!.map( h => h.tick ) ].sort( ( a, b ) => a - b ) )
+    expect( nuts.history!.at( -1 )!.cause ).toBe('reinforced')
+    expect( sm.getEntitiesByType('belief').map( e => e.id ).sort() ).toEqual( si.getBeliefs().map( b => b.id ).sort() )
+  } )
+
+  it('two beliefs whose subject did not change are left as they are', async () => {
+    const si = new SemanticIntegrator()
+    si.restoreBeliefs( [ belief('sings', { id: 'one', about: [ MARA ] } ), belief('sings', { id: 'two', about: [ MARA ] } ), belief('hums', { about: [ 'web:77' ] } ) ] )
+    await beat( si, knowing( ...BOTH ) )
+    expect( si.getBeliefs().map( b => b.id ) ).toHaveLength( 3 )
+  } )
+
+  it('a belief saved before there were subjects reads its tags as one', async () => {
+    const old = { id: 'old', type: 'belief', metadata: { statement: 'is allergic to nuts', category: 'social_belief', confidence: 0.6, supportingEpisodes: 1, lastUpdatedAt: 3, history: [], tags: [ 'social', 'known-entity', 'keid:web:42' ] } }
+    const own = { id: 'own', type: 'belief', metadata: { statement: 'company tires me', category: 'self_belief', confidence: 0.6, supportingEpisodes: 1, lastUpdatedAt: 3, history: [], tags: [ 'social' ] } }
+    const si  = new SemanticIntegrator()
+    await beat( si, knowing( ...BOTH, old, own ) )
+    const read = Object.fromEntries( si.getBeliefs().map( b => [ b.id, [ b.about, b.tags ] ] ) )
+    expect( read ).toEqual( { old: [ [ MARA ], [] ], own: [ undefined, [ 'social' ] ] } )
+  } )
+} )
+
+// ─────────────────────────────────────────────────────────────
+
+describe('what is known of someone is part of knowing them', () => {
+
+  const learned = ( payload: object ) => ( { type: 'known.entity.learned', version: 1, sourceEngine: 'f', salience: 0.5, payload } as never )
+  const fact    = ( statement: string, keid: string, over: object = {} ): EntityInput =>
+    ( { id: `f-${ statement }`, type: 'belief', metadata: { statement, category: 'social_belief', confidence: 0.6, lastUpdatedAt: 1, tags: [], about: [ keid ], ...over } } )
+  const tracker = async ( ...entities: EntityInput[] ) => {
+    const t = new KnownEntityTracker(), sm = new DefaultStateManager()
+    sm.applyCommands( { set: entities } )
+    let tick = 100
+    const beat = async ( ...more: EntityInput[] ) => {
+      sm.applyCommands( { set: more } )
+      const { commands } = await t.react( 1000 as never, tick++ as never, { ...sm.snapshot(), tick } as never, ctx )
+      sm.applyCommands( commands! )
+    }
+    await beat()
+    return { t, sm, beat, people: () => sm.getEntitiesByType('known-entity').map( e => e.metadata!['name'] ?? '?').sort() }
+  }
+
+  it('a name used for someone known is them, and leaves no empty second someone', async () => {
+    const { t, beat, sm, people } = await tracker( ...BOTH )
+    t.onCognitiveEvent( learned( { keid: 'Mara', feeling: 1 } ) )
+    t.onCognitiveEvent( learned( { keid: 'web:dm:42', feeling: 1 } ) )
+    await beat()
+    expect( people() ).toEqual( [ 'Mara', 'Tomas' ] )
+    expect( t.getDossier( MARA )!.valence ).toBeGreaterThan( 0 )
+    expect( sm.getEntitiesByType('known-entity-alias').map( e => e.metadata!['aliasKeid'] ).sort() ).toEqual( [ 'web:42', 'web:77' ] )
+  } )
+
+  it('a name nobody known has is someone new called that; an address nobody was met at is no one', async () => {
+    const { t, beat, people } = await tracker( ...BOTH )
+    t.onCognitiveEvent( learned( { keid: 'Wren', feeling: 0.5 } ) )
+    t.onCognitiveEvent( learned( { keid: 'web:999', feeling: 0.5 } ) )
+    await beat(); await beat()
+    expect( people() ).toEqual( [ 'Mara', 'Tomas', 'Wren' ] )
+  } )
+
+  it('two records are concluded one by naming either', async () => {
+    const other = mintReferentId('chat:m')
+    const { t, beat, people } = await tracker( ...BOTH, someone( other, { name: 'Em' } ), alias('chat:m', other ) )
+    t.onCognitiveEvent( learned( { keid: 'web:42', sameAs: 'em' } ) )
+    await beat()
+    expect( people() ).toHaveLength( 2 )
+    expect( t.getDossier('chat:m') ).toBe( t.getDossier( MARA ) )
+  } )
+
+  it('each fact tells them apart a little more, and stops when it is let go', async () => {
+    const { t, sm, beat } = await tracker( someone( MARA, { encounterCount: 2, name: 'Mara' } ) )
+    expect( t.getDossier( MARA )!.resolutionConfidence ).toBeCloseTo( 0.6, 6 )       // as saved: nothing new to judge by
+    await beat( fact('is allergic to nuts', MARA ), fact('lives by the sea', MARA ), fact('a copy on its way', MARA, { lastUpdatedAt: undefined } ) )
+    expect( t.getDossier( MARA )!.resolutionConfidence ).toBeCloseTo( 0.4 + 0.1 + 0.2, 6 )
+    expect( sm.getEntity(`ke-${ MARA }`)!.metadata!['resolutionConfidence'] ).toBeCloseTo( 0.7, 6 )
+    sm.applyCommands( { delete: [ 'f-lives by the sea' ] } )
+    await beat()
+    expect( t.getDossier( MARA )!.resolutionConfidence ).toBeCloseTo( 0.6, 6 )
+  } )
+
+  it('someone without a name is not forgotten while something is known of them', async () => {
+    const faded = { familiarity: 0.0001, encounterCount: 1, resolutionConfidence: 0.05, lastSeenTick: 0 }
+    const a = mintReferentId('web:1'), b = mintReferentId('web:2')
+    const { t, beat } = await tracker( someone( a, faded ), someone( b, faded ), fact('is left-handed', a ) )
+    await beat()
+    expect( t.getDossier( a ) ).toBeDefined()
+    expect( t.getDossier( b ) ).toBeUndefined()
+  } )
+
+  it('how close I am to someone, as the bond is kept, is on their line', async () => {
+    const bonds = new AttachmentEvaluator(), sm = new DefaultStateManager()
+    ;( bonds as unknown as { _bonds: Map<string, object> } )._bonds.set( MARA, { keid: MARA, attachmentStrength: 0.6, trustLevel: 0.5, positiveRatio: 1, interactionCount: 9, lastInteractionTick: 100, sharedExperiences: 0, dependency: 0 } )
+    sm.applyCommands( ( await bonds.react( 1000 as never, 100 as never, knowing(), ctx ) ).commands! )
+    const { people } = await shown( knowing( ...BOTH, ...sm.getEntitiesByType('attachment.bond') as never[] ), [] )
+    expect( entryOf( people, 'Mara') ).toContain('closeness: 60%')
+  } )
+} )
+
+describe('a cached thought keeps its subjects', () => {
+  it('the same words about two people stay two beliefs', () => {
+    const b   = ( about: string[] | undefined ) => ( { statement: 'is allergic to nuts', category: 'social_belief', confidence: 0.6, evidence: 'single_observation' as const, tags: [], ...( about ? { about } : {} ) } )
+    const out = composeOutput( [ 1, 2 ].map( () => ( { similarity: 0.9, pattern: { output: { actions: [], reasoning: 'r', confidence: 0.5, newBeliefs: [ b( [ MARA ] ), b( [ TOMAS ] ), b( undefined ) ] } } } ) ) as never, 0.1, [ 'beliefs' ] as never )
+    expect( out!.newBeliefs!.map( x => x.about ) ).toEqual( [ [ MARA ], [ TOMAS ], undefined ] )
+  } )
+} )

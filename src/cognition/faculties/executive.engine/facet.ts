@@ -428,7 +428,8 @@ export class ExecutiveFacet {
     // Build fresh context from current state
     // A focus may supply a recall query (e.g. the live conversation message) to
     // drive the single "## Relevant Memories" section — one recall surface (§5).
-    const execContext = await PromptFactory.buildFreshContext( this._contextDeps, currentState, reportFocus.recallQuery )
+    const execContext = await PromptFactory.buildFreshContext( this._contextDeps, currentState, reportFocus.recallQuery,
+      reportFocus.subjectEntityId ? [ reportFocus.subjectEntityId ] : [] )
 
     const qualityModulation = PromptFactory.computeQualityModulation( currentState )
     const epistemicUncertainty = PromptFactory.computeEpistemicUncertainty( execContext, currentState )
@@ -675,10 +676,12 @@ export class ExecutiveFacet {
       ? decision.decision as Record<string, unknown>
       : {}
 
-    // What it learned about the people involved belongs to the mind, whatever the
-    // creator's extractor kept — plan supervision's keeps none of it.
+    // What it learned belongs to the mind, whatever the creator's extractor kept:
+    // plan supervision's keeps nothing about people, and reaching out to someone kept
+    // only the words said to them, so whatever it came to believe there was lost.
     const knownEntityUpdates = ( dec[ 'knownEntityUpdates' ] ?? output.knownEntityUpdates ) as
       ExecutiveOutputFull['knownEntityUpdates'] | undefined
+    const newBeliefs = ( dec[ 'newBeliefs' ] ?? output.newBeliefs ) as ExecutiveOutputFull['newBeliefs'] | undefined
 
     this._bus.publish({
       type: 'executive.facet.progress',
@@ -697,8 +700,8 @@ export class ExecutiveFacet {
         // Asked for in every facet's prompt and kept by no extractor.
         goalsToReprioritize: output.goalsToReprioritize,
         // promoted for SemanticIntegrator
-        newBeliefs:       dec[ 'newBeliefs' ],
-        // promoted for SemanticIntegrator (learned facts about others → keid-tagged beliefs)
+        newBeliefs,
+        // promoted for SemanticIntegrator (facts learned about others → beliefs about them)
         knownEntityUpdates,
         contextId:        report.contextId,
         tick:             currentState.tick

@@ -40,6 +40,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { VectorMemoryAdapter } from '#memory/vector.adapter'
 import type { EmbeddingProvider } from '#memory/vector.embedder'
 import { GenerativeModel } from '#cognition/generative.model'
+import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { getRecordTap } from '#core/record.tap'
 import { getRecallSource, type RecallHit, type RecallRecord } from '#core/recall.source'
 
@@ -77,6 +78,12 @@ export interface EpisodicMemory {
   retrievalCount: number
   lastRetrievedAt: Tick | null
   tags: string[]
+  /**
+   * Who or what it is about: anchors, where the mind has a record of them
+   * (ONTOLOGY §4.3). A field and not a tag, because dreaming passes tags from one
+   * episode to another, and whom something happened with must not travel that way.
+   */
+  about?: string[]
   sourceType: string  // 'percept', 'goal', 'thought', 'interoception'
   /** Wall-clock ms at the moment the episode was first consolidated. */
   createdAt: number
@@ -129,6 +136,18 @@ interface WMCandidate {
   activation: number
   attendedCount: number
   tags: string[]
+  about?: unknown
+}
+
+/**
+ * Whom an episode from before `about` was about, read from what it holds. Not from
+ * its `entity:` tag: a dream may have passed it another episode's.
+ */
+function subjectsOfContent( sourceType: string, content: unknown ): unknown {
+  const c = ( content && typeof content === 'object' ? content : {} ) as Record<string, unknown>
+  return sourceType === 'conversation.exchange' ? c['entityId']
+       : sourceType === 'action.outcome'        ? c['targetEntityId']
+       : undefined
 }
 
 export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
@@ -141,6 +160,8 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
   private _store:    EpisodicMemory[]              = []
   private _storeMap: Map<string, EpisodicMemory>   = new Map()
   private _restored = false
+  /** Who a reference means, as of the last tick — for what is remembered, and for what is asked. */
+  private _who: Resolver = () => undefined
 
   /** Ticks between full-store state syncs (captures decay / dream mutations).
    *  Must be ≤ SnapshotManager.persistInterval (default 15) so every persisted
@@ -247,6 +268,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     context: SimulationContext
   ): Promise<EngineResult> {
     this._readConfigFromState( state )
+    this._who = resolverOf( state.entities as never )
 
     // On first tick after snapshot restore, rehydrate _store from
     // 'episodic_memory' entities persisted in state.
@@ -310,6 +332,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
       // Create episodic memory. createdAt is sim-time ms (state.time), not
       // wall-clock — it persists into entity state and must replay identically (R2).
       const now = state.time
+      const about = resolveSubjects( candidate.about, this._who )
       const episode: EpisodicMemory = {
         id: `episodic-${tick}-${consolidated}`,
         timestamp: tick,
@@ -320,6 +343,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
         retrievalCount: 0,
         lastRetrievedAt: null,
         tags: candidate.tags,
+        ...( about ? { about } : {} ),
         sourceType: candidate.type,
         sourceId: candidate.id,
         createdAt: now,
@@ -431,10 +455,17 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
   // ── Public API ───────────────────────────────────────────
 
   /**
-   * Query episodic memory by tags, time range, or emotional context.
+   * Query episodic memory by who or what it is about, tags, time range, or
+   * emotional context.
    */
   query( filters: {
     tags?: string[]
+    /**
+     * Whom or what: an anchor, an address, or a name. Both sides are resolved as
+     * the question is asked, so an episode filed under someone since found to be
+     * somebody else already known answers for them.
+     */
+    about?: string[]
     fromTick?: Tick
     toTick?: Tick
     minEmotion?: string
@@ -444,6 +475,11 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
 
     if( filters.tags?.length )
       results = results.filter( m => filters.tags!.some( t => m.tags.includes( t ) ) )
+
+    if( filters.about?.length ){
+      const asked = new Set( resolveSubjects( filters.about, this._who ) )
+      results = results.filter( m => m.about?.some( id => asked.has( this._who( id ) ?? id ) ) )
+    }
 
     if( filters.fromTick !== undefined )
       results = results.filter( m => m.timestamp >= filters.fromTick! )
@@ -758,6 +794,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
         retrievalCount:     episode.retrievalCount,
         lastRetrievedAt:    episode.lastRetrievedAt,
         tags:               episode.tags,
+        ...( episode.about ? { about: episode.about } : {} ),
         sourceType:         episode.sourceType,
         ...( episode.sourceId !== undefined ? { sourceId: episode.sourceId } : {} ),
         tick:               episode.timestamp,
@@ -777,6 +814,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     for( const entity of state.entities.values() ){
       if( entity.type !== 'episodic_memory') continue
       const m = entity.metadata ?? {}
+      const about = resolveSubjects( m[ 'about' ] ?? subjectsOfContent( m[ 'sourceType' ] as string, m[ 'content' ] ), this._who )
       const episode: EpisodicMemory = {
         id:                 entity.id,
         timestamp:          ( m[ 'tick' ]              as number ) ?? 0,
@@ -788,6 +826,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
         retrievalCount:     ( m[ 'retrievalCount' ]    as number ) ?? 0,
         lastRetrievedAt:    ( m[ 'lastRetrievedAt' ]   as number | null ) ?? null,
         tags:               ( m[ 'tags' ]              as string[] ) ?? [],
+        ...( about ? { about } : {} ),
         sourceType:         ( m[ 'sourceType' ]        as string ) ?? 'percept',
         ...( typeof m[ 'sourceId' ] === 'string' ? { sourceId: m[ 'sourceId' ] as string } : {} ),
         createdAt:          ( m[ 'createdAt' ]         as number ) ?? entity.createdAt,
@@ -877,6 +916,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
                               ( entity.metadata?.activation as number | undefined ) ?? 0 ),
         attendedCount: ( entity.metadata?.attendedCount as number ) ?? 0,
         tags: ( entity.metadata?.tags as string[] ) ?? [],
+        about: entity.metadata?.about,
       } )
     }
 

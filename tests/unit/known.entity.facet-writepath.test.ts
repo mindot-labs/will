@@ -4,7 +4,7 @@
 /**
  * Known-entity Phase 2.2b — the facet write-path. A conversation facet applies its output
  * via executive.facet.progress (not buildStateCommands), so knownEntityUpdates follows the
- * same split as newBeliefs: facts → the SemanticIntegrator (keid-tagged social beliefs,
+ * same split as newBeliefs: facts → the SemanticIntegrator (social beliefs about them,
  * riding the memory pipeline); name/feeling → a known.entity.learned event the facet
  * publishes for known.entity.tracker. This covers the facts half (the integrator).
  */
@@ -17,10 +17,10 @@ const facetProgress = ( knownEntityUpdates: unknown ) => ( {
   payload: { facetId: 'f1', tick: 5, knownEntityUpdates },
 } as any )
 
-describe('SemanticIntegrator — facet knownEntityUpdates → keid-tagged beliefs (2.2b)', () => {
-  it('integrates each learned fact as a keid-tagged social belief', () => {
+describe('SemanticIntegrator — facet knownEntityUpdates → beliefs about them (2.2b)', () => {
+  it('integrates each learned fact as a social belief about them', () => {
     const si = new SemanticIntegrator()
-    const integrated: Array<{ statement: string; category: string; tags: string[] }> = []
+    const integrated: Array<{ statement: string; category: string; about?: string[] }> = []
     ;( si as any ).integrateExecutiveBelief = ( b: any ) => integrated.push( b )
 
     si.onCognitiveEvent( facetProgress( [
@@ -30,7 +30,7 @@ describe('SemanticIntegrator — facet knownEntityUpdates → keid-tagged belief
     expect( integrated ).toHaveLength( 2 )
     expect( integrated.map( b => b.statement ) ).toEqual( [ 'studies coral reefs', 'lives by the sea' ] )
     expect( integrated[0]!.category ).toBe('social_belief')
-    expect( integrated[0]!.tags ).toContain('keid:web:42')
+    expect( integrated[0]!.about ).toEqual( [ 'web:42' ] )
   } )
 
   it('records nothing for an update with no learned facts (name-only)', () => {

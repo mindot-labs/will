@@ -182,14 +182,18 @@ function _composeBeliefs(
     category: string
     evidence: 'single_observation' | 'recurring_pattern' | 'strong_pattern'
     tags: string[]
+    about?: string[]
     bestW: number
   }
-  const byStmt = new Map<string, Agg>()
+  // By what is said AND of whom: the same words about two people are two beliefs.
+  const byStmt = new Map<string, Agg & { statement: string }>()
 
   for( let i = 0; i < neighbors.length; i++ ){
     const w = weights[ i ] ?? 0
     for( const b of neighbors[ i ]!.pattern.output.newBeliefs ?? [] ){
-      const cur = byStmt.get( b.statement )
+      const about = Array.isArray( b.about ) ? b.about : b.about ? [ b.about as string ] : undefined
+      const key   = JSON.stringify( [ b.statement, ...[ ...( about ?? [] ) ].sort() ] )
+      const cur   = byStmt.get( key )
       if( cur ){
         cur.weight += w
         cur.confidence += b.confidence * w
@@ -200,7 +204,9 @@ function _composeBeliefs(
           cur.tags = b.tags
         }
       } else {
-        byStmt.set( b.statement, {
+        byStmt.set( key, {
+          statement: b.statement,
+          ...( about ? { about } : {} ),
           weight: w,
           confidence: b.confidence * w,
           category: b.category,
@@ -213,13 +219,14 @@ function _composeBeliefs(
   }
 
   const result: NonNullable<ExecutiveOutputFull['newBeliefs']> = []
-  for( const [ statement, a ] of byStmt ){
+  for( const a of byStmt.values() ){
     result.push( {
-      statement,
+      statement: a.statement,
       category: a.category,
       confidence: a.weight === 0 ? 0 : a.confidence / a.weight,
       evidence: a.evidence,
       tags: [ ...a.tags ],
+      ...( a.about ? { about: [ ...a.about ] } : {} ),
     } )
   }
   return result

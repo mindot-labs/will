@@ -22,7 +22,7 @@ const stateWithEntities = () => {
   entities.set('reputation-alex', { id: 'reputation-alex', type: 'reputation',
     metadata: { keid: 'alex', name: 'Alex', trustworthiness: 0.8, cooperativeness: 0.9, reliability: 0.72, lastInteractionTick: 50 } } )
   entities.set('bond-alex', { id: 'bond-alex', type: 'attachment.bond',
-    metadata: { keid: 'alex', attachmentStrength: 0.6 } } )
+    metadata: { keid: 'alex', strength: 0.6 } } )
   // sam has no name — known, but not yet identified.
   entities.set('reputation-sam', { id: 'reputation-sam', type: 'reputation',
     metadata: { keid: 'sam', trustworthiness: 0.3, cooperativeness: 0.2, reliability: 0.4, lastInteractionTick: 10 } } )
