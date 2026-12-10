@@ -650,10 +650,6 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    * seen again and the mind was surer.
    */
   private _integrateBelief( newBelief: Belief, cause = 'created', stated = newBelief.confidence ): Belief {
-    const about = resolveSubjects( newBelief.about, this._who )
-    if( about ) newBelief.about = about
-    else delete newBelief.about
-
     const says     = SemanticIntegrator._identity( newBelief )
     const existing = this._beliefs.find( b => b.category === newBelief.category && SemanticIntegrator._identity( b ) === says )
 

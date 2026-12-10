@@ -316,6 +316,19 @@ describe('what is shown, and what is only counted', () => {
     expect( PromptFactory.computeEpistemicUncertainty( about, state ) ).toBe( PromptFactory.computeEpistemicUncertainty( world, state ) )
   } )
 
+  it('among my beliefs, the surest, the freshest and what a goal is about come first, and no one kind crowds out the rest', async () => {
+    const world = ( s: string, over: Partial<Belief> = {} ) => belief( s, { category: 'world_fact', ...over } )
+    const first = async ( held: Belief[], goals?: unknown[] ) => ( await shown( knowing(), held, { goals } ) ).context.beliefs[0]!.statement
+    expect( await first( [ world('a kiln', { confidence: 0.5 } ), world('a gate') ] ) ).toBe('a gate')
+    expect( await first( [ world('a kiln', { lastUpdatedAt: 0 } ), world('a gate') ] ) ).toBe('a gate')
+    expect( await first( [ world('a kiln'), world('a gate', { confidence: 0.5, tags: [ 'gates' ] } ) ], [ { id: 'g', description: 'd', priority: 1, progress: 0, status: 'active', tags: [ 'gates' ] } ] ) ).toBe('a gate')
+
+    const many = Array.from( { length: 20 }, ( _, i ) => world(`shelf number ${ i } holds pots`, { confidence: 0.9 } ) )
+    const { context } = await shown( knowing(), [ ...many, belief('the bell is cracked', { category: 'pattern', confidence: 0.2 } ) ] )
+    expect( context.beliefs.filter( b => b.category === 'world_fact') ).toHaveLength( 8 )
+    expect( context.beliefs.at( -1 )!.statement ).toBe('the bell is cracked')
+  } )
+
   it('a goal lifts what is known about its subject, and not about everyone', async () => {
     const held  = [ belief('repairs accordions', { about: [ TOMAS ], confidence: 0.65 } ), belief('is allergic to nuts', { about: [ MARA ] } ) ]
     const goal  = ( over: object ) => ( { id: 'g', description: 'd', priority: 0.5, progress: 0, status: 'active', tags: [ 'curiosity', 'known-entity' ], ...over } )
@@ -338,13 +351,23 @@ describe('a belief is hidden only when one in view already says it', () => {
     [ 'a number',            'the seed trays arrive at the gate on day 3 of the week', 'the seed trays arrive at the gate on day 5 of the week' ],
     [ 'one word',            'the north greenhouse heating fails when the outside temperature drops below zero', 'the south greenhouse heating fails when the outside temperature drops below zero' ],
     [ 'a word it adds',      'the pump starts in the morning', 'the pump only starts in the morning' ],
+    [ 'much that it leaves out', 'the pump starts when the tank is full and the red valve is open', 'the pump starts' ],
+    [ 'words that say little',   'I can do it', 'we would have had that' ],
   ] )('two that differ in %s are both shown', async ( _, a, b ) => {
     const prompt = await inView( belief( a, { confidence: 0.6 } ), belief( b, { confidence: 0.5 } ) )
     expect( prompt ).toContain( a )
     expect( prompt ).toContain( b )
   } )
 
+  it('the same words of another kind are both shown', async () => {
+    const { beliefs } = await shown( knowing(), [ belief('company tires me', { category: 'self_belief' } ), belief('company tires me', { id: 'p', category: 'pattern' } ) ] )
+    expect( beliefs.match( /company tires me/g ) ).toHaveLength( 2 )
+  } )
+
   it('the same words about two people are both shown', async () => {
+    const heard = await shown( knowing(), [ belief('is allergic to nuts', { about: [ 'Wren' ] } ), belief('is allergic to nuts', { about: [ 'Bram' ] } ) ] )
+    expect( heard.beliefs ).toContain('Wren: is allergic to nuts')
+    expect( heard.beliefs ).toContain('Bram: is allergic to nuts')
     const { people } = await shown( knowing( ...BOTH ), [ belief('is allergic to nuts', { about: [ MARA ] } ), belief('is allergic to nuts', { about: [ TOMAS ] } ) ] )
     expect( entryOf( people, 'Mara') ).toContain('is allergic to nuts')
     expect( entryOf( people, 'Tomas') ).toContain('is allergic to nuts')
@@ -433,8 +456,7 @@ describe('a subject follows the someone', () => {
     expect( si.getBeliefs().map( b => [ b.statement, b.about ] ) ).toEqual( [ [ 'is allergic to nuts', [ MARA ] ], [ 'plays the cello', [ MARA ] ] ] )
     const nuts = si.getBeliefs()[0]!
     expect( nuts ).toMatchObject( { supportingEpisodes: 4, lastUpdatedAt: 140, tags: [ 'food' ] } )
-    expect( nuts.history!.map( h => h.tick ) ).toEqual( [ ...nuts.history!.map( h => h.tick ) ].sort( ( a, b ) => a - b ) )
-    expect( nuts.history!.at( -1 )!.cause ).toBe('reinforced')
+    expect( nuts.history!.map( h => [ h.tick, h.cause ] ) ).toEqual( [ [ 100, 'executive' ], [ 140, 'executive' ], [ 150, 'reinforced' ] ] )
     expect( sm.getEntitiesByType('belief').map( e => e.id ).sort() ).toEqual( si.getBeliefs().map( b => b.id ).sort() )
   } )
 

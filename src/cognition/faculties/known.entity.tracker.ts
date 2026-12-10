@@ -398,10 +398,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     const before = this._facts
     this._facts  = facts
     for( const d of this._dossiers.values() )
-      if( ( before.get( d.keid ) ?? 0 ) !== ( facts.get( d.keid ) ?? 0 ) ){
+      if( ( before.get( d.keid ) ?? 0 ) !== ( facts.get( d.keid ) ?? 0 ) )
         d.resolutionConfidence = this._resolution( d )
-        touched = true
-      }
 
     // Recognition (Phase 5): two referents the Will has resolved to the *same name* are very
     // likely the same someone — fuse them. Human-mind-like: provisional (two people *can*

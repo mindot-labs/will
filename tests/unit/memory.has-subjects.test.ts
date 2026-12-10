@@ -65,6 +65,9 @@ describe('an episode is found by whom it was with', () => {
     expect( r.of( MARA ) ).toEqual( r.of('Mara') )
     expect( r.of('Tomas') ).toEqual( [ 'The bellows leak.' ] )
     expect( r.of('Wren') ).toEqual( [] )
+    // Filed under who they are as it was remembered, and saved so.
+    expect( r.memory.getAllEpisodes().map( e => e.about ) ).toEqual( [ [ MARA ], [ TOMAS ], [ MARA ] ] )
+    expect( r.sm.getEntitiesByType('episodic_memory').map( e => e.metadata!['about'] ) ).toEqual( [ [ MARA ], [ TOMAS ], [ MARA ] ] )
     expect( r.memory.getAllEpisodes().flatMap( e => e.tags ).some( t => t.startsWith('entity:') ) ).toBe( false )
   } )
 
@@ -125,7 +128,7 @@ describe('an episode is found by whom it was with', () => {
 
   it('asked for someone by name, memory answers with what happened with them first', async () => {
     const r = remembering( ...APART )
-    await r.beat( exchange('web:42', 'The ferns need water.', 10 ), exchange('web:77', 'Mara sends her regards.', 11 ) )
+    await r.beat( exchange('web:42', 'It is Mara. The ferns need water.', 10 ), exchange('web:77', 'Mara sends her regards.', 11 ) )
     const state   = { ...r.sm.snapshot(), tick: 12 } as ReadonlySimulationState
     const deps    = { workingMemory: null, goalManager: null, episodicConsolidator: r.memory, semanticIntegrator: null } as never
     const context = await buildExecutiveContext( state, deps )
