@@ -178,7 +178,7 @@ Around that sit three smaller faults of the same kind:
 > - Building the prompt's context took 905 ms at 4,000 beliefs and takes 1.1.
 >
 > `tests/unit/facts.have-subjects.test.ts` and `memory.has-subjects.test.ts` hold it,
-> reading the rendered line from a whole mind; MUTCOUNT mutations are caught.
+> reading the rendered line from a whole mind; 110 of 110 mutations are caught.
 >
 > **Two faults found beside it, fixed with it.**
 > - *How close the mind is to someone was never on their line.* The bond is saved as
