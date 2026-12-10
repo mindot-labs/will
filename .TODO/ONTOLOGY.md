@@ -1,0 +1,512 @@
+# ONTOLOGY — how a mind comes to know what kind of world it is in
+
+> **Standing:** DESIGNED · 2026-12-10 · P0–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; nothing from §4 on exists in the engine
+
+> An ontology is three questions: **what kinds of thing are there, how do they
+> stand to each other, and what do they mean to me?** Every mind answers them.
+> This document says how a Will answers them today, where it cannot, and what to
+> build so that it can do it anywhere.
+>
+> **The shape of the answer.** The engine ships no ontology of the world, and
+> never should. The host may *describe* its world; the mind *learns* it; the two
+> are kept apart and both are kept. Most of the machinery exists. What is missing
+> is small, and it is the part that joins the rest together.
+
+---
+
+## 1. What this is for
+
+A Will is a general-purpose mind. It is dropped into a greenhouse, a game, a
+home, a company or one person's phone, and it has to find its feet there the way
+a person does: learn what things are called, what they are, what goes with what,
+who to ask, and what is now its job. [[SIGNAL_BOUNDARY]] §0a puts the goal in one
+line: *drop the mind in anything and it syncs the body.* That epoch built the
+doors. This one is about what the mind **holds** once the world has come through
+them.
+
+So no host is the frame here. An organization is one world among several, and
+the design is right only if it would read the same with the organization removed.
+Four worlds are used throughout to keep it honest:
+
+| World | Kinds it deals in | What the Will is there |
+|---|---|---|
+| A greenhouse robot | bed, valve, seedling, pest | caretaker of the beds |
+| A companion on a phone | friend, plan, worry, birthday | a friend to one person |
+| An innkeeper in a game | guest, cellar, debt, rumour | keeper of the inn |
+| An organization | order, supplier, delivery, invoice | whatever post it is given |
+
+**Words are not the problem. Being only words is.** A persona can already say
+*"I look after the north beds and I answer to Ines."* The model reads it and
+often behaves well. But nothing else in the mind can see it: attention does not
+lean towards the north beds, a goal cannot point at them, a signal about a valve
+there looks like any other signal, and nothing notices when the sentence stops
+being true. A representation is the same knowledge in a form the other faculties
+can read, weigh, revise and forget.
+
+---
+
+## 2. What represents the world today
+
+More than is obvious, and all of it stays. Anything below that this document
+appears to propose again is a mistake in this document.
+
+| The question | What already answers it | Where |
+|---|---|---|
+| Who or what is this? | One dossier for anything met, held under an anchor that is not its name: familiarity, felt valence, reliability, how well it is placed | `known.entity.tracker.ts` |
+| Are these two the same? | Cautious recognition by name, `suspectedSameAs` for a doubt, and the mind's own verdict through `sameAs` | `known.entity.tracker.ts`, `social.identity.ts` |
+| Where is it found? | Handles: person → room, private or shared, last answered there. A room is a referent of its own | `social.identity.ts` |
+| What is this person like? | Mental model, reputation, bond, and empathy, all under the same anchor | `theory.of.mind.ts`, `reputation.tracker.ts`, `attachment.evaluator.ts` |
+| What have I learned about it? | Facts, stored as beliefs tagged `keid:<anchor>`, with confidence, evidence, fading and rehearsal | `commands.ts`, `integrator.ts` |
+| Do I need to know more? | A pull that rises with *familiar but unplaced*, and becomes a goal aimed at that one referent | `known.entity.tracker.ts`, `goal.manager.ts` |
+| What can be done with it? | Abilities found in the situation and bound to the someone or something in it | `affordance.synthesizer.ts` |
+| What is usual here? | Patterns and trends drawn from clusters of episodes; expectations per signal | `clustering.ts`, `generative.model.ts` |
+| What is me, and what is the world? | A closed list of the mind's own types. Everything else is world | `sense.boundary.ts` |
+| Who am I? | Persona, values, traits and style, with one writer. What the host says about the place is stored beside it, as `environment` | `identity.entity.ts` |
+
+**The relations that exist are fixed ones**: person to room, record to record
+(*same as*), goal to referent, fact to referent, act to target. Each was built
+for a mechanism that needed it, and each works. [[KNOWN_ENTITY]] had the rest in
+mind from the start. Its dossier table has a row reading *links to beliefs and
+episodes about it: the dossier is the index over scattered knowledge*. **That row
+was never built**, and most of §3 is its absence.
+
+One split here is already exactly right and is easy to miss. The persona travels
+in the artifact; `environment` does not. A woken mind takes its *character* from
+its artifact and its *surroundings* from whoever woke it (`PMALoader.load`).
+§4.6 is that split, carried through.
+
+---
+
+## 3. What it cannot do — measured
+
+Each of these was run against the real engine on 2026-12-10, with no model in the
+loop, except §3.4, where there is nothing to run and the claim is a reading of the
+code. The harness was an assembled mind (`anatomy: 'mind'`, fixed clock) or the
+single faculty named.
+
+### 3.1 Most of what it learns about anyone is lost
+
+**This one is a defect, not a gap.** Two beliefs merge when they share a category
+and at least half the tags of the shorter list (`integrator.ts`, `_shouldMerge`).
+Every fact learned about a referent carries `social`, `known-entity` and
+`keid:<id>`. So two facts about two *different* people already share two tags of
+three, and merge. The statement that arrived second is dropped, and its evidence
+is counted towards the first.
+
+| Path | Facts learned | Facts held |
+|---|---|---|
+| In a conversation (a facet) | 3 about one person, 1 about another | **1**, now with 4 supporting episodes |
+| By the master | 2 about one person, 1 about another | **1** in mind. All 3 are written to state, where the prompt does not look, and come back after a restart |
+| Ordinary beliefs, each tagged `site` | *the north gate opens at six*, *the crane is out of service* | **1** |
+
+Conversation is how a mind gets to know people, and it is the path with no second
+copy. `known.entity.facet-writepath.test.ts` replaces the merging step with a
+stub, which is why a green suite never saw it.
+
+### 3.2 A fact has no subject once it is shown
+
+The anchor survives only as a tag. It earns a fact extra weight while a goal is
+aimed at the same referent, and then the line is rendered as
+`- [social_belief] studies coral reefs (confidence: 60%)`. Nobody is named. The
+person's own line in `## People I Know` shows how the mind *feels* about them and
+how to reach them, and nothing it has learned.
+
+Around that sit three smaller faults of the same kind:
+
+- A fact about a valve is filed as a `social_belief`, and the prompt shows at most
+  eight beliefs per category. **Eight lines is everything the mind can have in
+  view about everyone and everything it knows.** The rest is reachable by recall.
+- `_resolution` counts a name and encounters and ignores facts. A mind that has
+  learned ten things about someone is no nearer to having placed them.
+- Memory uses three keys for one subject. Beliefs say `keid:<anchor>`.
+  Conversations and acts say `entity:<address>`, which nothing looks up. A percept in
+  working memory keeps the id of the *percept*, so the memory of a thing changing
+  no longer says which thing.
+
+### 3.3 There are two kinds in the universe, and the first guess is final
+
+`kind` is `sentient` or `thing`. It is decided once, from the sense a referent
+arrived through, and no code revises it. A purchase order the mind reasoned about
+before meeting it is recorded as **`sentient`**, and from then on it is offered
+everything that can be done with a person.
+
+Sentience is a real distinction, worth its own field, and the engine needs it. It
+is just not the same question as *what is this?* A valve and a rumour are both
+`thing`, and that is all the mind is able to hold about either.
+
+### 3.4 It cannot hold how two things stand to each other
+
+*Ines runs the greenhouse. This valve feeds that bed. The guest in room two owes
+the guest in room four.* Each can be written as a sentence, and the sentence is
+attached to one of the two at most. From the other end it cannot be found.
+
+### 3.5 It knows the messenger and not the message
+
+A host sends `{ delivery: 'D-9', supplier: 'Delta', status: 'late' }` from a
+source called `erp`. The data arrives whole, as it should. The dossier it forms is
+about **the source**. After six such signals the mind had one dossier, unnamed,
+rendered as `something` and counted as better known each time. It knew nothing of
+any delivery.
+
+An ability called `expedite`, described as *push a late delivery* and bound to
+objects, was then offered exactly one target: the webhook.
+
+Something the host *places* in the world fares differently and no better. It is
+perceived (*Cement delivery changed*), but its attributes are not carried and no
+dossier is made. The mind is told that something changed and not what.
+
+### 3.6 Naming things properly would break two rules that were right for people
+
+These are not faults yet. They become faults on the day §3.5 is fixed.
+
+- **Same name, same someone.** Two deliveries both called *Cement delivery*, met
+  5,000 ticks apart, were fused into one. For people that rule is careful and
+  useful. For a world full of things named after what they are, it is wrong
+  almost every time.
+- **Named, therefore never forgotten.** A thousand named things were all kept, and
+  always would be, because the forgetting rule skips anything with a name. A
+  person's name is worth keeping for good. A parcel's is not.
+
+### 3.7 Its place in the world is one string, fixed at birth
+
+`WorldProfile` is a list of ability names and a paragraph. The persona is another
+paragraph. Role, duties, who to answer to and what this place deals in can all be
+written there, and none can be pointed at, or revised by what the mind learns.
+Nor can a host change it later: no call takes a new one, and a mind resumed from
+its snapshot under a *different* profile goes on reciting the old place.
+
+The prompt does have a section called `## My Role`. It describes the
+*architecture* ("the unified cognitive core") and not the mind's place anywhere.
+
+---
+
+## 4. The design
+
+Seven decisions. Each names the rule it rests on and the check that will hold it.
+A decision whose check is not written is not done.
+
+### 4.1 The engine ships no kinds
+
+The mind's own types are a closed list; the world's are open strings. That is
+already the rule at the sense boundary, and it extends to everything here. There
+is no built-in `person`, `customer`, `order` or `device`, and no code may ask
+whether something *is* one.
+
+*Why not a starter set?* Because every starter set is somebody's world. The first
+engine branch on `order` is the moment a Will stops being a mind and becomes a
+product for whoever has orders.
+
+*Check:* two fixture worlds with nothing in common, the greenhouse and the inn,
+run through the same suite with no change under `src/`. A second test fails if a
+word from either fixture's list of kinds appears as a string literal in `src/`.
+
+### 4.2 A kind is something the mind knows
+
+A kind becomes a record the mind holds, in a new mind-own entity type, `concept`.
+A referent can be of several kinds at once, since a person is also a doctor and a
+guest, and each is held with a confidence and can be revised.
+
+```ts
+/** A KIND of thing the mind knows: its own word, or the host's. */
+interface Concept {
+  id:           string        // from the normalised name — no clock, no RNG (R2)
+  name:         string        // 'valve'
+  description?: string        // what it means, when somebody said
+  minds?:       boolean       // are these someone or something? absent = undecided
+  source:       'declared' | 'learned'
+  confidence:   number        // learned: fades as a belief does · declared: does not
+}
+
+/** Added to the dossier. `kind` stays, and keeps meaning sentience. */
+  is?: Array<{ concept: string; confidence: number; source: 'declared' | 'learned' }>
+```
+
+- **Learned in reasoning.** `knownEntityUpdates` gains `is` (*"is": "valve"*). A
+  word not held yet creates the concept. Two words are fused only when the mind
+  says they mean the same, which is the `sameAs` rule applied to kinds.
+- **Sentience becomes revisable**, as `social.identity.ts` already says it is. It
+  follows the evidence in this order: the mind's own verdict, then being heard to
+  speak, then what its kind says. A referent known only by hearsay starts
+  **undecided**, and undecided binds to no ability until it is placed.
+- **A known kind is most of knowing a thing.** `_resolution` counts the kind and
+  the facts beside the name and the encounters. Nobody has to *get to know* a
+  parcel, because they know what a parcel is. Without this, §4.4 would raise a
+  curiosity goal for every object that passes.
+
+*Why a type of its own, and not a dossier?* A dossier is something in the world,
+and the synthesizer offers acts on every one of them. A mind must never be
+offered to water the idea of a seedling.
+
+*Rests on:* [[KNOWN_ENTITY]], *a mind, not a database*. *Check:* `concept` is in
+`MIND_OWN_ENTITY_TYPES`, held by `sense.boundary.completeness.test.ts`, so a mind
+never perceives its own ideas as events. Another test takes a hearsay referent to
+undecided, then to thing, and watches which abilities are offered at each step.
+(The synthesizer already offers nothing to a kind it does not recognise.)
+
+### 4.3 Facts have subjects, and a relation is a fact with two
+
+```ts
+/** Added to a belief. */
+  about?:    string[]   // anchors or concept ids · absent = the world at large
+  relation?: string     // how about[0] stands to about[1], in the mind's word
+```
+
+**The sentence stays the belief. The structure is only its index.** If the index
+is wrong, the mind has misfiled something it still knows. If the structure were
+the truth, every sentence that did not fit it would be lost, which is the mistake
+[[LOSSLESS]] spent an epoch undoing.
+
+What this buys without any new machinery: a relation has confidence, evidence,
+history, fading, rehearsal and a place in the artifact, because a belief has all
+of them. *Ines runs the greenhouse* can be doubted, reinforced and forgotten. A
+belief about a **kind** (*valves here stick when it is cold*) is the same record
+with a concept as its subject.
+
+- **Rendering.** What the mind knows about a referent is shown on that referent's
+  line, bounded, with the count of what is not shown and recall for the rest.
+  Wherever else a fact appears, it names its subject.
+- **Merging.** Two beliefs with different subjects never merge. With the same
+  subject, the *text* has to agree. Shared tags alone are never enough.
+- **One key.** Conversations, acts, percepts in working memory, and the episodes
+  made from them all carry `about`, resolved to the anchor. Then *what happened
+  with this valve* is a question memory can answer, and [[KNOWN_ENTITY]]'s
+  unbuilt row is built.
+
+*Rests on:* the same rule, *not a database*. A triple store would hold relations
+more neatly, outside everything that makes a belief a belief. *Check:* the tests
+drive the real integrator end to end and read the **rendered line**, because a
+helper-level test let this exact value fall once already.
+
+### 4.4 A signal can say what it is about
+
+```ts
+/** Added to the base of every sensory input. */
+  about?: Array<{
+    id:    string     // the host's own id, namespaced as handles are: 'erp:D-9'
+    is?:   string     // its kind, in the host's word
+    name?: string
+    as?:   string     // the part it plays in this signal: 'supplier'
+  }>
+```
+
+Optional, and absent means exactly today's behaviour. When present, each referent
+gets its dossier through the anchors that exist. The channel keeps its own, since
+whether a source is reliable is worth knowing.
+
+A host-placed entity needs no new field: its id is the referent, its type is the
+kind, and its attributes are the data. Exteroception carries all three.
+
+The host is still never asked to explain, only to say what it already knows: which
+thing this is. Pulling that out of the payload for it would mean the engine
+guessing at field names, and [[SIGNAL_BOUNDARY]] is clear on which side of the
+line meaning belongs.
+
+Two rules from §3.6 change **in the same step**, not after it:
+
+- **An id in `about` is an identity the host vouches for.** Two of them never fuse
+  by name; only the mind's own `sameAs` can join them. A speaker's handle stays
+  what it was, an address, and recognition for people is unchanged.
+- **A name given by a host does not make a thing unforgettable.** What does is the
+  mind having some reason to keep it: a bond, a fact learned, a goal, a part in
+  its position. Otherwise it fades like any blip. What it *taught* remains, in
+  beliefs about its kind.
+
+And an ability may say which kinds it is for, which answers [[ORGANS]] §7's first
+question:
+
+```ts
+{ name: 'expedite', description: 'Push a late delivery', binds: 'object', of: [ 'delivery' ] }
+```
+
+*Check:* the measurement of §3.5 becomes the test. Six signals give six dossiers,
+and `expedite` is offered on the deliveries and never on the webhook. Beside it, a
+volume test passes 10,000 named things through and asserts what is still held.
+**A name is data.** `name`, `is` and `as` can come from strangers, so they render
+on one line with breaks removed, and a test proves that a name cannot open a
+section of the prompt.
+
+### 4.5 Declared and learned are never mixed
+
+The host may say how its world is. The mind may find it otherwise. **Neither ever
+overwrites the other.**
+
+- A declaration is held as a declaration. It does not fade, and the mind cannot
+  edit it.
+- A learned belief belongs to the mind. No declaration can change or delete it.
+- When they disagree, both are shown as what they are: *I was told the north gate
+  opens at six. I have found it shut at six three times.*
+
+That last line is the point of the whole design. A record that only ever agrees
+with its source adds nothing to the source. The gap between what a place says
+about itself and what a mind has found there is the most useful thing that mind
+can bring back, in a greenhouse as much as in a company. So there is **one map of
+what exists, and never one set of beliefs about it.**
+
+*Check:* the two are separate types with separate writers, and a test fails if
+either writer can reach the other's records.
+
+### 4.6 A position is held, not been
+
+A person who changes jobs is the same person somewhere else. So the mind's place
+in a world is neither its persona nor a goal. It is a thing of its own.
+
+```ts
+interface Position {
+  as:          string                                      // 'caretaker' · 'friend' · 'innkeeper'
+  where?:      string
+  answersFor?: Array<{ what: string; about?: string[] }>   // kinds or referents
+  answersTo?:  string[]                                    // referents
+  source:      'declared' | 'learned'
+}
+```
+
+| | Persona | Position | Goal |
+|---|---|---|---|
+| Answers | who I am | what I am *here* | what I am after now |
+| Ends | never | when I leave, or it is withdrawn | when it is met |
+| Travels in the artifact | yes | no. It becomes a memory: *I used to keep the north beds* | yes |
+
+What makes it a representation is that three faculties read it:
+
+1. **Attention.** A percept about something I answer for weighs more. A goal already
+   does this for the *acts* aimed at its target and the *beliefs* that share its
+   tag. A position does it for what is *noticed*. Bounded, and it competes like
+   everything else.
+2. **Goals.** A mind with none, which today has only its persona's prose to draw
+   from, has its duties. A duty raises goals and is never finished by one.
+3. **The prompt.** `## My Place Here`, in the first person. The present
+   `## My Role` is renamed to what it describes, so the mind is not told two
+   things under one word.
+
+**A position is never a permission.** What a Will may do is decided where it is
+enforced now: the grants and the policy arbiter. A position tells the mind what is
+*its to do*, never what it is *allowed* to do, and no sentence in one can widen
+the other.
+
+**It can be learned as well as given.** *People here come to me when a pump
+fails.* Anyone's real role drifts from their title, and a mind that can notice
+that has understood its place better than its description did. A mind may also
+hold several positions, or none, and none is not a fault.
+
+*Rests on:* the persona/environment split in `identity.entity.ts`, and *build the
+cog, not the behaviour*: nothing here dispatches work. *Check:* a position
+claiming it may spend money changes no verdict. A wake under a new host carries
+the old position as a memory and never as a claim.
+
+### 4.7 One door to describe a world
+
+```ts
+interface WorldDescription {
+  context?:  string        // prose about the place: what a profile's `context` is today
+  kinds?:    Array<{ name: string; description?: string; minds?: boolean
+                     relations?: Array<{ name: string; to: string; description?: string }> }>
+  position?: Position
+}
+```
+
+Given at creation or at any time after, always by **merge**: a kind not mentioned
+is a kind not changed, and withdrawing one is said outright. On a resume or a
+wake, what is *declared* comes from the host that is there now, as the name
+already does, and what is *learned* comes with the mind. A `WorldProfile`
+becomes a description plus its abilities, so the five built-in ones stay valid as
+they are. That is this document's half of [[ORGANS]] §7's ninth question. The old
+world hook in `src/types.ts`, whose `attachWorld` has been a no-op for some time,
+is removed in the same step, so that there is one door and not a door beside a
+painting of one.
+
+**Every field is optional and an empty description is a good one.** A mind told
+nothing learns its world from scratch, as it does now. Describing a world shortens
+the first week. It must never become the price of entry.
+
+*Check:* the portability test of [[SIGNAL_BOUNDARY]] §0a, extended. An engineer
+describes a world it has never seen, reading only this contract and one example.
+And a mind resumed under a different description speaks of the new place (§3.7).
+
+---
+
+## 5. How it meets the world, in both directions
+
+**Outward**, a Will puts its understanding to use in three places: the acts it
+finds (an ability offered on the right kind of thing, and not on the envelope it
+came in), the way it speaks (*the north valve*, not *something*), and the goals it
+forms about particular things.
+
+**Inward**, the same structure holds the mind itself. `agent-self` can be one end
+of a relation (*I keep the north beds*, *Ines showed me how*), and it never gets a
+dossier, because the self-model is its dossier. Where it stands in the world is
+then the same sort of knowledge as how anything else stands in it. That is what
+lets it ask whether it is still true.
+
+**Back to the host**, read-only: the kinds it holds, the relations it has found,
+how sure it is, and where it disagrees with what it was told. A host can look at
+that. It can never write to it.
+
+---
+
+## 6. Phases
+
+Each lands alone, leaves the suite green, and is useful if the next never comes.
+
+| Phase | What | Done when |
+|---|---|---|
+| **P0** | **The merge defect (§3.1).** Beliefs merge on what they say, never on tags alone, and never across `keid:` tags | 4 facts in, 4 held, on both paths, through the real integrator. A fact told twice still reinforces. Belief count and prompt size compared before and after on a replayed run |
+| **P1** | **Facts with subjects (§4.3).** `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
+| **P2** | **Kinds and relations (§4.2, §4.3).** `concept`, `is`, `relation`, revisable sentience | Both fixture worlds learn kinds from scratch, with nothing declared |
+| **P3** | **Signals about things (§4.4)**, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
+| **P4** | **The door and the position (§4.5, §4.6, §4.7)** | Both worlds described. A position changed while running. One worked example |
+| **P5** | **The view back to the host (§5)** | A host reads a disagreement between its record and the mind |
+
+P0 depends on nothing here and should not wait for agreement on the rest. P3 must
+not ship before P2: without kinds, every object that passes becomes something to
+be curious about.
+
+A host that already keeps a registry of its own kinds is served by P3 and P4. It
+generates its description from that registry and names its ids in `about`. It needs
+nothing more from the engine, and the engine needs to know nothing about it.
+
+---
+
+## 7. What must not be built
+
+- **A vocabulary in the engine** (§4.1).
+- **A graph store.** A second home for knowledge, outside fading, evidence and
+  rehearsal, would be the one nobody's mind lives in.
+- **Relations written from co-occurrence.** Two things in one signal are two
+  things in one signal. The mind decides what joins them. `as` is shown to it and
+  is not turned into a belief.
+- **A payload reader** that guesses which field is the id.
+- **A declaration that corrects a belief**, or a belief that edits a declaration.
+- **A position that grants anything.**
+- **The whole map in the prompt.** Kinds are shown when something in view is of
+  that kind. The rest is a recall away.
+
+---
+
+## 8. Open questions
+
+1. **Does a fact fade with its subject?** Beliefs fade at one rate, and
+   [[KNOWN_ENTITY]]'s doctrine is that what matters fades more slowly. A bond
+   could slow the facts beneath it. To be measured after P1, not guessed before.
+2. **How much should a position weigh in attention?** Enough to lean, not enough
+   to blind. The number is measured on a run, never picked.
+3. **Who told me?** A fact with a subject can also carry its source, and then a
+   mind can see that what it knows about one person came from another in
+   confidence. That is worth having. Whether it belongs on the belief or on the
+   episode behind it is undecided.
+4. **When should an episode cluster suggest a kind?** `SemanticClustering` already
+   finds groups and describes them. Letting it *propose* a concept for the mind to
+   accept is natural, and it waits until learned kinds exist to compare with.
+5. **What does one Will owe another about kinds?** Two Wills in one place may use
+   one word for two things. Nothing here settles that, and P5 is where it would
+   first be seen.
+
+---
+
+## 9. Related
+
+[[KNOWN_ENTITY]] (the node this completes) · [[SIGNAL_BOUNDARY]] (the doors, and
+the portability test) · [[ORGANS]] §7 (two of its questions are answered here) ·
+[[LOSSLESS]] (why the sentence stays the truth) · [[DISCORD_SURFACE]] (places as
+referents, live) · [[PLANNING_AS_PRIOR]] (why a duty biases and never dispatches)
+· [[EXAFFERENCE]] (the boundary a new mind-own type must join) ·
+[[CONTAINMENT_BOUNDARY]] (what a Will may reach, which a position never says)

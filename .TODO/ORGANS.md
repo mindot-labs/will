@@ -618,7 +618,8 @@ would quietly undo the architecture:
    A tab, a file and a line item are all "non-sentient known-entities" today.
    That may flatten distinctions the synthesizer should see. Note `SchemaBinding`
    already carries a fourth, internal kind (`'percept'`), so the enum is not
-   closed on principle — only closed to hosts.
+   closed on principle — only closed to hosts. *Answered in design by
+   [[ONTOLOGY]] §4.4: `binds` stays, and an ability names the kinds it is for.*
 2. **Who owns an organ's entity lifecycle?** If a tab is an entity, something
    must retire it. [[FIELD_NOTES]] 2026-08-23 recorded 105 of 106 percepts
    immortal and entities growing 968 → 986 in one run; organs that mint entities
@@ -648,7 +649,9 @@ would quietly undo the architecture:
    *composite across organs* is different from one within an organ.
 9. **What does a world profile become** once organs exist — a list of organs, or
    a list of abilities plus the organs implied? The honest answer is probably
-   organs, which means the five built-in profiles get rewritten.
+   organs, which means the five built-in profiles get rewritten. *Half answered
+   by [[ONTOLOGY]] §4.7: a description of the world plus its abilities. Which
+   organs those imply is still open here.*
 
 ---
 
