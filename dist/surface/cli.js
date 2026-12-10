@@ -3610,6 +3610,35 @@ function anthropicWireHeaders(provider, apiKey) {
     ...provider === "anthropic" ? {} : { Authorization: `Bearer ${apiKey}` }
   };
 }
+var ENGINE_FIELDS = [
+  "model",
+  "messages",
+  "system",
+  "stream",
+  "temperature",
+  "max_tokens",
+  "max_completion_tokens",
+  "contents",
+  "systemInstruction",
+  "generationConfig"
+];
+function assertRequestFields(table) {
+  for (const [provider, models] of Object.entries(table))
+    for (const [model, fields] of Object.entries(models ?? {}))
+      for (const key of Object.keys(fields))
+        if (ENGINE_FIELDS.includes(key))
+          throw new Error(`llm.providers['${provider}'].requestFields['${model}'].${key} is written by the engine and cannot be set by a host.`);
+}
+var LLMHttpError = class extends Error {
+  constructor(label, status, body) {
+    super(`${label} ${status}: ${body}`);
+    this.status = status;
+    this.body = body;
+    this.name = "LLMHttpError";
+  }
+  status;
+  body;
+};
 function stopped(reason, ceiling) {
   if (!reason) return {};
   return reason === ceiling ? { stopReason: reason, truncated: true } : { stopReason: reason };
@@ -3674,6 +3703,9 @@ var LLMDirector = class {
   _defaultEndpoint;
   /** Routes already warned about (missing credential / bad provider) — log once. */
   _routeWarned = /* @__PURE__ */ new Set();
+  _requestFields;
+  /** Models that refused a sampling temperature, as `provider/model`. */
+  _noTemperature = /* @__PURE__ */ new Set();
   constructor(config) {
     this._willId = config.willId;
     this._model = config.model;
@@ -3690,14 +3722,22 @@ var LLMDirector = class {
     this._tokenTracker = config.tokenTracker ?? null;
     this._router = config.router ?? null;
     this._credentials = config.credentials ?? {};
-    this._defaultEndpoint = resolveEndpoint({
+    this._requestFields = config.requestFields ?? {};
+    assertRequestFields(this._requestFields);
+    this._defaultEndpoint = this._withRequestFields(resolveEndpoint({
       provider: this._provider,
       model: this._model,
       apiKey: this._apiKey,
       baseUrl: this._baseUrl ?? void 0,
       wire: config.wire,
       maxOutputTokens: this._maxOutputTokens
-    });
+    }));
+  }
+  /** The endpoint with what the host declared for its model, when it declared any. */
+  _withRequestFields(ep) {
+    const table = this._requestFields[ep.provider] ?? {};
+    const fields = table[ep.model] ?? Object.entries(table).find(([k]) => normalizeModelKey(k) === normalizeModelKey(ep.model))?.[1];
+    return fields ? { ...ep, requestFields: fields } : ep;
   }
   /**
    * The window and output ceiling of the model THIS call will be routed to —
@@ -3740,14 +3780,14 @@ var LLMDirector = class {
       return this._defaultEndpoint;
     }
     try {
-      return resolveEndpoint({
+      return this._withRequestFields(resolveEndpoint({
         provider,
         model: route.model,
         apiKey: cred.apiKey,
         baseUrl: route.baseUrl ?? cred.baseUrl,
         wire: cred.wire,
         maxOutputTokens: route.maxOutputTokens ?? this._defaultEndpoint.maxOutputTokens
-      });
+      }));
     } catch (err) {
       this._warnRouteOnce(
         `resolve:${provider}`,
@@ -3843,11 +3883,18 @@ var LLMDirector = class {
       this._recordCompletion(systemPrompt, userMessage, tick, result2, Date.now() - start, true, ep);
       return result2;
     }
-    const result = await this._chainingFailure(systemPrompt, userMessage, tick, start, ep, () => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, temperature) : (async () => {
-      const r = await this._callProvider(ep, systemPrompt, userMessage, temperature);
-      onChunk(r.text);
-      return r;
-    })());
+    const result = await this._chainingFailure(
+      systemPrompt,
+      userMessage,
+      tick,
+      start,
+      ep,
+      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, onChunk, t) : (async () => {
+        const r = await this._callProvider(ep, systemPrompt, userMessage, t);
+        onChunk(r.text);
+        return r;
+      })())
+    );
     this._track(result, meta3, tick, Date.now() - start, this._estPromptTokens(systemPrompt, userMessage), ep);
     this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - start, false, ep);
     return result;
@@ -3863,6 +3910,8 @@ var LLMDirector = class {
       logger.warn(
         `[llm] OUTPUT CUT \u2014 ${meta3.function} on ${ep.provider}/${ep.model} stopped at maxOutputTokens=${ep.maxOutputTokens} (${result.outputTok} out, stop "${result.stopReason}"). The response is incomplete.`
       );
+    if (result.stopReason === "refusal")
+      logger.warn(`[llm] REFUSED \u2014 ${meta3.function} on ${ep.provider}/${ep.model} was declined by the provider's safety check.`);
     this._tokenTracker?.recordUsage({
       // The endpoint that actually served this call — routed or default.
       // Pricing must follow the real model, or routed spend is attributed
@@ -3912,6 +3961,7 @@ var LLMDirector = class {
       provider: ep.provider,
       model: ep.model,
       maxOutputTokens: ep.maxOutputTokens,
+      ...ep.requestFields ? { requestFields: ep.requestFields } : {},
       systemPrompt,
       userMessage,
       text: result.text,
@@ -4018,6 +4068,7 @@ var LLMDirector = class {
         method: "POST",
         headers: anthropicWireHeaders(ep.provider, ep.apiKey),
         body: JSON.stringify({
+          ...ep.requestFields,
           model: ep.model,
           max_tokens: ep.maxOutputTokens,
           ...temperature !== void 0 ? { temperature } : {},
@@ -4035,7 +4086,7 @@ var LLMDirector = class {
     }
     if (!res.ok) {
       clearTimeout(timer);
-      throw new Error(`Anthropic stream ${res.status}: ${await res.text()}`);
+      throw new LLMHttpError("Anthropic stream", res.status, await res.text());
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -4104,8 +4155,8 @@ var LLMDirector = class {
       return result2;
     }
     const result = await this._chainingFailure(systemPrompt, userMessage, tick, llmStart, ep, () => withGate(
-      () => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, () => {
-      }, temperature) : this._callProvider(ep, systemPrompt, userMessage, temperature),
+      () => this._withTemperature(ep, temperature, (t) => ep.wire === "anthropic" ? this._callAnthropicStream(ep, systemPrompt, userMessage, () => {
+      }, t) : this._callProvider(ep, systemPrompt, userMessage, t)),
       `executive/direct:${meta3.function}`,
       // A reply to a waiting person takes the reserved lane; everything the
       // mind is doing for itself shares the general one. See `gateFor`.
@@ -4114,6 +4165,28 @@ var LLMDirector = class {
     this._track(result, meta3, tick, Date.now() - llmStart, this._estPromptTokens(systemPrompt, userMessage), ep);
     this._recordCompletion(systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, ep);
     return result;
+  }
+  /**
+   * Make a call with its temperature, or without one where the model takes none.
+   *
+   * Newer models refuse any sampling temperature with a 400, and which ones do
+   * changes with each release, so the engine keeps no list: the first refusal
+   * says so, the call is made again without it, and this model is not asked
+   * again. Nothing has been streamed by then, so no reader sees a word twice.
+   *
+   * Only the temperature is given up. Any other refusal fails the call.
+   */
+  async _withTemperature(ep, temperature, call) {
+    const id = `${ep.provider}/${ep.model}`;
+    if (temperature === void 0 || this._noTemperature.has(id)) return call();
+    try {
+      return await call(temperature);
+    } catch (err) {
+      if (!(err instanceof LLMHttpError) || err.status !== 400 || !/temperature/i.test(err.body)) throw err;
+      this._noTemperature.add(id);
+      logger.warn(`[llm] ${id} takes no sampling temperature \u2014 calling it without one`);
+      return call();
+    }
   }
   _callProvider(ep, systemPrompt, userMessage, temperature) {
     switch (ep.wire) {
@@ -4157,6 +4230,7 @@ var LLMDirector = class {
   }
   async _callAnthropic(ep, systemPrompt, userMessage, temperature) {
     const body = {
+      ...ep.requestFields,
       model: ep.model,
       max_tokens: ep.maxOutputTokens,
       ...temperature !== void 0 ? { temperature } : {},
@@ -4169,7 +4243,7 @@ var LLMDirector = class {
       body: JSON.stringify(body)
     });
     if (!res.ok)
-      throw new Error(`${ep.provider} API ${res.status}: ${await res.text()}`);
+      throw new LLMHttpError(`${ep.provider} API`, res.status, await res.text());
     const data = await res.json(), text = data.content.find((b) => b.type === "text")?.text ?? "";
     return {
       text,
@@ -4182,6 +4256,7 @@ var LLMDirector = class {
   }
   async _callOpenAI(ep, systemPrompt, userMessage, temperature) {
     const body = {
+      ...ep.requestFields,
       model: ep.model,
       max_completion_tokens: ep.maxOutputTokens,
       ...temperature !== void 0 ? { temperature } : {},
@@ -4199,7 +4274,7 @@ var LLMDirector = class {
       body: JSON.stringify(body)
     });
     if (!res.ok)
-      throw new Error(`OpenAI API ${res.status}: ${await res.text()}`);
+      throw new LLMHttpError("OpenAI API", res.status, await res.text());
     const data = await res.json(), text = data.choices[0]?.message?.content ?? "";
     return {
       text,
@@ -4210,6 +4285,7 @@ var LLMDirector = class {
   }
   async _callGoogle(ep, systemPrompt, userMessage, temperature) {
     const body = {
+      ...ep.requestFields,
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: "user", parts: [{ text: userMessage }] }],
       generationConfig: {
@@ -4229,7 +4305,7 @@ var LLMDirector = class {
       }
     );
     if (!res.ok)
-      throw new Error(`Google API ${res.status}: ${await res.text()}`);
+      throw new LLMHttpError("Google API", res.status, await res.text());
     const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
     return {
@@ -16338,7 +16414,8 @@ async function proposeCandidates(params) {
     );
     const candidates = parseIdeation(result.text).candidates;
     return candidates.length > 0 ? candidates : void 0;
-  } catch {
+  } catch (err) {
+    logger.warn(`[executive] propose pass failed, deciding without options: ${err instanceof Error ? err.message : String(err)}`);
     return void 0;
   }
 }
@@ -17692,7 +17769,9 @@ var ExecutiveEngine = class extends AsyncEngine {
       ...this._llm?.wire ? { wire: this._llm.wire } : {},
       // What fits a call — host-declared, matched per routed model (LOSSLESS P5a).
       ...this._llm?.contextWindow ? { contextWindow: this._llm.contextWindow } : {},
-      ...this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {}
+      ...this._llm?.contextWindows ? { contextWindows: this._llm.contextWindows } : {},
+      // What the host adds to each model's requests, in the provider's own words.
+      ...this._llm?.requestFields ? { requestFields: this._llm.requestFields } : {}
     });
   }
   /**
@@ -27337,6 +27416,12 @@ function mergeProviderWindows(providers) {
       if (!(model in out) && Number.isFinite(window) && window > 0) out[model] = window;
   return Object.keys(out).length > 0 ? out : void 0;
 }
+function providerRequestFields(providers) {
+  const out = {};
+  for (const [name, entry] of Object.entries(providers ?? {}))
+    if (entry?.requestFields) out[name] = entry.requestFields;
+  return Object.keys(out).length > 0 ? out : void 0;
+}
 function providerCredentials(providers) {
   const out = {};
   for (const [name, entry] of Object.entries(providers)) {
@@ -27554,10 +27639,13 @@ function _constructCognition({ simulation, willId, config, randomSeed, executive
   const executiveEngine = new ExecutiveEngine({ executiveInterval, cooldownTicks: 5, debugDir });
   executiveEngine.willId = willId;
   const roleRouter = compileRoleRouter(modelRoles);
+  const requestFields = providerRequestFields(config.llm?.providers);
+  if (requestFields) assertRequestFields(requestFields);
   executiveEngine.llm = config.llm ? {
     ...config.llm,
     ...config.llm.providers ? { credentials: providerCredentials(config.llm.providers) } : {},
     ...mergeProviderWindows(config.llm.providers) ? { contextWindows: mergeProviderWindows(config.llm.providers) } : {},
+    ...requestFields ? { requestFields } : {},
     router: chainRouters(config.llm.router, roleRouter)
   } : roleRouter ? { router: roleRouter } : null;
   executiveEngine.modelId = modelRoles.executive;
@@ -27899,6 +27987,7 @@ async function checkIdentityCoherence(input, reviewer) {
     return { ok: true, ran: false, issues: [], raw: `review failed: ${err instanceof Error ? err.message : String(err)}` };
   }
   const issues = parseIssues(text);
+  if (!issues) return { ok: true, ran: false, issues: [], raw: `review gave no verdict: ${text.slice(0, 200) || "(empty)"}` };
   return { ok: !issues.some((i) => i.severity === "error"), ran: true, issues, raw: text };
 }
 async function reviewIdentityCoherence(input, opts = {}) {
@@ -27909,7 +27998,8 @@ async function reviewIdentityCoherence(input, opts = {}) {
   const director = new LLMDirector({
     willId: opts.willId ?? "identity-coherence",
     model,
-    maxOutputTokens: 512,
+    // A ceiling, not a cost. 512 left no room for a model that thinks first.
+    maxOutputTokens: 4096,
     // Provider-agnostic key only — the old chain ended at ANTHROPIC_API_KEY,
     // so a Will pointed at another vendor would have sent it an Anthropic key.
     apiKey: process.env.WILL_LLM_API_KEY ?? "",
@@ -27925,14 +28015,14 @@ async function reviewIdentityCoherence(input, opts = {}) {
 function parseIssues(text) {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return [];
+  if (start < 0 || end <= start) return null;
   let obj;
   try {
     obj = JSON.parse(text.slice(start, end + 1));
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(obj.issues)) return [];
+  if (!Array.isArray(obj.issues)) return null;
   const out = [];
   for (const raw of obj.issues) {
     if (!raw || typeof raw !== "object") continue;
@@ -32759,7 +32849,7 @@ async function preflightLLM(anatomy) {
   const model = process.env.WILL_LLM_MODEL;
   if (!model) {
     console.error(`[will] WILL_LLM_MODEL is not set. The engine has no default model \u2014`);
-    console.error("[will] pick one for your provider (e.g. WILL_LLM_MODEL=claude-sonnet-4-5-20250929).");
+    console.error("[will] pick one for your provider (e.g. WILL_LLM_MODEL=claude-sonnet-5-5).");
     process.exit(2);
   }
   const ping = pingRequest(knownWireFor(mode) ?? "openai", base, model, key, mode);

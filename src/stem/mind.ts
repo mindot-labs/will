@@ -24,7 +24,7 @@ import { InstructionHandler } from '#cognition/instruction.handler'
 import { validateWillIdentity }  from '#stem/guards/identity.guard'
 import { OutboxWriter } from '#stem/tracts/outbox.writer'
 import { ExecutiveSummarizer } from '#llm/summarizer'
-import type { LLMProvider } from '#llm/index'
+import { assertRequestFields, type LLMProvider, type RequestFieldsTable } from '#llm/index'
 import { TableRouter, chainRouters, type ModelRouter, type RoutingRule } from '#llm/routing'
 import { resolveProfile } from '#stem/profiles/index'
 import { DefaultVectorMemoryAdapter } from '#memory/vector.adapter'
@@ -170,6 +170,14 @@ export interface WillProviderConfig {
    * conservative 128k (LOSSLESS_P5).
    */
   contextWindows?: Record<string, number>
+  /**
+   * Fields to add to every request to a model, keyed by model id (matched like
+   * `prices`), in the provider's own words: `{ 'claude-sonnet-5-5': { thinking:
+   * { type: 'between_tools' } } }`. This is where a host says how long a model
+   * thinks before it answers. A field the engine writes (the prompt, the model,
+   * the output ceiling) is refused when the Will is built.
+   */
+  requestFields?: RequestFieldsTable
 }
 
 export interface WillLLMConfig {
@@ -250,6 +258,16 @@ export function mergeProviderWindows(
   for( const entry of Object.values( providers ) )
     for( const [ model, window ] of Object.entries( entry?.contextWindows ?? {} ) )
       if( !( model in out ) && Number.isFinite( window ) && window > 0 ) out[ model ] = window
+  return Object.keys( out ).length > 0 ? out : undefined
+}
+
+/** The per-provider `requestFields`, kept by provider: two may offer one model, and take different fields. */
+export function providerRequestFields(
+  providers?: Partial<Record<LLMProvider, WillProviderConfig>>,
+): Partial<Record<string, RequestFieldsTable>> | undefined {
+  const out: Partial<Record<string, RequestFieldsTable>> = {}
+  for( const [ name, entry ] of Object.entries( providers ?? {} ) )
+    if( entry?.requestFields ) out[ name ] = entry.requestFields
   return Object.keys( out ).length > 0 ? out : undefined
 }
 
@@ -982,12 +1000,16 @@ function _constructCognition(
   // host's own router in one chain, so the engine receives a single answer to
   // "which model serves this call?" instead of two. The host's router leads:
   // that is the precedence the two mechanisms already had.
-  const roleRouter = compileRoleRouter( modelRoles )
+  const roleRouter    = compileRoleRouter( modelRoles )
+  const requestFields = providerRequestFields( config.llm?.providers )
+  // The director is built on the first thought; a host's mistake is told now.
+  if( requestFields ) assertRequestFields( requestFields )
   executiveEngine.llm    = config.llm
     ? {
         ...config.llm,
         ...( config.llm.providers ? { credentials: providerCredentials( config.llm.providers ) } : {} ),
         ...( mergeProviderWindows( config.llm.providers ) ? { contextWindows: mergeProviderWindows( config.llm.providers ) } : {} ),
+        ...( requestFields ? { requestFields } : {} ),
         router: chainRouters( config.llm.router, roleRouter ),
       }
     : ( roleRouter ? { router: roleRouter } : null )

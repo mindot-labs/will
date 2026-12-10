@@ -244,6 +244,52 @@ export interface LLMDirectorConfig {
    * so it is configuration a replay must share (prompts replay byte for byte).
    */
   contextWindows?: Record<string, number>
+  /** What the host adds to the request, by provider then model. See {@link RequestFields}. */
+  requestFields?: Partial<Record<string, RequestFieldsTable>>
+}
+
+// ── What a host adds to a request ─────────────────────────────
+
+/**
+ * Fields sent as they are in the body of every call to one model: how long it
+ * thinks before it answers, and whatever else its provider lets a caller set.
+ *
+ * They are the provider's own words, not ours, because they differ between two
+ * models of one vendor: `thinking: { type: 'between_tools' }` is the only way
+ * to switch thinking off on one Claude model and an error on every other. So
+ * they belong to the MODEL, as a price does, and follow it wherever a route or
+ * an operator's pin sends a call.
+ */
+export type RequestFields = Record<string, unknown>
+
+/** {@link RequestFields} by model id, matched as prices are: exact, then bare. */
+export type RequestFieldsTable = Record<string, RequestFields>
+
+/**
+ * The fields the engine writes itself. A host's copy would replace the prompt,
+ * the routed model or the ceiling the context window was measured against, so
+ * it is refused when the Will is built, not on its first call.
+ */
+const ENGINE_FIELDS = [
+  'model', 'messages', 'system', 'stream', 'temperature', 'max_tokens', 'max_completion_tokens',
+  'contents', 'systemInstruction', 'generationConfig',
+]
+
+/** Throws when a host's table names a field the engine writes. */
+export function assertRequestFields( table: Partial<Record<string, RequestFieldsTable>> ): void {
+  for( const [ provider, models ] of Object.entries( table ) )
+    for( const [ model, fields ] of Object.entries( models ?? {} ) )
+      for( const key of Object.keys( fields ) )
+        if( ENGINE_FIELDS.includes( key ) )
+          throw new Error(`llm.providers['${ provider }'].requestFields['${ model }'].${ key } is written by the engine and cannot be set by a host.`)
+}
+
+/** A provider answered with an HTTP error. `status` and `body` are what it sent. */
+export class LLMHttpError extends Error {
+  constructor( label: string, readonly status: number, readonly body: string ){
+    super(`${ label } ${ status }: ${ body }`)
+    this.name = 'LLMHttpError'
+  }
 }
 
 /**
@@ -268,6 +314,8 @@ export interface CallEndpoint {
   apiKey:          string
   baseUrl:         string
   maxOutputTokens: number
+  /** The host's additions for this model. Absent when it declared none. */
+  requestFields?:  RequestFields
 }
 
 // ── LLM call result ──────────────────────────────────────────
@@ -474,6 +522,9 @@ export class LLMDirector {
   private _defaultEndpoint: CallEndpoint
   /** Routes already warned about (missing credential / bad provider) — log once. */
   private _routeWarned = new Set<string>()
+  private _requestFields: Partial<Record<string, RequestFieldsTable>>
+  /** Models that refused a sampling temperature, as `provider/model`. */
+  private _noTemperature = new Set<string>()
 
   constructor( config: LLMDirectorConfig ) {
     this._willId = config.willId
@@ -491,14 +542,24 @@ export class LLMDirector {
     this._tokenTracker = config.tokenTracker ?? null
     this._router = config.router ?? null
     this._credentials = config.credentials ?? {}
-    this._defaultEndpoint = resolveEndpoint( {
+    this._requestFields = config.requestFields ?? {}
+    assertRequestFields( this._requestFields )
+    this._defaultEndpoint = this._withRequestFields( resolveEndpoint( {
       provider:        this._provider,
       model:           this._model,
       apiKey:          this._apiKey,
       baseUrl:         this._baseUrl ?? undefined,
       wire:            config.wire,
       maxOutputTokens: this._maxOutputTokens,
-    } )
+    } ) )
+  }
+
+  /** The endpoint with what the host declared for its model, when it declared any. */
+  private _withRequestFields( ep: CallEndpoint ): CallEndpoint {
+    const table  = this._requestFields[ ep.provider ] ?? {}
+    const fields = table[ ep.model ]
+      ?? Object.entries( table ).find( ( [ k ] ) => normalizeModelKey( k ) === normalizeModelKey( ep.model ) )?.[1]
+    return fields ? { ...ep, requestFields: fields } : ep
   }
 
   /**
@@ -551,14 +612,14 @@ export class LLMDirector {
     }
 
     try {
-      return resolveEndpoint( {
+      return this._withRequestFields( resolveEndpoint( {
         provider,
         model:           route.model,
         apiKey:          cred.apiKey,
         baseUrl:         route.baseUrl ?? cred.baseUrl,
         wire:            cred.wire,
         maxOutputTokens: route.maxOutputTokens ?? this._defaultEndpoint.maxOutputTokens,
-      } )
+      } ) )
     }
     catch( err ){
       // An undeclared wire or base URL for a routed provider is a config gap,
@@ -699,14 +760,15 @@ export class LLMDirector {
       return result
     }
 
-    const result = await this._chainingFailure( systemPrompt, userMessage, tick, start, ep, () => ep.wire === 'anthropic'
-      ? this._callAnthropicStream( ep, systemPrompt, userMessage, onChunk, temperature )
-      : ( async () => {
-          // Other providers: fall back to regular call, emit whole response as one chunk
-          const r = await this._callProvider( ep, systemPrompt, userMessage, temperature )
-          onChunk( r.text )
-          return r
-        } )() )
+    const result = await this._chainingFailure( systemPrompt, userMessage, tick, start, ep,
+      () => this._withTemperature( ep, temperature, t => ep.wire === 'anthropic'
+        ? this._callAnthropicStream( ep, systemPrompt, userMessage, onChunk, t )
+        : ( async () => {
+            // Other providers: fall back to regular call, emit whole response as one chunk
+            const r = await this._callProvider( ep, systemPrompt, userMessage, t )
+            onChunk( r.text )
+            return r
+          } )() ) )
 
     // Token tracking lives here too: streamed calls (conversation facets, the
     // master when broadcasting) previously bypassed the tracker entirely, so all
@@ -731,6 +793,8 @@ export class LLMDirector {
         `maxOutputTokens=${ ep.maxOutputTokens } (${ result.outputTok } out, stop "${ result.stopReason }"). ` +
         `The response is incomplete.`
       )
+    if( result.stopReason === 'refusal')
+      logger.warn(`[llm] REFUSED — ${ meta.function } on ${ ep.provider }/${ ep.model } was declined by the provider's safety check.`)
     this._tokenTracker?.recordUsage({
       // The endpoint that actually served this call — routed or default.
       // Pricing must follow the real model, or routed spend is attributed
@@ -792,6 +856,7 @@ export class LLMDirector {
       provider:        ep.provider,
       model:           ep.model,
       maxOutputTokens: ep.maxOutputTokens,
+      ...( ep.requestFields ? { requestFields: ep.requestFields } : {} ),
       systemPrompt,
       userMessage,
       text:            result.text,
@@ -911,6 +976,7 @@ export class LLMDirector {
         method: 'POST',
         headers: anthropicWireHeaders( ep.provider, ep.apiKey ),
         body: JSON.stringify({
+          ...ep.requestFields,
           model:      ep.model,
           max_tokens: ep.maxOutputTokens,
           ...( temperature !== undefined ? { temperature } : {} ),
@@ -930,7 +996,7 @@ export class LLMDirector {
 
     if( !res.ok ){
       clearTimeout( timer )
-      throw new Error(`Anthropic stream ${res.status}: ${await res.text()}`)
+      throw new LLMHttpError('Anthropic stream', res.status, await res.text() )
     }
 
     const reader  = res.body!.getReader()
@@ -1051,9 +1117,9 @@ export class LLMDirector {
     // accumulated text; live token chunks go through callStream(). Other
     // providers keep the whole-request deadline.
     const result = await this._chainingFailure( systemPrompt, userMessage, tick, llmStart, ep, () => withGate(
-      () => ep.wire === 'anthropic'
-        ? this._callAnthropicStream( ep, systemPrompt, userMessage, () => {}, temperature )
-        : this._callProvider( ep, systemPrompt, userMessage, temperature ),
+      () => this._withTemperature( ep, temperature, t => ep.wire === 'anthropic'
+        ? this._callAnthropicStream( ep, systemPrompt, userMessage, () => {}, t )
+        : this._callProvider( ep, systemPrompt, userMessage, t ) ),
       `executive/direct:${ meta.function }`,
       // A reply to a waiting person takes the reserved lane; everything the
       // mind is doing for itself shares the general one. See `gateFor`.
@@ -1066,6 +1132,32 @@ export class LLMDirector {
 
     this._recordCompletion( systemPrompt, userMessage, tick, result, Date.now() - llmStart, false, ep )
     return result
+  }
+
+  /**
+   * Make a call with its temperature, or without one where the model takes none.
+   *
+   * Newer models refuse any sampling temperature with a 400, and which ones do
+   * changes with each release, so the engine keeps no list: the first refusal
+   * says so, the call is made again without it, and this model is not asked
+   * again. Nothing has been streamed by then, so no reader sees a word twice.
+   *
+   * Only the temperature is given up. Any other refusal fails the call.
+   */
+  private async _withTemperature(
+    ep: CallEndpoint, temperature: number | undefined,
+    call: ( temperature?: number ) => Promise<LLMCallResult>,
+  ): Promise<LLMCallResult> {
+    const id = `${ ep.provider }/${ ep.model }`
+    if( temperature === undefined || this._noTemperature.has( id ) ) return call()
+
+    try { return await call( temperature ) }
+    catch( err ){
+      if( !( err instanceof LLMHttpError ) || err.status !== 400 || !/temperature/i.test( err.body ) ) throw err
+      this._noTemperature.add( id )
+      logger.warn(`[llm] ${ id } takes no sampling temperature — calling it without one`)
+      return call()
+    }
   }
 
   private _callProvider(
@@ -1115,6 +1207,7 @@ export class LLMDirector {
 
   private async _callAnthropic( ep: CallEndpoint, systemPrompt: string, userMessage: string, temperature?: number ): Promise<LLMCallResult> {
     const body = {
+      ...ep.requestFields,
       model: ep.model,
       max_tokens: ep.maxOutputTokens,
       ...( temperature !== undefined ? { temperature } : {} ),
@@ -1129,7 +1222,7 @@ export class LLMDirector {
     })
 
     if( !res.ok )
-      throw new Error(`${ep.provider} API ${res.status}: ${await res.text()}`)
+      throw new LLMHttpError(`${ep.provider} API`, res.status, await res.text() )
 
     const
     data = await res.json() as {
@@ -1151,6 +1244,7 @@ export class LLMDirector {
 
   private async _callOpenAI( ep: CallEndpoint, systemPrompt: string, userMessage: string, temperature?: number ): Promise<LLMCallResult> {
     const body = {
+      ...ep.requestFields,
       model: ep.model,
       max_completion_tokens: ep.maxOutputTokens,
       ...( temperature !== undefined ? { temperature } : {} ),
@@ -1170,7 +1264,7 @@ export class LLMDirector {
     })
 
     if( !res.ok )
-      throw new Error(`OpenAI API ${res.status}: ${await res.text()}`)
+      throw new LLMHttpError('OpenAI API', res.status, await res.text() )
 
     const
     data = await res.json() as {
@@ -1191,6 +1285,7 @@ export class LLMDirector {
     // Gemini carries the system prompt in a dedicated `systemInstruction`
     // field and the conversation in `contents`.
     const body = {
+      ...ep.requestFields,
       systemInstruction: { parts: [ { text: systemPrompt } ] },
       contents:          [ { role: 'user', parts: [ { text: userMessage } ] } ],
       generationConfig:  {
@@ -1212,7 +1307,7 @@ export class LLMDirector {
     )
 
     if( !res.ok )
-      throw new Error(`Google API ${res.status}: ${await res.text()}`)
+      throw new LLMHttpError('Google API', res.status, await res.text() )
 
     const data = await res.json() as {
       candidates?:   Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>

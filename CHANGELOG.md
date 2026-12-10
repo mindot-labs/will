@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A host says what to add to a model's requests.** `llm.providers.<name>
+  .requestFields`, by model id, in the provider's own words: how long it thinks
+  before it answers, most of all. They follow the model, not the Will, because
+  one Claude model's way of switching thinking off is an error on every other.
+  They are on the completion's record. A field the engine writes is refused when
+  the Will is built.
+- **A model that takes no temperature still deliberates.** Newer models (Claude
+  since Opus 4.7) refuse any sampling temperature, and the propose pass sends
+  one. The refusal was swallowed, so on those models a Will never had options to
+  weigh and nothing said so. The engine now learns it from the first refusal and
+  calls without one, and a propose pass that fails is logged. On those models
+  the `creativity` trait no longer widens the options; the prompt still asks
+  for them.
+- **A persona review with no verdict is not a clean one.** An answer that was
+  empty, cut short or refused counted as a review that found nothing. It now
+  reports `ran: false`, and its ceiling leaves room for a model that thinks.
+- **A provider's safety refusal is logged**, where it was an empty answer.
+
 - **What the mind learned is what it holds.** Two beliefs were merged when they
   shared a category and half their tags, whatever they said. Every fact about
   anyone carries the same two tags, so four facts about two people were held as
