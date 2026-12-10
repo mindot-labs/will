@@ -1,6 +1,6 @@
 # ONTOLOGY — how a mind comes to know what kind of world it is in
 
-> **Standing:** DESIGNED · 2026-12-10 · P0 landed, P1–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; §3.1 is fixed, and nothing else from §4 on exists in the engine
+> **Standing:** DESIGNED · 2026-12-10 · P0 and P1 landed, P2–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there; §3.1 and §3.2 are fixed, and of §4 only the `about` of §4.3 exists in the engine
 
 > An ontology is three questions: **what kinds of thing are there, how do they
 > stand to each other, and what do they mean to me?** Every mind answers them.
@@ -56,7 +56,7 @@ appears to propose again is a mistake in this document.
 | Are these two the same? | Cautious recognition by name, `suspectedSameAs` for a doubt, and the mind's own verdict through `sameAs` | `known.entity.tracker.ts`, `social.identity.ts` |
 | Where is it found? | Handles: person → room, private or shared, last answered there. A room is a referent of its own | `social.identity.ts` |
 | What is this person like? | Mental model, reputation, bond, and empathy, all under the same anchor | `theory.of.mind.ts`, `reputation.tracker.ts`, `attachment.evaluator.ts` |
-| What have I learned about it? | Facts, stored as beliefs tagged `keid:<anchor>`, with confidence, evidence, fading and rehearsal | `commands.ts`, `integrator.ts` |
+| What have I learned about it? | Facts, stored as beliefs `about` an anchor, with confidence, evidence, fading and rehearsal | `commands.ts`, `integrator.ts` |
 | Do I need to know more? | A pull that rises with *familiar but unplaced*, and becomes a goal aimed at that one referent | `known.entity.tracker.ts`, `goal.manager.ts` |
 | What can be done with it? | Abilities found in the situation and bound to the someone or something in it | `affordance.synthesizer.ts` |
 | What is usual here? | Patterns and trends drawn from clusters of episodes; expectations per signal | `clustering.ts`, `generative.model.ts` |
@@ -68,7 +68,7 @@ appears to propose again is a mistake in this document.
 for a mechanism that needed it, and each works. [[KNOWN_ENTITY]] had the rest in
 mind from the start. Its dossier table has a row reading *links to beliefs and
 episodes about it: the dossier is the index over scattered knowledge*. **That row
-was never built**, and most of §3 is its absence.
+was never built**, and most of §3 is its absence. (P1 built it: §3.2, §4.3.)
 
 One split here is already exactly right and is easy to miss. The persona travels
 in the artifact; `environment` does not. A woken mind takes its *character* from
@@ -167,6 +167,26 @@ Around that sit three smaller faults of the same kind:
   Conversations and acts say `entity:<address>`, which nothing looks up. A percept in
   working memory keeps the id of the *percept*, so the memory of a thing changing
   no longer says which thing.
+
+> **Fixed (P1, 2026-12-10).** §4.3 says how. Measured on the same records:
+>
+> - One real mind's three old facts, in the old format, stood under two subjects and
+>   were about one person. Woken under this, all three are on that person's line.
+> - The beliefs shown did not change for any of the four minds when their logs were
+>   replayed. The one that could be woken whole had a prompt 24 characters longer: the
+>   names of two output blocks.
+> - Building the prompt's context took 905 ms at 4,000 beliefs and takes 1.6.
+>
+> `tests/unit/facts.have-subjects.test.ts` and `memory.has-subjects.test.ts` hold it,
+> reading the rendered line from a whole mind; 108 of 108 mutations are caught.
+>
+> **Two faults found beside it, fixed with it.**
+> - *How close the mind is to someone was never on their line.* The bond is saved as
+>   `strength` and was read as `attachmentStrength`, here and in `empathy.simulator.ts`,
+>   so a mind felt no more with someone close than with a stranger. The test of the
+>   line had the wrong name in its fixture.
+> - *A belief formed while reaching out to someone was lost.* That focus keeps only the
+>   words it says, and beliefs went by what the focus kept.
 
 ### 3.3 There are two kinds in the universe, and the first guess is final
 
@@ -309,16 +329,15 @@ with a concept as its subject.
 
 - **Rendering.** What the mind knows about a referent is shown on that referent's
   line, bounded, with the count of what is not shown and recall for the rest.
-  Wherever else a fact appears, it names its subject. The prompt also hides
-  near-duplicates (`context.ts`, word overlap above 0.70), and it compares neither
-  subject nor *not*: one of two people's identical facts is hidden, and so is one
-  of two that contradict each other. Both are held and can be recalled. Showing
-  subjects makes them differ, and the comparison has to know it.
+  Wherever else a fact appears, it names its subject. The prompt also hid
+  near-duplicates by word overlap (above 0.70), comparing neither subject nor *not*:
+  one of two people's identical facts was hidden, and so was one of two that
+  contradict each other. Both were held and could be recalled. Showing subjects
+  makes them differ, and the comparison has to know it.
 - **Merging** *(landed, P0)*. Two beliefs with different subjects never merge. With
   the same subject, the *text* has to agree. Shared tags alone are never enough, and
-  nor are similar words. Subjects are compared as tagged: a fact repeated after two
-  referents were found to be the same someone is held twice until `about` resolves
-  to the anchor (*One key*, below).
+  nor are similar words. A fact repeated after two referents were found to be the
+  same someone is one, because `about` resolves to the anchor (*One key*, below).
 - **One key.** Conversations, acts, percepts in working memory, and the episodes
   made from them all carry `about`, resolved to the anchor. Then *what happened
   with this valve* is a question memory can answer, and [[KNOWN_ENTITY]]'s
@@ -329,7 +348,7 @@ more neatly, outside everything that makes a belief a belief. *Check:* the tests
 drive the real integrator end to end and read the **rendered line**, because a
 helper-level test let this exact value fall once already.
 
-#### How P1 does it
+#### How P1 does it *(landed)*
 
 **The mind is one, and so is its prompt.** The executive and every facet build their
 prompt through one function, from one context; only the focus differs. Everything P1
@@ -342,8 +361,9 @@ instructions describe the `KNOWN_ENTITIES` block, and both seats' closing list o
 available blocks left it out. On a real mind's 723 executive answers it was written
 once, against 715 for self-observations, which is on the list. Conversation is how a
 mind gets to know people, and the conversation format was one of the two. The lists
-now come from the blocks the parser reads. *Check:* a block the instructions describe
-and the list omits fails a test.
+now come from the blocks the parser reads (`OUTPUT_BLOCKS`). That the missing name is
+*why* it was hardly ever written is likely and not shown: no live model was asked.
+*Check:* a block the instructions describe and the list omits fails a test.
 
 **One rule for who is meant.** `about` is resolved by `resolveKeid`, which an act's
 target already goes through: an anchor, an address, a name, and now also a private
@@ -366,18 +386,32 @@ that now say the same thing are one belief, with both their evidence.
 | A fact about anyone else | under `## My Beliefs`, beginning with their name |
 | The focus has no `beliefs` scope | the people, without the facts |
 
-**The duplicate filter** stays. On four real minds it hid 10 of 504, every one a
-rewording. It now compares only beliefs with the same subject, requires the same
-*not* and the same numbers, and measures overlap in order, so *Ines manages Mara* and
-its reverse are two. It compares against what is shown rather than everything held,
-so it costs the same at 4,000 beliefs as at 100 (it took 673 ms a cycle).
+**The duplicate filter** (`beliefs.view.ts`) hides a belief only when one in view
+already says all of it: the same category, about the same someone, its words all there
+in the same order, the same things denied, and little besides. Overlap, even measured
+in order, hid the south greenhouse behind the north one. On four real minds this hides
+3 of 504 where overlap hid 10, so a prompt may show a rewording or two more. That
+costs a line; the other mistake hides something nothing else in view has said. It
+still cannot tell when one added word changes the rest (*rarely eats here* can hide
+*eats here* in a long enough sentence), and what it hides is counted and can be asked
+for. It compares against what is shown and not everything held, so its cost stays
+small however much a mind knows.
 
 **A goal lifts what is known about its subject**, and not about everybody. Every fact
 and every curiosity goal shared one tag, so one curiosity lifted them all.
 
 **Memory.** `about` is its own field and not a tag: dreaming passes tags from one
 episode to another, and a subject must not travel that way. Asking memory for someone
-by name answers with the episodes about them first.
+by name answers with the episodes about them first. An episode is filed under who they
+are when it is remembered, and both sides are resolved again when it is asked for, so
+what happened with two records of one someone is found under either.
+
+**The artifact** carries every address that means someone. It used to carry the people
+alone, so one person met on two channels came back as two. An artifact from before has
+no addresses in it; the anchor an address would mint is tried instead.
+
+**Placing them.** A fact says as much as two meetings towards knowing who someone is.
+A nameless someone is not let go while something is known of them.
 
 **What is not done here.** A fact about somebody the mind has no record of does not
 create one; it names them where it is shown. Things in a signal get their dossiers in
@@ -556,13 +590,13 @@ Each lands alone, leaves the suite green, and is useful if the next never comes.
 | Phase | What | Done when |
 |---|---|---|
 | **P0** ✓ | **The merge defect (§3.1).** Landed 2026-12-10. Beliefs merge on what they say, never on tags alone, and never across `keid:` tags | 4 facts in, 4 held, on both paths, through the real integrator. A fact told twice still reinforces. Belief count and prompt size compared before and after on a replayed run |
-| **P1** | **Facts with subjects (§4.3).** `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
+| **P1** ✓ | **Facts with subjects (§4.3).** Landed 2026-12-10. `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
 | **P2** | **Kinds and relations (§4.2, §4.3).** `concept`, `is`, `relation`, revisable sentience | Both fixture worlds learn kinds from scratch, with nothing declared |
 | **P3** | **Signals about things (§4.4)**, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
 | **P4** | **The door and the position (§4.5, §4.6, §4.7)** | Both worlds described. A position changed while running. One worked example |
 | **P5** | **The view back to the host (§5)** | A host reads a disagreement between its record and the mind |
 
-P0 depended on nothing here and went first. P3 must
+P0 depended on nothing here and went first, then P1. P3 must
 not ship before P2: without kinds, every object that passes becomes something to
 be curious about.
 
@@ -609,8 +643,9 @@ nothing more from the engine, and the engine needs to know nothing about it.
    the sentence is the same, and real minds nearly always put it another way (2 in
    231). No measure of text can tell a paraphrase from a contradiction. The mind
    can, and it has its beliefs in view when it forms one. Letting it name the belief
-   it is repeating, as `sameAs` already does for people, is the likely answer. It
-   changes what the model is asked for, so it belongs to P1 or later.
+   it is repeating, as `sameAs` already does for people, is the likely answer. P1
+   asked the model for one thing more (whom a belief is about) and left this, so that
+   what each does can be told apart. It can go with P2 or stand alone.
 
 ---
 

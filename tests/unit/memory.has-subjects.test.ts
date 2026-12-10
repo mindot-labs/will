@@ -128,13 +128,16 @@ describe('an episode is found by whom it was with', () => {
 
   it('asked for someone by name, memory answers with what happened with them first', async () => {
     const r = remembering( ...APART )
-    await r.beat( exchange('web:42', 'It is Mara. The ferns need water.', 10 ), exchange('web:77', 'Mara sends her regards.', 11 ) )
+    // One of the two with Mara says the name, and one does not; Tomas only speaks of Mara.
+    await r.beat( exchange('web:42', 'The ferns need water.', 8 ), exchange('web:42', 'It is Mara again.', 9 ), exchange('web:77', 'Mara sends her regards.', 11 ) )
     const state   = { ...r.sm.snapshot(), tick: 12 } as ReadonlySimulationState
     const deps    = { workingMemory: null, goalManager: null, episodicConsolidator: r.memory, semanticIntegrator: null } as never
     const context = await buildExecutiveContext( state, deps )
     const [ got ] = await resolveRecall( [ { section: 'memories', query: 'mara', page: 1 } ], state, deps, context ) as Array<{ memories: { items: Array<{ content: string }>; found: number } }>
-    expect( got!.memories.items.map( m => m.content ) ).toEqual( [ expect.stringContaining('ferns'), expect.stringContaining('regards') ] )
-    expect( got!.memories.found ).toBe( 2 )                    // each once
+    const said = got!.memories.items.map( m => m.content )
+    expect( said.slice( 0, 2 ).sort() ).toEqual( [ expect.stringContaining('It is Mara'), expect.stringContaining('ferns') ] )
+    expect( said.slice( 2 ) ).toEqual( [ expect.stringContaining('regards') ] )
+    expect( got!.memories.found ).toBe( 3 )                    // each once
   } )
 } )
 

@@ -18,11 +18,13 @@
 > before a name, growing through encounters, weighting by attachment, and feeling **curious**
 > when it knows too little.
 >
-> **Two things this record says and the engine does not do (found 2026-12-10).** The
-> dossier is not yet *the index over* the beliefs and episodes about a referent: the
-> `links` row below was never built. And keid-tagged beliefs do **not** raise
-> resolution, as Phase 3.a says; only a name and encounters do. Both are taken up in
-> [[ONTOLOGY]] §3.2 and §4.3, with the merge defect that loses most learned facts (§3.1).
+> **Two things this record said and the engine did not do until 2026-12-10.** The
+> dossier was not *the index over* the beliefs and episodes about a referent: the
+> `links` row below was never built. And what was learned about someone did **not**
+> raise resolution, as Phase 3.a says; only a name and encounters did. Both came with
+> [[ONTOLOGY]] P1 (§3.2, §4.3), after P0 mended the merge that lost most learned facts
+> (§3.1). A fact is linked by its own `about`, not from the dossier, and no longer by a
+> `keid:` tag.
 >
 > Design north star: **a mind, not a database.** "I know someone" must be expressible
 > before we know their name or have seen them; thin knowledge must *pull* for more.
