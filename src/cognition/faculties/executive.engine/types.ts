@@ -37,6 +37,8 @@ export interface ExecutiveOutputFull {
     tags: string[]
     /** Whom or what it is about, named as `knownEntityUpdates.keid` is. Absent: the world at large. */
     about?: string[]
+    /** How the first of `about` stands to the second: *runs*, *feeds*, *owes*. The mind's own word. */
+    relation?: string
   }>
   introspection?: {
     explanation: string
@@ -49,12 +51,14 @@ export interface ExecutiveOutputFull {
   currentSelfView?: string
   identityUpdates?: IdentityUpdates
   /**
-   * What the Will consciously learned about the *others* it is dealing with (the analogue
-   * of identityUpdates, but about someone/something else). `keid` is who, in any way the
-   * mind can name them: a name, or an id it was shown (`resolveKeid` turns either into the
-   * anchor). `name` is a learned identifying name; `learned` are facts (→ beliefs about
-   * them, so they ride the memory pipeline); `feeling` is a felt valence toward them (a
-   * bounded nudge).
+   * What the Will consciously learned about who and what it is dealing with (the analogue
+   * of identityUpdates, but about someone/something else). `keid` is who or what, in any
+   * way the mind can name them: a name, or an id it was shown. `name` is a learned
+   * identifying name; `learned` are facts (→ beliefs about them, so they ride the memory
+   * pipeline); `feeling` is a felt valence toward them (a bounded nudge).
+   *
+   * `keid` may also be the word for a KIND the mind holds, and then every field means the
+   * same of the kind: `learned` is what is known of all of them (ONTOLOGY §4.2).
    */
   knownEntityUpdates?: Array<{
     keid:     string
@@ -73,6 +77,12 @@ export interface ExecutiveOutputFull {
      * well-established on two channels stayed two people permanently.
      */
     sameAs?:  string
+    /** What it is, in the mind's own word for the kind. A word not held yet begins the kind. */
+    is?:      string[]
+    /** A kind it was taken for, and is not: that belief is let go at once, not doubted. */
+    isNot?:   string[]
+    /** Whether it is someone (true) or something (false): a verdict, over whatever was assumed. */
+    minds?:   boolean
   }>
   newGoals?: Array<{
     description: string
@@ -312,8 +322,12 @@ export interface ExecutiveContext {
     confidence: number
     /** Who or what it is about (see Belief). */
     about?: string[]
+    /** How the first it is about stands to the second, in the mind's own word. */
+    relation?: string
     /** What its line calls them — absent when the sentence names them, or it is about no one. */
     subject?: string
+    /** The same on the line of each it is about, where that one needs no naming. By id. */
+    onLine?: Record<string, string>
   }>
   /** How many beliefs are in view nowhere: not here, and not on anyone's line. */
   beliefsOmitted: number
@@ -324,7 +338,8 @@ export interface ExecutiveContext {
    */
   outOfView?: {
     beliefs:     ExecutiveContext['beliefs']
-    people:      NonNullable<ExecutiveContext['knownEntities']>
+    known:       NonNullable<ExecutiveContext['knownEntities']>
+    kinds:       NonNullable<ExecutiveContext['kinds']>
     percepts:    ExecutiveContext['percepts']
     spokenTurns: ExecutiveContext['spokenTurns']
   }
@@ -401,17 +416,19 @@ export interface ExecutiveContext {
    * view, surfaced for reasoning. Joins theory-of-mind (what they seem to want/feel),
    * reputation (trust/cooperativeness/reliability) and attachment (closeness) per `keid`,
    * sorted by interaction recency, capped. `name` may be absent — the Will can know
-   * *someone* without yet knowing their name (provisional identity). `kind` is `sentient`
-   * for everything modelled here today; `thing` arrives with the generalised dossier.
-   * Omitted when the Will knows no one.
+   * *someone* without yet knowing their name (provisional identity). Omitted when the
+   * Will knows no one and nothing.
    */
   knownEntities?: Array<{
-    /** Where this referent is reachable, and how each place has gone. */
-    handles?: Array<{ keid: string; kind: string; answeredAgo?: number }>
+    /** Where this referent is reachable: whether others hear it there, what the place is called, and how many ticks ago they last spoke there. */
+    handles?: Array<{ keid: string; private?: boolean; place?: string; metAgo?: number }>
     /** Names of referents this one may be the same as — an unsettled identity. */
     mayBeSameAs?: string[]
     keid:            string
-    kind:            'sentient' | 'thing'
+    /** Someone (true) or something (false). Absent: not settled, and the line says so. */
+    minds?:          boolean
+    /** The kinds it is of, the surest first, by the word for each. */
+    is?:             Array<{ concept: string; name: string; confidence: number }>
     name?:           string
     intention?:      string
     emotion?:        string
@@ -421,6 +438,18 @@ export interface ExecutiveContext {
     reliability?:    number
     confidence?:     number
     /** What is known about them, the best of it first, and how much there is in all. */
+    facts?:          ExecutiveContext['beliefs']
+    factsHeld?:      number
+  }>
+  /**
+   * The kinds of thing it knows (ONTOLOGY §4.2) that something in view is of, with what is
+   * known of each. Omitted when there is nothing to say of them.
+   */
+  kinds?: Array<{
+    /** The concept. */
+    keid:            string
+    name:            string
+    minds?:          boolean
     facts?:          ExecutiveContext['beliefs']
     factsHeld?:      number
   }>
@@ -437,6 +466,9 @@ export interface ExecutiveContext {
     switchCost:      number
   }
 }
+
+/** One thing a cycle learned about someone, something, or a kind. */
+export type KnownEntityUpdate = NonNullable<ExecutiveOutputFull['knownEntityUpdates']>[number]
 
 // ── Pending message ──────────────────────────────────────────
 

@@ -37,7 +37,7 @@ import { parseResponse, buildFallbackOutput } from '#faculties/executive.engine/
 import { selectProcess, ideationTemperature, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
 import { proposeCandidates } from '#faculties/executive.engine/deliberate.reasoning'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import type { SelfAccount } from '#faculties/executive.engine/commands'
+import { publishLearned, type SelfAccount } from '#faculties/executive.engine/commands'
 import { callView, fitToBudget, estimateTokens, type CallView } from '#faculties/executive.engine/view'
 import { resolveRecall } from '#faculties/executive.engine/context'
 import type { RecallRequest } from '#faculties/executive.engine/view'
@@ -710,19 +710,10 @@ export class ExecutiveFacet {
       }
     })
 
-    // Conscious learning about others — route name/feeling to known.entity.tracker (the
-    // dossier owner) the same way the master does, so routine (un-escalated) conversation
-    // also records who/what it's dealing with. Facts ride the promoted field above.
-    if( knownEntityUpdates )
-      for( const u of knownEntityUpdates )
-        if( u.keid && u.keid !== 'agent-self' && ( u.name || u.feeling != null || u.sameAs ) )
-          this._bus.publish({
-            type: 'known.entity.learned',
-            version: 1,
-            sourceEngine: `executive-facet-${this.facetId}`,
-            salience: u.sameAs ? 0.7 : 0.5,
-            payload: { keid: u.keid, name: u.name, feeling: u.feeling, sameAs: u.sameAs }
-          })
+    // Who and what it learned about, through the same door as the master's, so a
+    // routine (un-escalated) conversation records who it is dealing with too. Facts
+    // ride the promoted field above.
+    publishLearned( this._bus, knownEntityUpdates, `executive-facet-${this.facetId}`)
 
     // Sync back to master
     const self = selfAccountOf( output )

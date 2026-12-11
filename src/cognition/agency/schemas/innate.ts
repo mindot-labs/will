@@ -193,7 +193,7 @@ export const INNATE_SCHEMAS: MotorSchema[] = [
     id:         'reach-out',
     kind:       'primitive',
     source:     'social',
-    binds:      'entity',
+    binds:      'someone',
     cost:       0.1,
     preconditions: [ { metric: 'energy.level', op: 'gt', value: 5 } ],
     baseValence: 0.2,

@@ -293,7 +293,7 @@ describe('buildStateCommands — ideomotor ability leg (executive args)', () => 
     const commands = run(
       outputWithAction( { type: 'give', reasoning: 'r', expectedOutcome: 'o', target: 'Ada' } ),
       stateWithExternalAffordance('give', [
-        { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', kind: 'sentient', name: 'Ada' } },
+        { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', minds: true, name: 'Ada' } },
       ] ),
     )
     expect( ideomotorOf( commands, 'give')?.metadata?.['targetEntityId'] ).toBe('ada')
@@ -303,7 +303,7 @@ describe('buildStateCommands — ideomotor ability leg (executive args)', () => 
     const commands = run(
       outputWithAction( { type: 'communicate', reasoning: 'r', expectedOutcome: 'o', target: 'Ada' } ),
       stateWithExternalAffordance('unrelated', [
-        { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', kind: 'sentient', name: 'Ada' } },
+        { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', minds: true, name: 'Ada' } },
       ] ),
     )
     expect( ideomotorOf( commands, 'reach-out')?.metadata?.['targetEntityId'] ).toBe('ada')
@@ -329,7 +329,7 @@ describe('buildStateCommands — a communicate action reaches the outbox', () =>
 
   const withAda = ( extra: Array<{ id: string; type: string; metadata?: Record<string, unknown> }> = [] ) =>
     stateWithExternalAffordance('unrelated', [
-      { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', kind: 'sentient', name: 'Ada' } },
+      { id: 'ke-ada', type: 'known-entity', metadata: { keid: 'ada', minds: true, name: 'Ada' } },
       ...extra,
     ] )
 

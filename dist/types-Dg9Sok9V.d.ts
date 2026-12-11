@@ -1,4 +1,4 @@
-import './will-BbDcWjHa.js';
+import './will-B3329vYe.js';
 
 /** A running connection between one Will and one platform. */
 interface ChannelBridge {

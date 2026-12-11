@@ -42,9 +42,49 @@
   in the ledger and on a `RoutingRule`).
 - **An `apiKey` may be a function**, called for every request.
 
+- **A mind learns what the things in its world are.** It had two kinds for everything,
+  person or thing, fixed at first sight by the sense it arrived through, and everything
+  only heard of was a person: a valve somebody mentioned was offered `reach-out`. Now:
+  - It says what something **is**, in its own words (`knownEntityUpdates[].is`), and can
+    take it back (`isNot`). No kind is built in. A thing can be of several, each is a
+    belief that is reinforced and fades as any other, and what is known of a kind
+    (*valves stick in the cold*) is under `## Kinds I Know` while one is in view.
+  - Whether it is **someone or something** is a question of its own, `minds`, and can be
+    open. What the mind says settles it, for one thing or for a whole kind; until then
+    whoever is heard to speak is someone, what is otherwise perceived is something, and
+    what is only heard of is neither and has nothing offered on it. An act the mind
+    itself means to do is open to it in every case.
+  - How one thing **stands** to another is a belief with a `relation`, and is read from
+    both ends: *looks after the north gate*, *Mara: opens it at six*.
+  - Only those with minds are company (`social.active_agents`). A mind among nothing but
+    instruments counted itself in company, and felt watched by them.
+  - A person's line says where they are reached, who else hears it there, what the place
+    is called, and when they last spoke there. It said `never answered me there` of
+    everyone, because nothing recorded an answer.
+  - A thing named *the main valve* was taken to be named by any sentence with a *the* in
+    it, so what was known of it was shown without saying what it was about.
+
+  **What changes for a host:** `binds: 'entity' | 'object'` is `'someone' | 'something'`;
+  the old words are read for one release more. A `known-entity` has `minds`, absent when
+  not settled, where it had `kind`. A handle has `private` where it had `kind`, `place`
+  holds the place's own id, and `lastUsedTick` and `lastAnsweredTick`, which were never
+  written, are gone. `## People I Know` is `## Who and What I Know`, and its recall
+  section `known` (`people` is still understood). `PMA_SCHEMA_VERSION` is 3: the artifact
+  has `kinds`, and `relation` on a belief. Snapshots and artifacts from before load; an
+  artifact of version 3 is not for an earlier release, which would take every place and
+  thing in it for a person. In state there is a new entity type, `concept` (`co:valve`),
+  and it is the mind's own: a host's own entity of that type is no longer perceived. A
+  `known-entity` also has `is` and `mindsBy`, and a belief's `about` can hold a `co:` id,
+  which has no dossier.
+- **One slip in an answer no longer costs the rest of it.** A list or a number where one
+  name belongs threw, and everything else that answer had learned went with it. A list
+  now says it of each.
+- **Someone known only by what is believed of them survives waking from the artifact.**
+  Its beliefs reached state a tick after the mind woke, and in that tick anyone without a
+  name whom it had met once was forgotten.
 - **A fact says whom it is about, and is found under them.** The prompt listed *is
   allergic to nuts* among the mind's beliefs and nobody was named. What is known about
-  someone now stands on their own line in `## People I Know`, the strongest first, with
+  someone now stands on their own line, the strongest first, with
   how much more there is; anywhere else a belief names its subject. Beliefs,
   conversations, acts and what was noticed all carry `about`, resolved to the same
   someone however they were referred to: an address, a name, a private thread. So

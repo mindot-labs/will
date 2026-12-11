@@ -166,7 +166,7 @@ const recallHint = ( handle: string, page: number ) =>
  * The sections a mind can reach past. Each shows its ranked first page; the rest
  * is counted, and brought back a page or a search at a time by `[RECALL]`.
  */
-export const RECALL_SECTIONS = [ 'beliefs', 'people', 'percepts', 'memories', 'self-observations', 'said', 'traits' ] as const
+export const RECALL_SECTIONS = [ 'beliefs', 'known', 'kinds', 'percepts', 'memories', 'self-observations', 'said', 'traits' ] as const
 export type RecallSection = typeof RECALL_SECTIONS[number]
 
 /** One thing she asks to have brought back: a page of a document, or of a section, or a search of one. */

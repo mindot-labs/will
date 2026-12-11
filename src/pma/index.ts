@@ -48,14 +48,19 @@ import {
   type CompetenceSnapshot,
 } from '#agency/competence.codec'
 import { mergeIdentity, composeIdentityPrompt, readPersona, IDENTITY_ENTITY_ID } from '#cognition/identity.entity'
-import { ALIAS_TYPE, readAliases, canonicalOf, resolverOf, type Handle } from '#cognition/social.identity'
-import { readSubjects } from '#faculties/semantic.engine/types'
+import {
+  ALIAS_TYPE, CONCEPT_TYPE, readAliases, canonicalOf, mindsOf, readHandles, resolverOf,
+  type Concept, type Handle, type MindsBy,
+} from '#cognition/social.identity'
+import { beliefEntity, readSubjects, subjectsOf } from '#faculties/semantic.engine/types'
 
 // ── Schema version ─────────────────────────────────────────────
 // Bump this when any field is removed or semantically changed.
 // Additive field additions do not require a bump.
 
-export const PMA_SCHEMA_VERSION = 2  // BUMPED due to new fields
+// 3: a dossier says `minds` where it said `kind` (2 and before are still read).
+
+export const PMA_SCHEMA_VERSION = 3
 
 // ── PMA types ──────────────────────────────────────────────────
 
@@ -90,6 +95,8 @@ export interface PMABelief {
   tags:               string[]
   /** Who or what it is about (see Belief). Absent in artifacts from before subjects, whose `keid:` tags say it. */
   about?:             string[]
+  /** How the first stands to the second (see Belief). */
+  relation?:          string
   /** The whole history — see BeliefHistoryEntry in semantic.engine/types.ts */
   history:            BeliefHistoryEntry[]
 }
@@ -135,6 +142,12 @@ export interface PMABehavioral {
   explorationRate?: number
   /** Impulsivity (0-1) — tendency to act without deliberation */
   impulsivity?: number
+}
+
+/** A kind of thing the Will knows. What it knows OF the kind, and what is of it, are beliefs. */
+export interface PMAKind extends Concept {
+  /** The kinds it has since found to be this one, under another word. */
+  aliases?: string[]
 }
 
 /**
@@ -194,11 +207,16 @@ export interface PMARelationshipStub {
   }
 
   // ── Known-entity dossier (the unified node — perceptual + conscious layer) ──
-  // The crystallised summary of who/what this is: kind, learned name, how familiar, how
-  // it feels, how well-resolved. The senses' encounter trail itself fades; what carries
-  // across is the *residue* — that this someone matters and roughly who they are.
+  // The crystallised summary of who/what this is: someone or something, learned name, how
+  // familiar, how it feels, how well-resolved. Its kinds are beliefs, and come with them.
+  // The senses' encounter trail itself fades; what carries across is the *residue* — that
+  // this someone matters and roughly who they are.
   dossier?: {
-    kind:                 'sentient' | 'thing'
+    /** Someone (true) or something (false). Absent: not settled. */
+    minds?:               boolean
+    mindsBy?:             MindsBy
+    /** What an artifact from before 2026-12-11 says in their place. */
+    kind?:                'sentient' | 'thing'
     name?:                string
     familiarity:          number
     valence:              number
@@ -244,6 +262,8 @@ export interface PMASnapshot {
   behavioral:        PMABehavioral
   /** Every relationship stub, most salient first */
   relationships:     PMARelationshipStub[]
+  /** Every kind of thing it knows. Omitted when it knows none. */
+  kinds?:            PMAKind[]
   /** Total episodic memory count at snapshot time (metadata only — episodes not stored) */
   episodicCount:     number
 
@@ -313,7 +333,9 @@ export class PMADistiller {
     const identity      = this._extractIdentity( state )
     const beliefs       = this._extractBeliefs( state )
     const goals         = this._extractGoals( state )
-    const relationships = this._extractRelationships( state )
+    const aliases       = this._aliasesOf( state )
+    const relationships = this._extractRelationships( state, aliases )
+    const kinds         = this._extractKinds( state, aliases )
     const episodicCount = state.metrics.get('memory.episodic_total') ?? 0
 
     const emotionalBio = this._readEmotionalBio( willId, dataDir )
@@ -340,6 +362,7 @@ export class PMADistiller {
       emotionalBaseline: emotionalBio.baseline,
       behavioral:        behavioral.fingerprint,
       relationships,
+      ...( kinds.length > 0 ? { kinds } : {} ),
       episodicCount,
       ...( persona ? { persona } : {} ),
       ...( carryCompetence ? { competence } : {} ),
@@ -495,18 +518,35 @@ export class PMADistiller {
     return goals
   }
 
-  private _extractRelationships( state: SimulationState ): PMARelationshipStub[] {
+  private _extractKinds( state: SimulationState, aliasesOf: ReadonlyMap<string, string[]> ): PMAKind[] {
+    const kinds: PMAKind[] = []
+    for( const entity of state.entities.values() ){
+      if( entity.type !== CONCEPT_TYPE ) continue
+      const { name, minds } = ( entity.metadata ?? {} ) as Partial<Concept>
+      if( !name ) continue
+      const aliases = aliasesOf.get( entity.id )
+      kinds.push({ id: entity.id, name, ...( minds === undefined ? {} : { minds } ), ...( aliases ? { aliases } : {} ) })
+    }
+    return kinds.sort( ( a, b ) => a.id < b.id ? -1 : 1 )
+  }
+
+  /** Every other address or word for a referent or a kind, by its id. */
+  private _aliasesOf( state: SimulationState ): Map<string, string[]> {
+    const table = readAliases( state.entities as never )
+    const of    = new Map<string, string[]>()
+    for( const alias of [ ...table.keys() ].sort() ){
+      const id = canonicalOf( table, alias )
+      of.set( id, [ ...( of.get( id ) ?? [] ), alias ] )
+    }
+    return of
+  }
+
+  private _extractRelationships( state: SimulationState, aliases: ReadonlyMap<string, string[]> ): PMARelationshipStub[] {
     const stubs = new Map<string, PMARelationshipStub>()
     // Tracks the tick of the digest currently held per agent, so we keep only
     // the most recent conversation.exchange episode as `lastConversationDigest`.
     const digestTick = new Map<string, number>()
     const who        = resolverOf( state.entities as never )
-    const aliases    = new Map<string, string[]>()
-    const table      = readAliases( state.entities as never )
-    for( const alias of [ ...table.keys() ].sort() ){
-      const keid = canonicalOf( table, alias )
-      aliases.set( keid, [ ...( aliases.get( keid ) ?? [] ), alias ] )
-    }
 
     for( const entity of state.entities.values() ){
       if( entity.type === 'attachment.bond'){
@@ -567,15 +607,17 @@ export class PMADistiller {
 
         const stub = stubs.get( keid ) ?? { keid }
         if( !stub.agentName && typeof m['name'] === 'string') stub.agentName = m['name'] as string
+        const minds = mindsOf( m )
         stub.dossier = {
-          kind:                 ( m['kind']                 as 'sentient' | 'thing') ?? 'sentient',
+          ...( minds === undefined ? {} : { minds } ),
+          ...( typeof m['mindsBy'] === 'string' ? { mindsBy: m['mindsBy'] as MindsBy } : {} ),
           name:                 ( m['name']                 as string | undefined ),
           familiarity:          ( m['familiarity']          as number ) ?? 0,
           valence:              ( m['valence']              as number ) ?? 0,
           reliability:          ( m['reliability']          as number ) ?? 0.5,
           encounterCount:       ( m['encounterCount']       as number ) ?? 0,
           resolutionConfidence: ( m['resolutionConfidence'] as number ) ?? 0,
-          ...( Array.isArray( m['handles'] )         ? { handles:         m['handles']         as Handle[] } : {} ),
+          ...( Array.isArray( m['handles'] )         ? { handles:         readHandles( m ) } : {} ),
           ...( Array.isArray( m['suspectedSameAs'] ) ? { suspectedSameAs: m['suspectedSameAs'] as string[] } : {} ),
           ...( aliases.has( keid ) ? { aliases: aliases.get( keid )! } : {} ),
         }
@@ -913,19 +955,22 @@ export class PMALoader {
     // integrateExecutiveBelief would merge similar stored beliefs into one
     // another (dropping ids) and re-cap confidence by evidence — both corrupt
     // the reconstruction. The live merge/decay dynamics resume once the Will ticks.
-    cognition.semanticIntegrator.restoreBeliefs(
-      pma.beliefs.filter( b => !held.has( b.id ) ).map( b => ( {
-        id:                 b.id,
-        statement:          b.statement,
-        category:           b.category as Belief['category'],
-        confidence:         b.confidence,
-        supportingEpisodes: b.supportingEpisodes,
-        lastUpdatedAt:      0,
-        tags:               b.tags,
-        ...( b.about ? { about: b.about } : {} ),
-        history:            b.history,
-      } ) )
-    )
+    const beliefs = pma.beliefs.filter( b => !held.has( b.id ) ).map( ( b ): Belief => ( {
+      id:                 b.id,
+      statement:          b.statement,
+      category:           b.category as Belief['category'],
+      confidence:         b.confidence,
+      supportingEpisodes: b.supportingEpisodes,
+      lastUpdatedAt:      0,
+      tags:               b.tags,
+      ...subjectsOf( b ),
+      history:            b.history,
+    } ) )
+    cognition.semanticIntegrator.restoreBeliefs( beliefs )
+    // And into state, where everything else reads them. They came there a tick after the
+    // mind woke, and in that tick someone it only knew by what it believed of them was
+    // forgotten, and what a kind had settled was not.
+    beliefs.forEach( b => seed( beliefEntity( b ) ) )
 
     // ── 3. Goals ──────────────────────────────────────────────
     cognition.goalManager.restoreGoals(
@@ -1003,8 +1048,24 @@ export class PMALoader {
       }, 'incoming')
     }
 
-    // ── 7. Relationship stubs ─────────────────────────────────
+    // ── 7. Who and what it knows ──────────────────────────────
     const now = Date.now()
+    const alsoKnownAs = ( canonical: string, aliases: string[] | undefined ): void => {
+      for( const alias of aliases ?? [] )
+        seed({
+          id:        `kea-${ alias }`,
+          type:      ALIAS_TYPE,
+          createdAt: now,
+          updatedAt: now,
+          metadata:  { aliasKeid: alias, canonicalKeid: canonical },
+        })
+    }
+
+    for( const { id, aliases, ...kind } of pma.kinds ?? [] ){
+      seed({ id, type: CONCEPT_TYPE, createdAt: now, updatedAt: now, metadata: kind })
+      alsoKnownAs( id, aliases )
+    }
+
     for( const rel of pma.relationships ){
       if( rel.attachment ){
         seed({
@@ -1070,8 +1131,10 @@ export class PMALoader {
       if( rel.dossier ){
         // Re-seed the ke-<keid> dossier in the format KnownEntityTracker._restoreFromState()
         // reads, so a re-embodied Will recovers its sense of *who/what* this is — the
-        // crystallised residue (kind, name, how familiar, how it feels), not the lost
-        // encounter trail. lastSeenTick resets to 0 (a fresh embodiment).
+        // crystallised residue (someone or something, name, how familiar, how it feels),
+        // not the lost encounter trail. lastSeenTick resets to 0 (a fresh embodiment), and
+        // a handle keeps none: "300 ticks ago" would be said by another clock.
+        const minds = mindsOf( rel.dossier )
         seed({
           id:        `ke-${rel.keid}`,
           type:      'known-entity',
@@ -1079,7 +1142,8 @@ export class PMALoader {
           updatedAt: now,
           metadata: {
             keid:                 rel.keid,
-            kind:                 rel.dossier.kind,
+            ...( minds === undefined ? {} : { minds } ),
+            ...( rel.dossier.mindsBy ? { mindsBy: rel.dossier.mindsBy } : {} ),
             name:                 rel.dossier.name ?? rel.agentName,
             familiarity:          rel.dossier.familiarity,
             valence:              rel.dossier.valence,
@@ -1087,18 +1151,11 @@ export class PMALoader {
             encounterCount:       rel.dossier.encounterCount,
             lastSeenTick:         0,
             resolutionConfidence: rel.dossier.resolutionConfidence,
-            ...( rel.dossier.handles         ? { handles:         rel.dossier.handles }         : {} ),
+            ...( rel.dossier.handles         ? { handles:         readHandles( rel.dossier ).map( ( { lastSeenTick: _, ...h } ) => h ) } : {} ),
             ...( rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {} ),
           },
         })
-        for( const alias of rel.dossier.aliases ?? [] )
-          seed({
-            id:        `kea-${ alias }`,
-            type:      ALIAS_TYPE,
-            createdAt: now,
-            updatedAt: now,
-            metadata:  { aliasKeid: alias, canonicalKeid: rel.keid },
-          })
+        alsoKnownAs( rel.keid, rel.dossier.aliases )
       }
 
       // ── 8. Restore conversation context ─────────────────────

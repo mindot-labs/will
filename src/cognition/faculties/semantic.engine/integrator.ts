@@ -26,10 +26,10 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { learnedBeliefs } from '#faculties/executive.engine/commands'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
-import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { subjectResolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
+import { beliefEntity, DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, IS, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
 import { SemanticClustering } from '#faculties/semantic.engine/clustering'
 import { episodeContentToText } from '#memory/vector.content'
 
@@ -254,7 +254,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
-    this._who = resolverOf( state.entities as never )
+    this._who = subjectResolverOf( state.entities as never )
     this._followSubjects( tick )
 
     const commands: StateCommands = { set: [], delete: [], metrics: [] }
@@ -308,24 +308,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       if( state.entities.has( id ) && !this._beliefs.some( b => b.id === id ) ) commands.delete!.push( id )
 
     // Persist all beliefs
-    for( const belief of this._beliefs )
-      commands.set!.push({
-        id: belief.id,
-        type: 'belief',
-        metadata: {
-          statement:          belief.statement,
-          category:           belief.category,
-          confidence:         belief.confidence,
-          supportingEpisodes: belief.supportingEpisodes,
-          lastUpdatedAt:      belief.lastUpdatedAt,
-          // Copy the arrays into state. Applied state is deep-frozen, so handing over the
-          // live reference would freeze the integrator's own working array and crash the
-          // next in-place mutation (_recordHistory push/shift on a reinforced belief).
-          tags:               [ ...belief.tags ],
-          ...( belief.about ? { about: [ ...belief.about ] } : {} ),
-          history:            [ ...( belief.history ?? [] ) ],
-        },
-      })
+    commands.set!.push( ...this._beliefs.map( beliefEntity ) )
 
     if( !commands.metrics ) commands.metrics = []
     commands.metrics.push([ 'memory.beliefs_total', this._beliefs.length ])
@@ -657,7 +640,10 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       const prev = existing.confidence
       existing.supportingEpisodes += newBelief.supportingEpisodes
       const supported = Math.max( prev, this._capConfidenceByEvidence( stated, existing.supportingEpisodes ) )
-      existing.confidence      = ( prev + Math.min( stated, supported ) ) / 2
+      // That it is not of a kind after all (`isNot`) is a verdict and not one more doubt:
+      // the mind would go on being shown, by halves, what it has said it was wrong about.
+      const takenBack          = stated === 0 && existing.relation === IS
+      existing.confidence      = takenBack ? 0 : ( prev + Math.min( stated, supported ) ) / 2
       existing.lastUpdatedAt   = Math.max( existing.lastUpdatedAt, newBelief.lastUpdatedAt )
       existing.tags            = [ ...new Set( [ ...existing.tags, ...newBelief.tags ] ) ]
       SemanticIntegrator._recordHistory( existing, newBelief.lastUpdatedAt, prev, 'reinforced')
@@ -712,6 +698,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       const now = resolveSubjects( b.about, this._who ) ?? b.about
       if( now.length === b.about.length && now.every( ( id, i ) => id === b.about![ i ] ) ) continue
       b.about = now
+      if( now.length < 2 ) delete b.relation   // the two were one: nothing stands to itself
       moved.add( b )
     }
     if( moved.size === 0 ) return

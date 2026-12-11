@@ -15,7 +15,7 @@ import { extractKnownEntities } from '#faculties/executive.engine/context'
 
 const dossier = ( keid: string, name: string, familiarity: number, encounterCount: number, lastSeenTick = 10 ) =>
   ( { id: `ke-${keid}`, type: 'known-entity',
-      metadata: { keid, kind: 'sentient', name, familiarity, valence: 0, reliability: 0.5, encounterCount, lastSeenTick, resolutionConfidence: 0.5 } } )
+      metadata: { keid, minds: true, name, familiarity, valence: 0, reliability: 0.5, encounterCount, lastSeenTick, resolutionConfidence: 0.5 } } )
 
 const percept = ( keid: string ) => ( {
   type: 'senses.audition.percept', salience: 0.6,

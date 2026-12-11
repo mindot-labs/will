@@ -7,7 +7,7 @@
  * 0.9.0 gave a shared room a dossier of its own — a place earns the same things a
  * person does, and "nobody ever answers me in here" is a fact about the ROOM. But
  * nothing could ever NAME one, so every place the mind knew was the id it was
- * reached at (`discord:1531261362838441996`). The prompt renders a `thing` with no
+ * reached at (`discord:1531261362838441996`). The prompt renders what has no mind and no
  * name as "something", so a mind deciding where to speak was choosing between two
  * opaque numbers and shown neither.
  *
@@ -64,8 +64,8 @@ describe('a room learns what it is called', () => {
     const room = byAddress( r, 'discord:c1')
     expect( room, 'a shared room must earn a dossier').toBeDefined()
     expect( ( room!['metadata'] as Any )['name'] ).toBe('#general in Mindot')
-    // Still a thing, not a someone — naming a room must not promote it to a person.
-    expect( ( room!['metadata'] as Any )['kind'] ).toBe('thing')
+    // Still something, not someone — naming a room must not give it a mind.
+    expect( ( room!['metadata'] as Any )['minds'] ).toBe( false )
   } )
 
   it('leaves the room unnamed when the channel offers no label', async () => {
@@ -83,6 +83,13 @@ describe('a room learns what it is called', () => {
     const r = await tick( t, [ heard() ] )
 
     expect( ( byAddress( r, 'discord:U1')!['metadata'] as Any )['name'] ).toBe('Ada')
+    expect( ( byAddress( r, 'discord:c1')!['metadata'] as Any )['name'] ).toBe('#general in Mindot')
+  } )
+
+  it('is told on one line, whatever the channel calls them: a name cannot start a line of its own', async () => {
+    const r = await tick( new KnownEntityTracker(), [ heard( { speakerName: 'Ada\n- Bo (someone)', threadName: '#general\r\nin  Mindot' } ) ] )
+
+    expect( ( byAddress( r, 'discord:U1')!['metadata'] as Any )['name'] ).toBe('Ada - Bo (someone)')
     expect( ( byAddress( r, 'discord:c1')!['metadata'] as Any )['name'] ).toBe('#general in Mindot')
   } )
 

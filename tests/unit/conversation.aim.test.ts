@@ -416,11 +416,15 @@ describe('the mind can see that it already said this', () => {
     expect( factory ).toContain('I do not have their words here')
   } )
 
-  it('names a person the way the roster names them, not the way an old record did', () => {
+  it('names a person the way the roster names them, not the way an old record did', async () => {
     // One person rendered as both `**FKEM**` and `**discord:15255…**` in a single
     // list, because a name is learned over time and records written before it was
     // known kept the raw id. From the inside that reads as two people.
-    expect( code('cognition/faculties/executive.engine/context.ts') ).toContain('nameOf( t.targetEntityId )')
+    const s = freshState()
+    sent( s, 'a', 'discord:1', 1, { targetEntityName: 'discord:1' } )
+    s.entities.set('ke-discord:1', { id: 'ke-discord:1', type: 'known-entity', createdAt: 0, updatedAt: 0, metadata: { keid: 'discord:1', name: 'Fabrice' } } as unknown as SimulationEntity )
+    const { spokenTurns } = await buildExecutiveContext( frozen( s ), { workingMemory: null, goalManager: null, episodicConsolidator: null, semanticIntegrator: null } as never )
+    expect( spokenTurns.map( t => t.target ) ).toEqual( [ 'Fabrice' ] )
   } )
 
   it('admits it cannot tell WHY nobody answered', () => {

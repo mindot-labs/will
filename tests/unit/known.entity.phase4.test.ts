@@ -2,8 +2,8 @@
 // tests/unit/known.entity.phase4.test.ts
 // ─────────────────────────────────────────────────────────────
 /**
- * Known-entity Phase 4 — generalise to `thing`. The dossier mechanism is kind-agnostic:
- * a non-audition percept binds a `thing`; reliability is a track-record earned from action
+ * Known-entity Phase 4 — things too. The dossier mechanism asks nothing of what it is of:
+ * a non-audition percept is of something without a mind; reliability is a track-record earned from action
  * outcomes targeting the entity (general — a tool/place/person); and a faded, unidentified
  * blip is forgotten (familiarity floor → the dossier is dropped + its entity deleted).
  */
@@ -27,7 +27,7 @@ describe('KnownEntityTracker — Phase 4 (things, reliability, forgetting)', () 
     const t = new KnownEntityTracker()
     t.onCognitiveEvent( percept('door-3', 'vision') )
     await t.react( 1000 as any, 100 as any, empty(), {} as any )
-    expect( t.getDossier('door-3')!.kind ).toBe('thing')
+    expect( t.getDossier('door-3')!.minds ).toBe( false )
   } )
 
   it('earns reliability from action outcomes targeting a known entity', async () => {
@@ -56,7 +56,7 @@ describe('KnownEntityTracker — Phase 4 (things, reliability, forgetting)', () 
     const t = new KnownEntityTracker()
     const entities = new Map<string, any>()
     entities.set('ke-blip', { id: 'ke-blip', type: 'known-entity',
-      metadata: { keid: 'blip', kind: 'thing', familiarity: 0.022, valence: 0, reliability: 0.5, encounterCount: 1, lastSeenTick: 10, resolutionConfidence: 0.1 } } )
+      metadata: { keid: 'blip', minds: false, familiarity: 0.022, valence: 0, reliability: 0.5, encounterCount: 1, lastSeenTick: 10, resolutionConfidence: 0.1 } } )
     const r = await t.react( 1000 as any, 100 as any, { tick: 100, entities, metrics: new Map() } as any, {} as any )
 
     expect( t.getDossier('blip') ).toBeUndefined()              // decayed below the floor → forgotten
@@ -67,7 +67,7 @@ describe('KnownEntityTracker — Phase 4 (things, reliability, forgetting)', () 
     const t = new KnownEntityTracker()
     const entities = new Map<string, any>()
     entities.set('ke-mara', { id: 'ke-mara', type: 'known-entity',
-      metadata: { keid: 'mara', kind: 'sentient', name: 'Mara', familiarity: 0.01, valence: 0, reliability: 0.5, encounterCount: 4, lastSeenTick: 5, resolutionConfidence: 0.6 } } )
+      metadata: { keid: 'mara', minds: true, name: 'Mara', familiarity: 0.01, valence: 0, reliability: 0.5, encounterCount: 4, lastSeenTick: 5, resolutionConfidence: 0.6 } } )
     await t.react( 1000 as any, 100 as any, { tick: 100, entities, metrics: new Map() } as any, {} as any )
     expect( t.getDossier('mara') ).toBeDefined()               // a known someone is not forgotten
   } )

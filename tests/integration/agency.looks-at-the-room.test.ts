@@ -117,7 +117,7 @@ describe('a mind that cannot place where it is', () => {
     const room = [ ...state.entities.values() ].find(
       e => e.type === 'known-entity' && e.metadata?.['name'] === '#general in Mindot')
     expect( room, 'the room never became something she knows about').toBeDefined()
-    expect( room!.metadata?.['kind'] ).toBe('thing')
+    expect( room!.metadata?.['minds'] ).toBe( false )
 
     const roomKeid = String( room!.metadata?.['keid'] )
     const looks    = intents.filter( i => i.schema === 'inspect')

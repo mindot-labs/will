@@ -9,7 +9,7 @@
 // Each tick it draws on:
 //   • the innate floor    — reflexive, objectless possibilities (always present)
 //   • salient percepts    — "inspect this", bound to what perception surfaced
-//   • known sentient minds — "reach out to them", bound to the relationship
+//   • those with minds — "reach out to them", bound to the relationship
 //   • (Phase 3) the repertoire of learned composite skills
 //
 // Two properties make it mind-shaped, not framework-shaped:
@@ -39,7 +39,7 @@ import { CURIOUS_RESOLVED } from '#faculties/known.entity.tracker'
 import { collectGoalTargets } from '#agency/selection.scoring'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { liveConsequences, enactionFootprint, spokenAtByEntity, enactedAtBySchemaTarget, CONSEQUENCE_TTL_TICKS, type ConsequenceDescriptor } from '#agency/consequence'
-import { readAliases, canonicalOf } from '#cognition/social.identity'
+import { readAliases, canonicalOf, mindsOf } from '#cognition/social.identity'
 import { liveSettlements, settlementForce, type SettlementDescriptor } from '#agency/settlement'
 
 /** Default field width for non-innate affordances when no attention metric exists. */
@@ -230,25 +230,26 @@ export class AffordanceSynthesizer implements CognitiveEngine {
       }
 
     // Target-bound schemas are bound against each perceived known-entity of the
-    // matching kind: `binds: 'entity'` schemas (innate `reach-out` + host
-    // person-effectors) to sentient entities, `binds: 'object'` schemas to
-    // things — so the Will can direct `give`/`greet` at someone or `use`/`pick-up`
-    // at something in particular. Each (schema × target) enters as a candidate at
-    // the target's salience and competes through the attention cap.
-    const personSchemas = schemas.filter( s => s.binds === 'entity')
-    const objectSchemas = schemas.filter( s => s.binds === 'object')
+    // matching sort: `binds: 'someone'` schemas (innate `reach-out` + a host's) to
+    // those with minds, `binds: 'something'` to those without — so the Will can direct
+    // `give`/`greet` at someone or `use`/`pick-up` at something in particular. One it
+    // has only heard of, and not settled which, is offered neither: nobody should be
+    // asked to greet a valve (ONTOLOGY §4.2). Each (schema × target) enters as a
+    // candidate at the target's salience and competes through the attention cap.
+    const forSomeone   = schemas.filter( s => s.binds === 'someone')
+    const forSomething = schemas.filter( s => s.binds === 'something')
 
     // Not gated on there BEING a target-bound schema: `inspect` is offered from
     // this same loop and belongs to the innate floor, so a mind with no `binds`
     // schemas at all — which is every mind until a host declares one — must still
-    // reach it. Gating the loop skipped a room entirely, because the innate floor
-    // has no `binds: 'object'` schema for a thing to match.
+    // reach it. Gating the loop skipped a place entirely, because the innate floor
+    // has no `binds: 'something'` schema for one to match.
     for( const [ id, e ] of state.entities ){
         if( e.type !== 'known-entity') continue
 
-        const m    = e.metadata
-        const kind = str( m?.['kind'] )
-        const applicable = kind === 'sentient' ? personSchemas : kind === 'thing' ? objectSchemas : null
+        const m     = e.metadata
+        const minds = mindsOf( m as Record<string, unknown> | undefined )
+        const applicable = minds === undefined ? [] : minds ? forSomeone : forSomething
 
         const keid = str( m?.['keid'] ) ?? id
         const fam  = num( m?.['familiarity'], 0 )
@@ -257,7 +258,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         const salience = fam * 0.6 + Math.max( 0, val ) * 0.3 + res * 0.1 + ( goalTargets.get( keid ) ?? 0 )
         const name     = str( m?.['name'] ) ?? keid
 
-        for( const schema of applicable ?? [] )
+        for( const schema of applicable )
           candidates.push({
             salience,
             affordance: this._build( schema, tick, state, valence, energyLow, skills, {
@@ -274,7 +275,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         // `familiarity × (1 − resolutionConfidence)`, and GoalManager turns it
         // into a real goal that completes when that referent resolves. But the
         // only `inspect` on offer bound to PERCEPTS, so a mind could want to know
-        // what a room was, hold a goal about it, and have no act that addressed
+        // what a place was, hold a goal about it, and have no act that addressed
         // it. The pull existed with nowhere to go.
         //
         // Offered here at the strength of the not-knowing itself, so the thing it

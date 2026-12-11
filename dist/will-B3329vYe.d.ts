@@ -3458,6 +3458,11 @@ declare class SocialPerception implements SimulationEngine, CognitiveEngine {
      * Update running relationship metrics for a perceived will.
      */
     private _updateRelationshipMetrics;
+    /**
+     * How many others there are. Not how many things it knows of: shame reads this as who
+     * is watching and belonging as whether it is alone, and a mind among nothing but
+     * instruments counted itself in company (ONTOLOGY §3.8).
+     */
     private _countActiveAgents;
     /**
      * Compute social evaluation threat — how much social scrutiny is perceived.
@@ -4283,6 +4288,11 @@ interface Belief {
      * it still knows; `statement` is the belief (ONTOLOGY §4.3).
      */
     about?: string[];
+    /**
+     * How `about[0]` stands to `about[1]`, in the mind's own word: *runs*, *feeds*, *owes*.
+     * Only a belief about two or more has one. The engine reads `IS` and no other.
+     */
+    relation?: string;
     /** Bounded trajectory of confidence changes. Max 20 entries; oldest dropped when full.
      *  Becomes a first-class PMM input — the causal story of how a belief formed. */
     history?: BeliefHistoryEntry[];
@@ -5063,7 +5073,7 @@ interface IdentityUpdates {
  * The sections a mind can reach past. Each shows its ranked first page; the rest
  * is counted, and brought back a page or a search at a time by `[RECALL]`.
  */
-declare const RECALL_SECTIONS: readonly ["beliefs", "people", "percepts", "memories", "self-observations", "said", "traits"];
+declare const RECALL_SECTIONS: readonly ["beliefs", "known", "kinds", "percepts", "memories", "self-observations", "said", "traits"];
 type RecallSection = typeof RECALL_SECTIONS[number];
 /** One thing she asks to have brought back: a page of a document, or of a section, or a search of one. */
 type RecallRequest = {
@@ -5106,6 +5116,8 @@ interface ExecutiveOutputFull {
         tags: string[];
         /** Whom or what it is about, named as `knownEntityUpdates.keid` is. Absent: the world at large. */
         about?: string[];
+        /** How the first of `about` stands to the second: *runs*, *feeds*, *owes*. The mind's own word. */
+        relation?: string;
     }>;
     introspection?: {
         explanation: string;
@@ -5118,12 +5130,14 @@ interface ExecutiveOutputFull {
     currentSelfView?: string;
     identityUpdates?: IdentityUpdates;
     /**
-     * What the Will consciously learned about the *others* it is dealing with (the analogue
-     * of identityUpdates, but about someone/something else). `keid` is who, in any way the
-     * mind can name them: a name, or an id it was shown (`resolveKeid` turns either into the
-     * anchor). `name` is a learned identifying name; `learned` are facts (→ beliefs about
-     * them, so they ride the memory pipeline); `feeling` is a felt valence toward them (a
-     * bounded nudge).
+     * What the Will consciously learned about who and what it is dealing with (the analogue
+     * of identityUpdates, but about someone/something else). `keid` is who or what, in any
+     * way the mind can name them: a name, or an id it was shown. `name` is a learned
+     * identifying name; `learned` are facts (→ beliefs about them, so they ride the memory
+     * pipeline); `feeling` is a felt valence toward them (a bounded nudge).
+     *
+     * `keid` may also be the word for a KIND the mind holds, and then every field means the
+     * same of the kind: `learned` is what is known of all of them (ONTOLOGY §4.2).
      */
     knownEntityUpdates?: Array<{
         keid: string;
@@ -5142,6 +5156,12 @@ interface ExecutiveOutputFull {
          * well-established on two channels stayed two people permanently.
          */
         sameAs?: string;
+        /** What it is, in the mind's own word for the kind. A word not held yet begins the kind. */
+        is?: string[];
+        /** A kind it was taken for, and is not: that belief is let go at once, not doubted. */
+        isNot?: string[];
+        /** Whether it is someone (true) or something (false): a verdict, over whatever was assumed. */
+        minds?: boolean;
     }>;
     newGoals?: Array<{
         description: string;
@@ -6876,32 +6896,39 @@ declare class ReputationTracker implements SimulationEngine, CognitiveEngine {
     private _getOrCreate;
 }
 
+/** A KIND of thing the mind knows, by its own word for it (ONTOLOGY §4.2). Its id is its entity's id. */
+interface Concept {
+    id: string;
+    name: string;
+    /** Whether those of this kind are someone (true) or something (false), as the mind said. Absent: it has not. */
+    minds?: boolean;
+}
+/**
+ * What settled whether a referent is someone or something, the weakest first. The weaker
+ * never unsettles the stronger (ONTOLOGY §4.2).
+ */
+declare const MINDS_EVIDENCE: readonly ["sense", "kind", "voice", "verdict"];
+type MindsBy = typeof MINDS_EVIDENCE[number];
 /**
  * A way this referent has been reachable, and what happened there.
  *
- * `kind` is the one fact that decides whether a room is the right place for a
- * given utterance, and it was being computed at the Discord edge (`isDM`) and
- * discarded before the mind could see it.
+ * `private` is the one fact that decides whether this is the right place for a given
+ * utterance, and it was being computed at the Discord edge (`isDM`) and discarded
+ * before the mind could see it.
  *
- * `lastAnsweredTick` is evidence, not configuration — it arrives free from the
- * `social.responsiveness` signal. It is what lets the mind prefer the DM because
- * that is where this person actually answers, rather than because a constant in
- * the code says DMs rank higher.
+ * `lastSeenTick` is evidence, not configuration: they spoke here, so this reaches them.
+ * It stood beside two ticks, last used and last answered, that nothing ever wrote, and
+ * so the mind read "never answered me there" of whoever was talking to it.
  */
 interface Handle {
     /** The transport address — what a channel bridge can actually deliver to. */
     keid: string;
-    /**
-     * 'dm' — a private thread. 'room' — somewhere others are listening. Left open
-     * for a non-social referent, where the meaningful distinction is a different one.
-     */
-    kind: 'dm' | 'room' | 'unknown';
-    /** The place this handle lives in, once places are dossiers of their own. */
+    /** True: only they hear what is said here. False: others can. Absent: nobody said. */
+    private?: boolean;
+    /** The place this is, by the anchor of its own dossier. A private one has none: it is them. */
     place?: string;
-    /** When the mind last SAID something here. */
-    lastUsedTick?: Tick;
-    /** When someone last answered it here — the only evidence that this route works. */
-    lastAnsweredTick?: Tick;
+    /** When they last spoke to the mind here. Absent in a mind woken from its artifact, whose clock starts again. */
+    lastSeenTick?: Tick;
     /** Free-form, so a host can mark what its own vocabulary cares about. */
     tags?: string[];
 }
@@ -6917,8 +6944,13 @@ interface Handle {
  *   - familiarity   — mere-exposure: rises with each encounter, decays in absence
  *   - encounterCount, lastSeen
  *   - name          — when the channel supplies one (e.g. TextMessage.speakerName)
- *   - kind          — sentient | thing
+ *   - minds         — someone (true), something (false), or not settled, and what says so
  *   - resolutionConfidence — how identified this referent is (drives curiosity, Phase 3)
+ *
+ * It keeps the KINDS the mind knows as well (`concept`, ONTOLOGY §4.2). That this is a
+ * valve is a belief, and what is known of valves is beliefs about them: what is kept
+ * here is the word, whether those of it are someone or something, and on each dossier
+ * an index of the kinds its beliefs say it is of.
  *
  * The *conscious* layer (facts learned in reasoning, a felt valence) is written separately
  * via `knownEntityUpdates` (Phase 2.2). The executive joins both, plus the social triple,
@@ -6942,7 +6974,15 @@ interface KnownEntityTrackerConfig {
 }
 interface KnownEntity {
     keid: string;
-    kind: 'sentient' | 'thing';
+    /** Someone (true) or something (false). Absent: not settled, and nothing is offered on it. */
+    minds?: boolean;
+    /** What settled it — the weaker never unsettles the stronger. */
+    mindsBy?: MindsBy;
+    /** The kinds its beliefs say it is of, the surest first. Read from them, never written to them. */
+    is?: Array<{
+        concept: string;
+        confidence: number;
+    }>;
     name?: string;
     /** Mere-exposure familiarity 0–1 — rises per encounter, decays in absence. */
     familiarity: number;
@@ -6951,7 +6991,7 @@ interface KnownEntity {
     /**
      * Track-record reliability 0–1 — does it perform/behave as expected? An EMA of action
      * outcomes targeting this entity. General (a car/tool/place/person can have one), distinct
-     * from a sentient's *social* reputation. 0.5 = unknown.
+     * from the *social* reputation of someone. 0.5 = unknown.
      */
     reliability: number;
     encounterCount: number;
@@ -6963,9 +7003,8 @@ interface KnownEntity {
      *
      * Distinct from an ALIAS, and the distinction is load-bearing: an alias is
      * another NAME for the same referent (a transport user id), a handle is a
-     * PLACE it can be reached (a thread, a room). One person has one identity and
-     * several rooms, and conflating them is what made "which room should I say
-     * this in?" unaskable.
+     * PLACE it can be reached. One person has one identity and several places, and
+     * conflating them is what made "where should I say this?" unaskable.
      */
     handles: Handle[];
     /**
@@ -6992,12 +7031,16 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     private _reliabilityRate;
     private _dossiers;
     private _aliases;
+    /** The kinds the mind knows, by id. */
+    private _concepts;
+    /** Since when no belief has been about a kind. One nothing is about is let go. */
+    private _unsaid;
     /** True after dossiers have been rehydrated from persisted state on first tick. */
     private _restored;
     private _pendingEncounters;
+    private _pendingConscious;
     /** How many facts the mind holds about each referent, as of this tick. */
     private _facts;
-    private _pendingConscious;
     private _pendingOutcomes;
     /**
      * Aliases minted this tick, awaiting persistence. `_getOrCreate` runs deep inside
@@ -7050,13 +7093,31 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     /**
      * Resolution confidence: a learned name identifies a referent, and so does meeting them
      * again and knowing something about them. A fact says as much as two meetings.
+     *
+     * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel.
+     * Someone is more than their kind, and for them it is a fact like any other.
      */
     private _resolution;
+    /** The kind a word names, when the mind holds one. */
+    private _kindCalled;
+    /** Begin a kind, the first time something is said to be of it. */
+    private _conceive;
+    /** Another word for a kind the mind holds, whether or not it held that word as a kind too. */
+    private _fuseKinds;
+    /**
+     * Whether each referent nothing stronger has spoken for is someone or something, as the
+     * surest of its kinds that the mind has said it of.
+     *
+     * Only from the kind to the thing. That the one helper it has met is someone does not
+     * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
+     */
+    private _settleMinds;
     /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
     private _known;
     /**
-     * The someone the mind means by `ref` when it records what it learned of them — or a
-     * new someone, when it has never met who it means.
+     * Who or what the mind means by `ref` when it records what it learned of them — or a
+     * new record, when it has never met what it means. Whether that is someone is not
+     * settled by its having heard of them.
      *
      * Every address the mind is shown belongs to someone already held here, so a lone
      * reference that finds nobody is a name it has heard, and that is what they are called.
@@ -7094,11 +7155,13 @@ interface SchemaPrecondition {
     value: number;
 }
 /**
- * What kind of target a schema binds when it becomes an affordance.
- * 'entity' = a sentient known-entity (a person); 'object' = a non-sentient
- * known-entity (a thing); 'percept' = a salient percept; 'none' = objectless.
+ * What kind of target a schema binds when it becomes an affordance: 'someone' = each
+ * known-entity with a mind; 'something' = each without one; 'percept' = a salient
+ * percept; 'none' = objectless. One the mind has not settled is bound by neither.
  */
-type SchemaBinding = 'none' | 'entity' | 'object' | 'percept';
+type SchemaBinding = 'none' | 'someone' | 'something' | 'percept';
+/** What a host may declare. 'entity' and 'object' were the words until 0.11, and are read for one release more. */
+type DeclaredBinding = Exclude<SchemaBinding, 'percept'> | 'entity' | 'object';
 /**
  * A MotorSchema — a parameterized control program, not a flat effector row.
  * `kind: 'primitive'` runs a body directly (an internal stance, a communication,
@@ -7145,12 +7208,12 @@ type EffectorDeclaration = string | {
     preconditions?: SchemaPrecondition[];
     /**
      * Whether the ability targets a specific *perceived* target (default
-     * 'none'). 'entity' binds it to each sentient known-entity (a person),
-     * 'object' to each non-sentient one (a thing) — so the Will can
-     * `give`/`greet` someone or `use`/`pick-up` something in particular; the
-     * bound target reaches the host as `ctx.targetEntityId`.
+     * 'none'). 'someone' binds it to each known-entity with a mind, 'something'
+     * to each without one — so the Will can `give`/`greet` someone or
+     * `use`/`pick-up` something in particular; the bound target reaches the host
+     * as `ctx.targetEntityId`.
      */
-    binds?: 'none' | 'entity' | 'object';
+    binds?: DeclaredBinding;
     /**
      * Routing tags folded into the schema (merged with 'external'/'host').
      * A tag the drive system recognises lets a homeostatic drive lift this
@@ -7803,7 +7866,7 @@ interface PerceptEntity {
 declare class VisionEngine extends ShellSenseEngine {
     readonly name = "vision-engine";
     readonly domain: "vision";
-    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "voice" | "ambient" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 /**
@@ -7828,7 +7891,7 @@ declare class VisionEngine extends ShellSenseEngine {
 declare class SomatosensationEngine extends BaseSenseEngine {
     readonly name = "somatosensation-engine";
     readonly domain: "somatosensation";
-    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "voice" | "ambient" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
     protected _perceive(input: SensoryInput): Promise<void>;
     private _fromSignal;
     private _fromWebhook;
@@ -7837,13 +7900,13 @@ declare class SomatosensationEngine extends BaseSenseEngine {
 declare class OlfactionEngine extends ShellSenseEngine {
     readonly name = "olfaction-engine";
     readonly domain: "olfaction";
-    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "voice" | "ambient" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 declare class GustationEngine extends ShellSenseEngine {
     readonly name = "gustation-engine";
     readonly domain: "gustation";
-    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "voice" | "ambient" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
 }
 
 /**
@@ -7939,28 +8002,28 @@ interface TextMessage extends SensorySignal {
     speakerName?: string;
     /**
      * True when `threadId` is a PRIVATE thread — this someone and the mind, nobody
-     * else listening. The single fact that decides whether a room is the right
+     * else listening. The single fact that decides whether this is the right
      * place for a given utterance, and the Discord edge has always computed it
      * (`isDM`) and discarded it before the mind could see it: a follow-up promised
      * in a DM went out to a public channel, because the roster's "where did I last
      * see them" is a different question from "where did I promise this".
      *
      * Undefined means the channel did not say, which is honestly different from
-     * false — an unknown room is not known to be public.
+     * false — an unknown place is not known to be public.
      */
     direct?: boolean;
     /**
-     * What this room is CALLED, where the channel knows.
+     * What this place is CALLED, where the channel knows.
      *
-     * A room has had a dossier of its own since 0.9.0 and no way to be named, so
-     * every place the mind knew was the id it was reached at —
-     * `discord:1531261362838441996`. It rendered to the mind as "something", which
-     * is what the prompt says for a `thing` with no name, and left a mind deciding
+     * A place others can hear has had a dossier of its own since 0.9.0 and no way to
+     * be named, so every one the mind knew was the id it was reached at —
+     * `discord:1531261362838441996`. It rendered to the mind as "something", which is
+     * what the prompt says for what has no mind and no name, and left a mind deciding
      * *where* to say something choosing between two opaque numbers.
      *
-     * A display label, not an address: `#general` is what a person calls the room,
+     * A display label, not an address: `#general` is what a person calls it,
      * `discord:1531…` is how a message gets there, and 0.9.0 established that those
-     * are different facts. The bridge composes it, because what a room is called is
+     * are different facts. The bridge composes it, because what a place is called is
      * a platform's business and the mind should not learn Discord's spelling.
      */
     threadName?: string;
@@ -8372,7 +8435,7 @@ declare class AuditionEngine extends BaseSenseEngine {
     readonly name = "audition-engine";
     readonly domain: "audition";
     /** Audition consumes language input; the base filters every other kind out. */
-    protected readonly acceptedKinds: Set<"system" | "text" | "ambient" | "voice" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
+    protected readonly acceptedKinds: Set<"system" | "text" | "voice" | "ambient" | "image" | "video" | "webhook" | "background" | "self-eval" | "assessment">;
     /** Inbound is gated on the 'listen' effector — the base enforces it before _perceive(). */
     protected readonly gateEffector = "listen";
     private _executiveEngine;
@@ -9139,7 +9202,7 @@ interface InboundMessageEnvelope extends BaseEnvelope {
     provenance?: SignalProvenance;
     /** True when this thread is private — just this someone and the Will. */
     direct?: boolean;
-    /** What the room is called, e.g. `#general`. A label, not an address. */
+    /** What the place is called, e.g. `#general`. A label, not an address. */
     threadName?: string;
 }
 /** A non-conversational external percept (webhook, system signal, etc.). */
@@ -9674,6 +9737,8 @@ interface PMABelief {
     tags: string[];
     /** Who or what it is about (see Belief). Absent in artifacts from before subjects, whose `keid:` tags say it. */
     about?: string[];
+    /** How the first stands to the second (see Belief). */
+    relation?: string;
     /** The whole history — see BeliefHistoryEntry in semantic.engine/types.ts */
     history: BeliefHistoryEntry[];
 }
@@ -9716,6 +9781,11 @@ interface PMABehavioral {
     explorationRate?: number;
     /** Impulsivity (0-1) — tendency to act without deliberation */
     impulsivity?: number;
+}
+/** A kind of thing the Will knows. What it knows OF the kind, and what is of it, are beliefs. */
+interface PMAKind extends Concept {
+    /** The kinds it has since found to be this one, under another word. */
+    aliases?: string[];
 }
 /**
  * A relationship stub — enough data to re-seed the Will's model of another
@@ -9764,7 +9834,11 @@ interface PMARelationshipStub {
         estimatedEmotion: string;
     };
     dossier?: {
-        kind: 'sentient' | 'thing';
+        /** Someone (true) or something (false). Absent: not settled. */
+        minds?: boolean;
+        mindsBy?: MindsBy;
+        /** What an artifact from before 2026-12-11 says in their place. */
+        kind?: 'sentient' | 'thing';
         name?: string;
         familiarity: number;
         valence: number;
@@ -9808,6 +9882,8 @@ interface PMASnapshot {
     behavioral: PMABehavioral;
     /** Every relationship stub, most salient first */
     relationships: PMARelationshipStub[];
+    /** Every kind of thing it knows. Omitted when it knows none. */
+    kinds?: PMAKind[];
     /** Total episodic memory count at snapshot time (metadata only — episodes not stored) */
     episodicCount: number;
     /**
@@ -10539,7 +10615,7 @@ interface Stimulus {
     thread?: string;
     /** True when `thread` is private — just this someone and the Will. See TextMessage.direct. */
     direct?: boolean;
-    /** What the room is called, e.g. `#general`. A label, not an address. See TextMessage.threadName. */
+    /** What the place is called, e.g. `#general`. A label, not an address. See TextMessage.threadName. */
     threadName?: string;
     /**
      * Files handed over with these words — each read WHOLE (`text`), or named with
@@ -10684,10 +10760,11 @@ interface EffectorSpec {
     preconditions?: SchemaPrecondition[];
     /**
      * Whether the ability targets a specific perceived target (default 'none').
-     * 'entity' directs it at a known person, 'object' at a known thing; the bound
-     * target arrives as `ctx.targetEntityId`.
+     * 'someone' directs it at anyone the Will knows to have a mind, 'something' at
+     * anything it knows to have none; the bound target arrives as `ctx.targetEntityId`.
+     * ('entity' and 'object', the words until 0.11, are read for one release more.)
      */
-    binds?: 'none' | 'entity' | 'object';
+    binds?: DeclaredBinding;
     /**
      * Routing tags (merged with 'external'/'host'). A drive-recognised tag (e.g.
      * 'social', 'nourishment') lets a homeostatic drive lift this ability when it

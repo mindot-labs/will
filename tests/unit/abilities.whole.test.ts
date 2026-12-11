@@ -43,8 +43,8 @@ const apply = ( s: Mut, c?: StateCommands ) => {
 const DECLARED = [
   ...Array.from( { length: 10 }, ( _, i ) => ( { name: `gh_tool_${ String( i ).padStart( 2, '0') }`,
     description: `Read something from GitHub, number ${ i }. `.repeat( 12 ) + '(args — owner; repo; path)' } ) ),
-  { name: 'unban', binds: 'entity' as const, description: 'Lift a ban on someone in the server.' },
-  { name: 'warn',  binds: 'entity' as const, description: 'Warn someone about their conduct.' },
+  { name: 'unban', binds: 'someone' as const, description: 'Lift a ban on someone in the server.' },
+  { name: 'warn',  binds: 'someone' as const, description: 'Warn someone about their conduct.' },
 ]
 
 function holding(){
@@ -96,7 +96,7 @@ describe('she sees every ability she holds, whole', () => {
 describe('she can reach for any ability she holds — and it still competes', () => {
   it('willing one the field did not offer becomes an intent, not "not a thing I can do"', async () => {
     const s = await mirrored( holding() )
-    s.entities.set('ke-fkem', { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', kind: 'sentient' } } )
+    s.entities.set('ke-fkem', { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', minds: true } } )
     const out = decide( s, { type: 'unban', target: 'FKEM', reasoning: 'r', expectedOutcome: 'FKEM can post again' } )
     expect( out.set!.find( e => e.id === 'ideomotor-unban-ke:fkem') ).toBeDefined()
     expect( out.set!.some( e => e.type === 'action.unresolved') ).toBe( false )
@@ -140,7 +140,7 @@ describe('she can reach for any ability she holds — and it still competes', ()
   it('the willed act enters the field through the synthesizer', async () => {
     const repertoire = holding()
     const s = await mirrored( repertoire )
-    s.entities.set('ke-fkem', { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', kind: 'sentient' } } )
+    s.entities.set('ke-fkem', { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', minds: true } } )
     apply( s, decide( s, { type: 'unban', target: 'FKEM', reasoning: 'r', expectedOutcome: '' } ) )
     const synth = new AffordanceSynthesizer( repertoire.schemas() )
     synth.attachRepertoire( repertoire )

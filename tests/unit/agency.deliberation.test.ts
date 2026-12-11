@@ -173,7 +173,7 @@ describe('DeliberationEngine — graceful System-1 degradation', () => {
  *
  * It chose anyway, at 0.3 confidence, because the instructions forbid inventing
  * an action outside the list. A choice between labels a mind cannot read is not a
- * decision. The prompt factory already holds this line for "## People I Know";
+ * decision. The prompt factory already holds this line for "## Who and What I Know";
  * the deliberation focus was the one place that did not.
  */
 describe('DeliberationEngine — the candidate list is legible', () => {
@@ -191,7 +191,7 @@ describe('DeliberationEngine — the candidate list is legible', () => {
     await eng.react( 0, 1, withDossier(
       { candidates: [ { schema: 'reach-out', targetEntityId: 'ke:1sqlkux' } ] },
       { id: 'ke-ke:1sqlkux', type: 'known-entity', createdAt: 0, updatedAt: 0,
-        metadata: { keid: 'ke:1sqlkux', kind: 'sentient', name: 'Fabrice' } },
+        metadata: { keid: 'ke:1sqlkux', minds: true, name: 'Fabrice' } },
     ), CTX )
     expect( cap.focus() ).toContain('reach-out toward Fabrice')
     expect( cap.focus(), 'an anchor is opaque by design').not.toContain('ke:1sqlkux')

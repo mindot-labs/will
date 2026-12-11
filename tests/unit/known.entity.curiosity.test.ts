@@ -20,7 +20,7 @@ const metricOf = ( r: any, key: string ): number | undefined =>
 const dossierState = ( keid: string, familiarity: number, resolutionConfidence: number ) => {
   const entities = new Map<string, any>()
   entities.set(`ke-${keid}`, { id: `ke-${keid}`, type: 'known-entity',
-    metadata: { keid, kind: 'sentient', familiarity, valence: 0, encounterCount: 5, lastSeenTick: 10, resolutionConfidence } } )
+    metadata: { keid, minds: true, familiarity, valence: 0, encounterCount: 5, lastSeenTick: 10, resolutionConfidence } } )
   return { tick: 100, entities, metrics: new Map() } as any
 }
 

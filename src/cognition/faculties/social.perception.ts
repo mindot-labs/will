@@ -31,7 +31,7 @@ import type { SimulationEngine, EngineResult, CognitiveEngine } from '#cognition
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel } from '#cognition/generative.model'
-import { readAliases, canonicalOf } from '#cognition/social.identity'
+import { readAliases, canonicalOf, mindsOf, DOSSIER_TYPE } from '#cognition/social.identity'
 
 export interface SocialPerceptionConfig {
   /** Entity types that represent other agents */
@@ -92,7 +92,7 @@ export class SocialPerception implements SimulationEngine, CognitiveEngine {
     // that nothing is wired — the distinction matters because a starved consumer
     // and a quiet one look identical from outside.
     this._agentTypes = new Set( config.agentTypes ?? [
-      'known-entity',                                   // the dossier — how this system names a someone
+      'known-entity',                                   // the dossier — counted when it is someone (_countActiveAgents)
       'agent', 'user', 'contact', 'persona',            // legacy / host-supplied
     ])
     // Inbound only. `conversation.sent` is deliberately ABSENT: this engine perceives
@@ -329,11 +329,17 @@ export class SocialPerception implements SimulationEngine, CognitiveEngine {
       metrics.push([ `${prefix}.directed_count`, 1 ])
   }
 
+  /**
+   * How many others there are. Not how many things it knows of: shame reads this as who
+   * is watching and belonging as whether it is alone, and a mind among nothing but
+   * instruments counted itself in company (ONTOLOGY §3.8).
+   */
   private _countActiveAgents( state: ReadonlySimulationState ): number {
     let count = 0
     for( const entity of state.entities.values() ){
-      if( this._agentTypes.has( entity.type ) )
-        count++
+      if( !this._agentTypes.has( entity.type ) ) continue
+      if( entity.type === DOSSIER_TYPE && !mindsOf( entity.metadata as Record<string, unknown> | undefined ) ) continue
+      count++
     }
     return count
   }

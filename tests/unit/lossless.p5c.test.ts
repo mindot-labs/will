@@ -44,7 +44,7 @@ function world( n = { people: 9, percepts: 14, said: 8, observations: 9 } ){
   const entities = new Map<string, Record<string, unknown>>()
   const put = ( e: Record<string, unknown> ) => entities.set( e['id'] as string, { createdAt: 0, updatedAt: 0, ...e } )
   PEOPLE.slice( 0, n.people ).forEach( ( name, i ) =>
-    put( { id: `ke-${ i }`, type: 'known-entity', metadata: { keid: `ke:${ name.toLowerCase() }`, name, kind: 'sentient', lastSeenTick: 100 - i } } ) )
+    put( { id: `ke-${ i }`, type: 'known-entity', metadata: { keid: `ke:${ name.toLowerCase() }`, name, minds: true, lastSeenTick: 100 - i } } ) )
   for( let i = 0; i < n.percepts; i++ )
     put( { id: `percept-${ i }`, type: 'percept', metadata: { summary: `Something happened in #room-${ i }`, category: 'general', salience: ( 20 - i ) / 20 } } )
   for( let i = 0; i < n.said; i++ )
@@ -73,7 +73,7 @@ describe('every section that shows N of more says exactly how many — and how t
     const store = consolidator( episodes, async () => episodes.slice( 0, 8 ) )
     const context = await buildExecutiveContext( world(), { ...NONE, semanticIntegrator: integrator as never, episodicConsolidator: store as never } )
     const prompt = render( context, world() )
-    expect( prompt ).toContain('3 more people I know are not in view — {"recall": [{"section": "people", "page": 2}]} brings the next page; {"section": "people", "query": "…"} the ones about something.')
+    expect( prompt ).toContain('3 more I know are not in view — {"recall": [{"section": "known", "page": 2}]} brings the next page; {"section": "known", "query": "…"} the ones about something.')
     expect( prompt ).toContain('4 more things I notice are not in view — {"recall": [{"section": "percepts", "page": 2}]}')
     expect( prompt ).toContain('14 more beliefs I hold are not in view — {"recall": [{"section": "beliefs", "page": 2}]}')
     expect( prompt ).toContain('2 more things I said earlier are not in view — {"recall": [{"section": "said", "page": 2}]}')
@@ -100,9 +100,9 @@ describe('she can reach past any count — a page, or a search', () => {
   it('the next page of people, and of what she said, on her next call', async () => {
     const state = world()
     const ctx = await buildExecutiveContext( state, NONE )
-    const asked = parseResponse( answer( [ { section: 'people', page: 2 }, { section: 'said' } ] ), state, [] ).recall!
+    const asked = parseResponse( answer( [ { section: 'known', page: 2 }, { section: 'said' } ] ), state, [] ).recall!
     const prompt = render( ctx, state, await resolveRecall( asked, state, NONE, ctx ) )
-    expect( entry( prompt, '- People I know, page 2 of 2:') ).toBe('- Gus\n- Hal\n- Ivy')
+    expect( entry( prompt, '- Who and what I know, page 2 of 2:') ).toBe('- Gus (someone)\n- Hal (someone)\n- Ivy (someone)')
     expect( prompt ).toContain('- What I said, page 2 of 2:\n- **Ada** · 69 ticks ago — "Update number 1 on the review" — no answer yet\n- **Ada** · 70 ticks ago — "Update number 0 on the review" — no answer yet')
   } )
 
@@ -125,8 +125,8 @@ describe('she can reach past any count — a page, or a search', () => {
   it('a search that finds nothing says so; a page past the end says how many there are', async () => {
     const state = world()
     const ctx = await buildExecutiveContext( state, NONE )
-    const prompt = render( ctx, state, await resolveRecall( [ { section: 'people', page: 1, query: 'zebra' }, { section: 'percepts', page: 9 } ], state, NONE, ctx ) )
-    expect( prompt ).toContain('- People I know about "zebra" — none.')
+    const prompt = render( ctx, state, await resolveRecall( [ { section: 'known', page: 1, query: 'zebra' }, { section: 'percepts', page: 9 } ], state, NONE, ctx ) )
+    expect( prompt ).toContain('- Who and what I know about "zebra" — none.')
     expect( prompt ).toContain('- Things I notice now — 2 pages; there is no page 9.')
   } )
 
@@ -168,10 +168,14 @@ describe('she can reach past any count — a page, or a search', () => {
 
 describe('she asks for it in her own output', () => {
   it('a section with a page, with a query, with neither (the next page) — and a document as before', () => {
-    const asked = parseResponse( answer( [ { section: 'people', page: 3 }, { section: 'beliefs', query: ' payments ' },
+    const asked = parseResponse( answer( [ { section: 'known', page: 3 }, { section: 'beliefs', query: ' payments ' },
       { section: 'said' }, { section: 'nonsense' }, { doc: 'percept-1', page: 2 } ] ), world(), [] ).recall
-    expect( asked ).toEqual( [ { section: 'people', page: 3 }, { section: 'beliefs', page: 1, query: 'payments' },
+    expect( asked ).toEqual( [ { section: 'known', page: 3 }, { section: 'beliefs', page: 1, query: 'payments' },
       { section: 'said', page: 2 }, { doc: 'percept-1', page: 2 } ] )
+  } )
+
+  it('the section by what it was called when it held only people', () => {
+    expect( parseResponse( answer( [ { section: 'people', page: 2 } ] ), world(), [] ).recall ).toEqual( [ { section: 'known', page: 2 } ] )
   } )
 } )
 
@@ -179,7 +183,7 @@ describe('both seats bring back what they asked for', () => {
   it('a facet\'s next call carries the page of people it asked for', async () => {
     setLogger( { debug(){}, info(){}, warn(){}, error(){} } as never )
     const sent: string[] = []
-    const answers = [ answer( [ { section: 'people', page: 2 } ] ), answer() ]
+    const answers = [ answer( [ { section: 'known', page: 2 } ] ), answer() ]
     let i = 0
     globalThis.fetch = ( async ( _u: string, init: { body: string } ) => {
       const body = JSON.parse( init.body )
@@ -197,8 +201,8 @@ describe('both seats bring back what they asked for', () => {
       await new Promise( r => setTimeout( r, 10 ) )
     }
     facet.destroy?.()
-    expect( sent[0] ).not.toContain('People I know, page 2')
-    expect( sent[1] ).toContain('- People I know, page 2 of 2:\n- Gus')
+    expect( sent[0] ).not.toContain('Who and what I know, page 2')
+    expect( sent[1] ).toContain('- Who and what I know, page 2 of 2:\n- Gus')
   } )
 
   it('the master resolves what it asked for against the context it is about to show', () => {

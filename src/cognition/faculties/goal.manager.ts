@@ -725,7 +725,7 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
       // meeting generates an epistemic pull — "get to know them". Epistemic, so it resolves
       // as the Will *learns* (belief formation, incl. keid-tagged beliefs from conversation),
       // rather than against a metric threshold.
-      { drive: 'drive.curiosity_resolve', threshold: 0.4, goalDesc: 'Get to know the people I keep encountering but barely know', priority: 0.45, tags: [ 'curiosity', 'knowledge' ], completionType: 'epistemic' },
+      { drive: 'drive.curiosity_resolve', threshold: 0.4, goalDesc: 'Get to know who and what I keep encountering but barely know', priority: 0.45, tags: [ 'curiosity', 'knowledge' ], completionType: 'epistemic' },
     ]
 
     for( const mapping of driveMappings ){

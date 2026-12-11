@@ -47,8 +47,8 @@ function mind(){
     if( c ) sm.applyCommands( c )
   } )
   sm.setEntity( { id: 'identity-self', type: 'will.identity', metadata: { name: 'Lora', values: [], traits: {}, style: 'plain', version: 1 } } )
-  sm.setEntity( { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', kind: 'sentient' } } )
-  sm.setEntity( { id: 'ke-ada',  type: 'known-entity', metadata: { keid: 'ke:ada',  name: 'Ada',  kind: 'sentient' } } )
+  sm.setEntity( { id: 'ke-fkem', type: 'known-entity', metadata: { keid: 'ke:fkem', name: 'FKEM', minds: true } } )
+  sm.setEntity( { id: 'ke-ada',  type: 'known-entity', metadata: { keid: 'ke:ada',  name: 'Ada',  minds: true } } )
 
   let t = 0
   const act = ( actionType: string, over: Record<string, unknown> = {} ) => {

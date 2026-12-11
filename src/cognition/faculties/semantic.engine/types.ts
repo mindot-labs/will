@@ -2,8 +2,9 @@
 // src/cognition/faculties/semantic.engine/types.ts
 // ─────────────────────────────────────────────────────────────
 
-import type { Tick } from '#core/types'
+import type { EntityInput, Tick } from '#core/types'
 import type { CognitiveBus } from '#cognition/bus'
+import { isConceptId } from '#cognition/social.identity'
 
 // Stop words to strip before text-similarity comparison.
 // Keeps common filler from driving false likeness between episodes.
@@ -71,9 +72,56 @@ export interface Belief {
    * it still knows; `statement` is the belief (ONTOLOGY §4.3).
    */
   about?: string[]
+  /**
+   * How `about[0]` stands to `about[1]`, in the mind's own word: *runs*, *feeds*, *owes*.
+   * Only a belief about two or more has one. The engine reads `IS` and no other.
+   */
+  relation?: string
   /** Bounded trajectory of confidence changes. Max 20 entries; oldest dropped when full.
    *  Becomes a first-class PMM input — the causal story of how a belief formed. */
   history?: BeliefHistoryEntry[]
+}
+
+/**
+ * The relation that joins someone or something to the kind it is (ONTOLOGY §4.2). That
+ * this is a valve is a belief, so it is doubted, repeated, faded and carried as any other.
+ */
+export const IS = 'is'
+
+/** What a belief that this is a valve says. */
+export const isOfKind = ( word: string ): string => `is of the kind "${ word }"`
+
+/** The referent a belief places, and the kind it places it in — undefined for every other belief. */
+export function kindHeldIn( b: { about?: unknown; relation?: unknown } ): { keid: string; concept: string } | undefined {
+  if( b.relation !== IS || !Array.isArray( b.about ) ) return undefined
+  const [ keid, concept ] = b.about as string[]
+  return keid && concept && !isConceptId( keid ) && isConceptId( concept ) ? { keid, concept } : undefined
+}
+
+/** A belief's subjects and how they stand to each other, to be written down. The one way they cross into state. */
+export function subjectsOf( b: Pick<Belief, 'about' | 'relation'> ): Pick<Belief, 'about' | 'relation'> {
+  return { ...( b.about ? { about: [ ...b.about ] } : {} ), ...( b.relation ? { relation: b.relation } : {} ) }
+}
+
+/** A belief as state holds it. The integrator writes each one every tick, and a loader before the first. */
+export function beliefEntity( b: Belief ): EntityInput {
+  return {
+    id:   b.id,
+    type: 'belief',
+    metadata: {
+      statement:          b.statement,
+      category:           b.category,
+      confidence:         b.confidence,
+      supportingEpisodes: b.supportingEpisodes,
+      lastUpdatedAt:      b.lastUpdatedAt,
+      // Copy the arrays into state. Applied state is deep-frozen, so handing over the
+      // live reference would freeze the integrator's own working array and crash the
+      // next in-place mutation (_recordHistory push/shift on a reinforced belief).
+      tags:               [ ...b.tags ],
+      ...subjectsOf( b ),
+      history:            [ ...( b.history ?? [] ) ],
+    },
+  }
 }
 
 /**
@@ -83,7 +131,7 @@ export interface Belief {
  * read as subjects and not kept, or one belief would name its subject twice and
  * differently.
  */
-export function readSubjects( stored: { about?: unknown; tags?: unknown } ): { about?: string[]; tags: string[] } {
+export function readSubjects( stored: { about?: unknown; relation?: unknown; tags?: unknown } ): Pick<Belief, 'about' | 'relation' | 'tags'> {
   const tags  = Array.isArray( stored.tags ) ? stored.tags as string[] : []
   const about = Array.isArray( stored.about )
     ? stored.about as string[]
@@ -92,6 +140,7 @@ export function readSubjects( stored: { about?: unknown; tags?: unknown } ): { a
   return {
     tags: tags.filter( t => !t.startsWith('keid:') && !( marked && ( t === 'known-entity' || t === 'social' ) ) ),
     ...( about.length > 0 ? { about: [ ...about ] } : {} ),
+    ...( typeof stored.relation === 'string' ? { relation: stored.relation } : {} ),
   }
 }
 
@@ -106,7 +155,9 @@ export function wordingOf( statement: string ): string {
 
 /**
  * What makes two beliefs one: the same kind of belief, about the same someone or
- * something, saying the same thing.
+ * something, saying the same thing. Where it says how one stands to another, also the
+ * same relation the same way round: *Ines manages Mara* is not its own reverse. That
+ * something is of a kind is one belief however it is put, so there the words don't count.
  *
  * Merging DROPS the incoming statement, and the prompt shows one of two that are the
  * same, so it is allowed only when that loses nothing. Holding two ways of saying one
@@ -118,6 +169,8 @@ export function wordingOf( statement: string ): string {
  * reverse. Nor does leaving out the small words: "works for Ines" and "works with Ines"
  * differ in nothing else. (ONTOLOGY P0, P1)
  */
-export function identityOf( b: Pick<Belief, 'category' | 'statement' | 'about'>, says = wordingOf( b.statement ) ): string {
-  return [ b.category, ...[ ...( b.about ?? [] ) ].sort(), says ].join('\n')
+export function identityOf( b: Pick<Belief, 'category' | 'statement' | 'about' | 'relation'>, says = wordingOf( b.statement ) ): string {
+  const about = b.about ?? []
+  if( b.relation === IS ) return [ b.category, IS, ...about ].join('\n')
+  return [ b.category, ...( b.relation ? [ wordingOf( b.relation ), ...about ] : [ ...about ].sort() ), says ].join('\n')
 }
