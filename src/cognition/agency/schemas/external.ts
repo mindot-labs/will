@@ -16,11 +16,10 @@
 // that shadows an innate stance (the innate floor already provides it).
 //
 // Binding: a declaration chooses. `binds: 'none'` (the default) is objectless —
-// the Will chooses the act and the host resolves the target. `binds: 'entity'`
-// binds the schema against each perceived SENTIENT known-entity, `'object'`
-// against each non-sentient one, and the bound target reaches the host as
-// `ctx.targetEntityId`; the synthesizer matches schema binding to entity kind
-// and never crosses them.
+// the Will chooses the act and the host resolves the target. `binds: 'someone'`
+// binds the schema against each known-entity with a mind, `'something'` against
+// each without one, and the bound target reaches the host as `ctx.targetEntityId`;
+// the synthesizer never crosses them, and offers neither on one not settled.
 //
 // What is still open is FIELD WIDTH, not binding: objectless schemas land on the
 // always-offered floor, so a host declaring a large catalog emits every one of
@@ -29,7 +28,7 @@
 // .TODO/CUSTOM_ABILITY_WIRING.md (Phase 2+, "Field width").
 // ─────────────────────────────────────────────────────────────
 
-import type { MotorSchema, EffectorDeclaration } from '#agency/types'
+import { readBinding, type MotorSchema, type EffectorDeclaration } from '#agency/types'
 import { EXPLICIT_EFFECTORS } from '#agency/access.grants'
 import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
 
@@ -62,7 +61,9 @@ export function externalSchemas( effectors?: EffectorDeclaration[] | null ): Mot
     seen.add( name )
 
     const meta = typeof decl === 'string' ? null : decl
-    const binds = meta?.binds === 'entity' ? 'entity' : meta?.binds === 'object' ? 'object' : 'none'
+    // `percept` is the engine's own, so a host that declares it has declared nothing.
+    const declared = readBinding( meta?.binds )
+    const binds    = declared === 'percept' ? 'none' : declared
     // Declared routing tags merged with the mandatory 'external'/'host' markers
     // (the executor routes on 'external'; dedup keeps the set clean).
     const tags = [ ...new Set( [ ...( meta?.tags ?? [] ), 'external', 'host' ] ) ]

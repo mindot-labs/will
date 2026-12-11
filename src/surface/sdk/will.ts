@@ -32,7 +32,7 @@ import type { WillConfig, WillIdentity, Anatomy, InitialGoal, WillModelConfig, W
 import { PROVIDER_KEY_ENV, providerKeyFromEnv, type LLMProvider } from '#llm/index'
 import type { PMASnapshot } from '#pma/index'
 import type { effectorInvocation } from '#types'
-import type { EffectorDeclaration, SchemaPrecondition } from '#agency/types'
+import type { DeclaredBinding, EffectorDeclaration, SchemaPrecondition } from '#agency/types'
 import type { DenialFinality, PolicyArbiter } from '#stem/policy/arbiter'
 import { checkAnchoring, type AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { SignalProvenance } from '#senses/provenance'
@@ -89,7 +89,7 @@ export interface Stimulus {
   thread?: string
   /** True when `thread` is private — just this someone and the Will. See TextMessage.direct. */
   direct?: boolean
-  /** What the room is called, e.g. `#general`. A label, not an address. See TextMessage.threadName. */
+  /** What the place is called, e.g. `#general`. A label, not an address. See TextMessage.threadName. */
   threadName?: string
   /**
    * Files handed over with these words — each read WHOLE (`text`), or named with
@@ -243,10 +243,11 @@ export interface EffectorSpec {
   preconditions?: SchemaPrecondition[]
   /**
    * Whether the ability targets a specific perceived target (default 'none').
-   * 'entity' directs it at a known person, 'object' at a known thing; the bound
-   * target arrives as `ctx.targetEntityId`.
+   * 'someone' directs it at anyone the Will knows to have a mind, 'something' at
+   * anything it knows to have none; the bound target arrives as `ctx.targetEntityId`.
+   * ('entity' and 'object', the words until 0.11, are read for one release more.)
    */
-  binds?: 'none' | 'entity' | 'object'
+  binds?: DeclaredBinding
   /**
    * Routing tags (merged with 'external'/'host'). A drive-recognised tag (e.g.
    * 'social', 'nourishment') lets a homeostatic drive lift this ability when it

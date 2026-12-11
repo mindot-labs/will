@@ -38,7 +38,8 @@ const CONFIG: Omit<WillConfig, 'id'> = {
   tickIntervalMs: 0, maxTicks: 0, identity: { prompt: 'Test.', values: [ 'x' ], style: 'concise', traits: {} },
 }
 
-const handle: Handle = { keid: 'discord:1531', kind: 'dm', lastAnsweredTick: 870 }
+/** As a live mind holds it. An artifact's clock is not the next mind's, so there it comes without its tick. */
+const handle: Handle = { keid: 'discord:1531', private: true, lastSeenTick: 870 as never }
 
 function artifact( over: Partial<PMASnapshot> = {} ): PMASnapshot {
   return {
@@ -69,7 +70,7 @@ describe('the artifact carries everything the mind holds', () => {
       { description: `goal ${ i }`, priority: 0.5, progress: 0.3, status: [ 'active', 'pending', 'blocked' ][ i % 3 ] } ) ),
     ent('goal-done', 'goal', { description: 'shipped', priority: 0.9, status: 'completed' } ),
     ...Array.from( { length: 25 }, ( _, i ) => ent( `ke-p${ i }`, 'known-entity',
-      { keid: `p${ i }`, kind: 'sentient', name: `Person ${ i }`, familiarity: 0.5, handles: [ handle ] } ) ),
+      { keid: `p${ i }`, minds: true, name: `Person ${ i }`, familiarity: 0.5, handles: [ handle ] } ) ),
   ] ), 's')
 
   it('every belief, not the top fifty', () => { expect( pma.beliefs ).toHaveLength( 60 ) } )
@@ -121,10 +122,10 @@ describe('waking onto a snapshot keeps the snapshot', () => {
 
   it('a person keeps the handles they are reached at, and the fuller model of their mind', () => {
     const { sm } = wake(
-      [ ent('ke-alice', 'known-entity', { keid: 'alice', kind: 'sentient', name: 'Alice', familiarity: 0.8, handles: [ handle ] } ),
+      [ ent('ke-alice', 'known-entity', { keid: 'alice', minds: true, name: 'Alice', familiarity: 0.8, handles: [ handle ] } ),
         ent('tom-alice', 'theory_of_mind', { keid: 'alice', modelConfidence: 0.7, beliefCount: 5 } ) ],
       artifact( { relationships: [ { keid: 'alice', agentName: 'Alice',
-        dossier: { kind: 'sentient', name: 'Alice', familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9 },
+        dossier: { minds: true, name: 'Alice', familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9 },
         mentalModel: { modelConfidence: 0.7, dominantIntention: null, estimatedEmotion: 'neutral' } } ] } ) )
     expect( sm.getEntity('ke-alice')!.metadata!['handles'] ).toEqual( [ handle ] )
     expect( sm.getEntity('tom-alice')!.metadata!['beliefCount'] ).toBe( 5 )
@@ -148,8 +149,8 @@ describe('waking from the artifact alone restores it as it was', () => {
 
   it('a person comes back with the handles they are reached at', () => {
     const { sm } = wake( [], artifact( { relationships: [ { keid: 'alice', agentName: 'Alice',
-      dossier: { kind: 'sentient', name: 'Alice', familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9, handles: [ handle ] } } ] } ) )
-    expect( sm.getEntity('ke-alice')!.metadata!['handles'] ).toEqual( [ handle ] )
+      dossier: { minds: true, name: 'Alice', familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9, handles: [ handle ] } } ] } ) )
+    expect( sm.getEntity('ke-alice')!.metadata!['handles'] ).toEqual( [ { keid: 'discord:1531', private: true } ] )
   } )
 } )
 

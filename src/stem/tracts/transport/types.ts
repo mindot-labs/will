@@ -140,7 +140,7 @@ export interface InboundMessageEnvelope extends BaseEnvelope {
   provenance?: import('#senses/index').SignalProvenance
   /** True when this thread is private — just this someone and the Will. */
   direct?:     boolean
-  /** What the room is called, e.g. `#general`. A label, not an address. */
+  /** What the place is called, e.g. `#general`. A label, not an address. */
   threadName?: string
 }
 

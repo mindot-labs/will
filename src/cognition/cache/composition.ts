@@ -183,16 +183,18 @@ function _composeBeliefs(
     evidence: 'single_observation' | 'recurring_pattern' | 'strong_pattern'
     tags: string[]
     about?: string[]
+    relation?: string
     bestW: number
   }
-  // By what is said AND of whom: the same words about two people are two beliefs.
+  // By what is said AND of whom: the same words about two people are two beliefs, and so
+  // is one standing to another the other way round.
   const byStmt = new Map<string, Agg & { statement: string }>()
 
   for( let i = 0; i < neighbors.length; i++ ){
     const w = weights[ i ] ?? 0
     for( const b of neighbors[ i ]!.pattern.output.newBeliefs ?? [] ){
       const about = Array.isArray( b.about ) ? b.about : b.about ? [ b.about as string ] : undefined
-      const key   = JSON.stringify( [ b.statement, ...[ ...( about ?? [] ) ].sort() ] )
+      const key   = JSON.stringify( [ b.statement, b.relation ?? '', ...( b.relation ? about ?? [] : [ ...( about ?? [] ) ].sort() ) ] )
       const cur   = byStmt.get( key )
       if( cur ){
         cur.weight += w
@@ -207,6 +209,7 @@ function _composeBeliefs(
         byStmt.set( key, {
           statement: b.statement,
           ...( about ? { about } : {} ),
+          ...( b.relation ? { relation: b.relation } : {} ),
           weight: w,
           confidence: b.confidence * w,
           category: b.category,
@@ -227,6 +230,7 @@ function _composeBeliefs(
       evidence: a.evidence,
       tags: [ ...a.tags ],
       ...( a.about ? { about: [ ...a.about ] } : {} ),
+      ...( a.relation ? { relation: a.relation } : {} ),
     } )
   }
   return result

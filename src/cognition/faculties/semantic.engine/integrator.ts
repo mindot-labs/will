@@ -26,10 +26,10 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { learnedBeliefs } from '#faculties/executive.engine/commands'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
-import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { subjectResolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
+import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, subjectsOf, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
 import { SemanticClustering } from '#faculties/semantic.engine/clustering'
 import { episodeContentToText } from '#memory/vector.content'
 
@@ -254,7 +254,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
-    this._who = resolverOf( state.entities as never )
+    this._who = subjectResolverOf( state.entities as never )
     this._followSubjects( tick )
 
     const commands: StateCommands = { set: [], delete: [], metrics: [] }
@@ -322,7 +322,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
           // live reference would freeze the integrator's own working array and crash the
           // next in-place mutation (_recordHistory push/shift on a reinforced belief).
           tags:               [ ...belief.tags ],
-          ...( belief.about ? { about: [ ...belief.about ] } : {} ),
+          ...subjectsOf( belief ),
           history:            [ ...( belief.history ?? [] ) ],
         },
       })
@@ -712,6 +712,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       const now = resolveSubjects( b.about, this._who ) ?? b.about
       if( now.length === b.about.length && now.every( ( id, i ) => id === b.about![ i ] ) ) continue
       b.about = now
+      if( now.length < 2 ) delete b.relation   // the two were one: nothing stands to itself
       moved.add( b )
     }
     if( moved.size === 0 ) return

@@ -19,7 +19,7 @@ const metricOf = ( r: any, key: string ) => ( r.commands?.metrics ?? [] ).find( 
 const stateWithDossier = ( keid: string, familiarity: number, resolution: number, extra: any[] = [] ) => {
   const entities = new Map<string, any>()
   entities.set(`ke-${keid}`, { id: `ke-${keid}`, type: 'known-entity',
-    metadata: { keid, kind: 'sentient', name: 'Mara', familiarity, valence: 0, encounterCount: 5, lastSeenTick: 10, resolutionConfidence: resolution } } )
+    metadata: { keid, minds: true, name: 'Mara', familiarity, valence: 0, encounterCount: 5, lastSeenTick: 10, resolutionConfidence: resolution } } )
   for( const e of extra ) entities.set( e.id, e )
   return { tick: 100, entities, metrics: new Map() } as any
 }

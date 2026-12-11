@@ -129,28 +129,28 @@ export interface TextMessage extends SensorySignal {
   speakerName?: string
   /**
    * True when `threadId` is a PRIVATE thread — this someone and the mind, nobody
-   * else listening. The single fact that decides whether a room is the right
+   * else listening. The single fact that decides whether this is the right
    * place for a given utterance, and the Discord edge has always computed it
    * (`isDM`) and discarded it before the mind could see it: a follow-up promised
    * in a DM went out to a public channel, because the roster's "where did I last
    * see them" is a different question from "where did I promise this".
    *
    * Undefined means the channel did not say, which is honestly different from
-   * false — an unknown room is not known to be public.
+   * false — an unknown place is not known to be public.
    */
   direct?: boolean
   /**
-   * What this room is CALLED, where the channel knows.
+   * What this place is CALLED, where the channel knows.
    *
-   * A room has had a dossier of its own since 0.9.0 and no way to be named, so
-   * every place the mind knew was the id it was reached at —
-   * `discord:1531261362838441996`. It rendered to the mind as "something", which
-   * is what the prompt says for a `thing` with no name, and left a mind deciding
+   * A place others can hear has had a dossier of its own since 0.9.0 and no way to
+   * be named, so every one the mind knew was the id it was reached at —
+   * `discord:1531261362838441996`. It rendered to the mind as "something", which is
+   * what the prompt says for what has no mind and no name, and left a mind deciding
    * *where* to say something choosing between two opaque numbers.
    *
-   * A display label, not an address: `#general` is what a person calls the room,
+   * A display label, not an address: `#general` is what a person calls it,
    * `discord:1531…` is how a message gets there, and 0.9.0 established that those
-   * are different facts. The bridge composes it, because what a room is called is
+   * are different facts. The bridge composes it, because what a place is called is
    * a platform's business and the mind should not learn Discord's spelling.
    */
   threadName?: string

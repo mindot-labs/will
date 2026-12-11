@@ -16,7 +16,7 @@
 export type AffordanceSource =
   | 'innate'      // always-on floor; needs no object (orient, rest, reflect, wait)
   | 'perceptual'  // evoked by a salient percept (inspect this, attend to that)
-  | 'social'      // evoked by a known sentient entity (reach out to them)
+  | 'social'      // evoked by someone known (reach out to them)
   | 'repertoire'  // a learned composite skill whose trigger matches now
   | 'ideomotor'   // pre-activated by the executive imagining the outcome
   | 'plan'        // pre-activated by an executing plan's current frontier step (top-down prior)
@@ -30,11 +30,23 @@ export interface SchemaPrecondition {
 }
 
 /**
- * What kind of target a schema binds when it becomes an affordance.
- * 'entity' = a sentient known-entity (a person); 'object' = a non-sentient
- * known-entity (a thing); 'percept' = a salient percept; 'none' = objectless.
+ * What kind of target a schema binds when it becomes an affordance: 'someone' = each
+ * known-entity with a mind; 'something' = each without one; 'percept' = a salient
+ * percept; 'none' = objectless. One the mind has not settled is bound by neither.
  */
-export type SchemaBinding = 'none' | 'entity' | 'object' | 'percept'
+export type SchemaBinding = 'none' | 'someone' | 'something' | 'percept'
+
+/** What a host may declare. 'entity' and 'object' were the words until 0.11, and are read for one release more. */
+export type DeclaredBinding = Exclude<SchemaBinding, 'percept'> | 'entity' | 'object'
+
+/** A binding as it was declared or saved, in the words used now. */
+export function readBinding( v: unknown ): SchemaBinding {
+  return v === 'entity' ? 'someone' : v === 'object' ? 'something'
+    : v === 'someone' || v === 'something' || v === 'percept' ? v : 'none'
+}
+
+/** Whether an ability is an act toward someone or something the mind knows. */
+export const bindsReferent = ( v: unknown ): boolean => [ 'someone', 'something' ].includes( readBinding( v ) )
 
 /**
  * A MotorSchema — a parameterized control program, not a flat effector row.
@@ -85,12 +97,12 @@ export type EffectorDeclaration =
       preconditions?: SchemaPrecondition[]
       /**
        * Whether the ability targets a specific *perceived* target (default
-       * 'none'). 'entity' binds it to each sentient known-entity (a person),
-       * 'object' to each non-sentient one (a thing) — so the Will can
-       * `give`/`greet` someone or `use`/`pick-up` something in particular; the
-       * bound target reaches the host as `ctx.targetEntityId`.
+       * 'none'). 'someone' binds it to each known-entity with a mind, 'something'
+       * to each without one — so the Will can `give`/`greet` someone or
+       * `use`/`pick-up` something in particular; the bound target reaches the host
+       * as `ctx.targetEntityId`.
        */
-      binds?:         'none' | 'entity' | 'object'
+      binds?:         DeclaredBinding
       /**
        * Routing tags folded into the schema (merged with 'external'/'host').
        * A tag the drive system recognises lets a homeostatic drive lift this

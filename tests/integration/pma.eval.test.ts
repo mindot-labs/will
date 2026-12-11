@@ -150,7 +150,7 @@ function makePMA(): PMASnapshot {
           estimatedEmotion:  'satisfaction',
         },
         dossier: {
-          kind:                 'sentient',
+          minds:                true,
           name:                 'Alice',
           familiarity:          0.55,
           valence:              0.4,

@@ -183,11 +183,11 @@ describe('Will facade — subject surface', () => {
       const repertoire = ( will.stem.getWillCognition( will.id ) as unknown as { schemaRepertoire: { getSchema( id: string ): any } } ).schemaRepertoire
       expect( repertoire.getSchema('forage') ).toBeUndefined()   // not declared at create
 
-      const ret = will.effector('forage', { handler: async () => 'ok', description: 'Search for food', cost: 0.3, binds: 'object' } )
+      const ret = will.effector('forage', { handler: async () => 'ok', description: 'Search for food', cost: 0.3, binds: 'something' } )
       expect( ret ).toBe( will )                                   // still chainable
 
       const forage = repertoire.getSchema('forage')
-      expect( forage ).toMatchObject( { cost: 0.3, binds: 'object', description: 'Search for food' } )
+      expect( forage ).toMatchObject( { cost: 0.3, binds: 'something', description: 'Search for food' } )
 
       // Bare-handler form still works (flat defaults).
       will.effector('wave', async () => 'ok')
@@ -196,13 +196,13 @@ describe('Will facade — subject surface', () => {
     finally { await will.stop() }
   }, 30_000 )
 
-  it('a binds:entity effector reaches the repertoire as an entity-bound schema', async () => {
+  it('an ability declared toward someone reaches the repertoire as one', async () => {
     const will = await Will.create( { ...base, name: 'Greeter', identity: { prompt: 'I greet.' },
-      effectors: { greet: { handler: async () => 'ok', binds: 'entity', description: 'Greet someone by name' } },
+      effectors: { greet: { handler: async () => 'ok', binds: 'someone', description: 'Greet someone by name' } },
     } )
     try {
       const repertoire = ( will.stem.getWillCognition( will.id ) as unknown as { schemaRepertoire: { getSchema( id: string ): any } } ).schemaRepertoire
-      expect( repertoire.getSchema('greet') ).toMatchObject( { binds: 'entity', description: 'Greet someone by name' } )
+      expect( repertoire.getSchema('greet') ).toMatchObject( { binds: 'someone', description: 'Greet someone by name' } )
     }
     finally { await will.stop() }
   }, 30_000 )

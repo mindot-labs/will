@@ -43,7 +43,7 @@ function stateKnowing( ...people: { keid: string; name?: string }[] ): ReadonlyS
   for( const p of people )
     entities.set( `ke-${p.keid}`, {
       id: `ke-${p.keid}`, type: 'known-entity',
-      metadata: { keid: p.keid, kind: 'sentient', ...( p.name ? { name: p.name } : {} ) },
+      metadata: { keid: p.keid, minds: true, ...( p.name ? { name: p.name } : {} ) },
     } )
   return { tick: 1, time: 0, entities, metrics: new Map() } as unknown as ReadonlySimulationState
 }

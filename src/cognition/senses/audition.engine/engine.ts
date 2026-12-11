@@ -251,7 +251,7 @@ addressed to someone else, while the person it was actually for never hears it.
 
 To reach someone else I name them in an action:
 
-{"type": "reach-out", "target": "<their name or id as it appears under '## People I Know'>",
+{"type": "reach-out", "target": "<their name or id as it appears under '## Who and What I Know'>",
  "args": {"content": "what I want to say to them"}}
 
 I am one conversation of a mind that is having several. Opening a channel is not mine to

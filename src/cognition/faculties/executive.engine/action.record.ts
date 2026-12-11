@@ -35,6 +35,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { EntityInput, Tick } from '#core/types'
+import { readBinding } from '#agency/types'
 
 export const ACTION_RECORD_TYPE = 'action.record'
 
@@ -140,7 +141,7 @@ export function staleActionRecordIds(
 // So each act is offered to memory the way speech is (`conversation.memory.ts`):
 // a `working_memory.item` that lives for the tick the consolidator reads it. How
 // strongly it goes in is how much it matters, read from the act's own schema: an
-// act toward someone (`binds: 'entity'`), an act through a host's ability
+// act toward someone (`binds: 'someone'`), an act through a host's ability
 // (`source: 'external'`), or any act that failed goes in as a spoken exchange
 // does; an objectless stance — rest, wait, orient, express, reflect — goes in
 // faintly, and the consolidator's own threshold decides, as it does for
@@ -158,7 +159,7 @@ export interface ActKind { source?: string; binds?: string }
 
 /** An act that reached someone, used a host's ability, or failed. An unknown schema is presumed to matter. */
 export function actMatters( r: ActionRecord, kind: ActKind | undefined ): boolean {
-  return r.status === 'failed' || !kind || kind.binds === 'entity' || kind.source === 'external'
+  return r.status === 'failed' || !kind || readBinding( kind.binds ) === 'someone' || kind.source === 'external'
 }
 
 /** The memory item for one recorded act — named for the record, so one act is one memory for its whole life. */

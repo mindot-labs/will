@@ -380,7 +380,8 @@ function parseTaggedBlocks(
     for( const r of asked ){
       if( !r || typeof r !== 'object') continue
       if( typeof r['doc'] === 'string' && r['doc'].trim() ){ recall.push( { doc: r['doc'].trim(), page: pageOf( r, 1 ) } ); continue }
-      const section = RECALL_SECTIONS.find( s => s === r['section'] )
+      const named   = r['section'] === 'people' ? 'known' : r['section']   // its name until 2026-12-11
+      const section = RECALL_SECTIONS.find( s => s === named )
       if( !section ) continue
       const query = typeof r['query'] === 'string' && r['query'].trim() ? r['query'].trim() : undefined
       recall.push( { section, page: pageOf( r, query ? 1 : 2 ), ...( query ? { query } : {} ) } )

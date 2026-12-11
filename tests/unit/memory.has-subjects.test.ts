@@ -32,14 +32,14 @@ const ctx  = createContext('sim', 'run', 42 )
 const MARA = mintReferentId('web:42'), EM = mintReferentId('chat:m'), TOMAS = mintReferentId('web:77')
 
 const someone = ( keid: string, name: string, over: object = {} ): EntityInput => ( { id: `ke-${ keid }`, type: 'known-entity',
-  metadata: { keid, name, kind: 'sentient', familiarity: 0.6, encounterCount: 4, firstSeenTick: 0, lastSeenTick: 1, resolutionConfidence: 0.6, valence: 0, reliability: 0.5, ...over } } )
+  metadata: { keid, name, minds: true, familiarity: 0.6, encounterCount: 4, firstSeenTick: 0, lastSeenTick: 1, resolutionConfidence: 0.6, valence: 0, reliability: 0.5, ...over } } )
 const alias = ( address: string, keid: string ): EntityInput => ( { id: `kea-${ address }`, type: 'known-entity-alias', metadata: { aliasKeid: address, canonicalKeid: keid } } )
 const APART = [ someone( MARA, 'Mara', { valence: 0.7 } ), alias('web:42', MARA ), someone( EM, 'Em' ), alias('chat:m', EM ), someone( TOMAS, 'Tomas' ), alias('web:77', TOMAS ) ]
 
 const exchange = ( entityId: string, userMessage: string, tick: number ) =>
   buildConversationExchange( { entityId, entityName: 'x', idSeed: tick, tick, userMessage, willReply: 'Noted.' } )
 const act = ( target: string, tick: number ) =>
-  actMemoryEntity(`act-${ tick }`, { type: 'send-seeds', status: 'completed', tick, outcome: 'sent', targetEntityId: target } as never, undefined, { binds: 'entity' } as never )
+  actMemoryEntity(`act-${ tick }`, { type: 'send-seeds', status: 'completed', tick, outcome: 'sent', targetEntityId: target } as never, undefined, { binds: 'someone' } as never )
 
 /** Working memory and the consolidator, over one committed state. */
 function remembering( ...entities: EntityInput[] ){

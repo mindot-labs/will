@@ -58,7 +58,7 @@ async function priorFor( state: ReadonlySimulationState ): Promise<number> {
 }
 
 describe('socialPrior — learned, not a constant', () => {
-  const known = { id: 'ke-f', type: 'known-entity', metadata: { keid: 'fabrice', kind: 'sentient', name: 'Fabrice' } }
+  const known = { id: 'ke-f', type: 'known-entity', metadata: { keid: 'fabrice', minds: true, name: 'Fabrice' } }
 
   it('is 0 for someone the mind has formed no opinion of', async () => {
     // A mind that knows no one scores exactly as it did before this term existed.

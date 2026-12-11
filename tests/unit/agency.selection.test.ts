@@ -490,7 +490,7 @@ describe('synthesizer → selector', () => {
       metrics:  { 'energy.level': 70 },
       entities: [ {
         id: 'ke-alice', type: 'known-entity',
-        metadata: { keid: 'alice', kind: 'sentient', name: 'Alice', familiarity: 0.9, valence: 0.6 },
+        metadata: { keid: 'alice', minds: true, name: 'Alice', familiarity: 0.9, valence: 0.6 },
       } ],
     })
 

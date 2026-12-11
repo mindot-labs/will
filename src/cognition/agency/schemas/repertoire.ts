@@ -25,7 +25,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import { logger } from '#core/logger'
-import type { MotorSchema, LearnedSkill } from '#agency/types'
+import { readBinding, type MotorSchema, type LearnedSkill } from '#agency/types'
 import type { EntityInput, ReadonlySimulationState } from '#core/types'
 import type { DenialFinality } from '#stem/policy/arbiter'
 import { INNATE_SCHEMAS, INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
@@ -390,7 +390,7 @@ function readSchema( m: Record<string, unknown> | undefined ): MotorSchema | und
     kind,
     source:        ( meta['source'] as MotorSchema['source'] ) ?? 'repertoire',
     cost:          typeof meta['cost'] === 'number' ? meta['cost'] as number : 0,
-    binds:         ( meta['binds'] as MotorSchema['binds'] ) ?? 'none',
+    binds:         readBinding( meta['binds'] ),
     preconditions: meta['preconditions'] as MotorSchema['preconditions'],
     composedOf:    Array.isArray( meta['composedOf'] ) ? meta['composedOf'] as string[] : undefined,
     baseValence:   typeof meta['baseValence'] === 'number' ? meta['baseValence'] as number : undefined,

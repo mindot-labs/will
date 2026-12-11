@@ -22,15 +22,19 @@
 //                       circumstances under which it worked.
 //
 // Deliberately NOT social-only. `keid` has always stood for *known entity* id and
-// the dossier has carried `kind: 'sentient' | 'thing'` since it shipped; the
-// first cut of this minted `person:` ids, which was a narrower word than the
-// system already used. A document, a repo, a dashboard, a room each have a what
-// and a where, and the where can change while the what stays put.
+// the dossier has held things beside people since it shipped; the first cut of this
+// minted `person:` ids, which was a narrower word than the system already used. A
+// document, a repo, a dashboard, a place each have a what and a where, and the where
+// can change while the what stays put.
+//
+// Two more questions about a referent are answered here, once, because each was
+// answered in several places: whether it is someone or something (`mindsOf`), and what
+// kind of thing it is (a concept, named by the mind's own word for it: ONTOLOGY §4.2).
 //
 // This is closer to how a person actually holds it. You know someone; you know
 // places; and separately you know where you usually find whom. Three things that
 // compose, not one contact record — which is why a handle carries evidence
-// (`lastAnsweredTick`) rather than a priority number somebody configured.
+// (`lastSeenTick`) rather than a priority number somebody configured.
 //
 // Everything here is pure and deterministic. `mintReferentId` hashes the first
 // transport id ever seen for that referent, so a recorded run and its replay mint
@@ -45,27 +49,85 @@ import { fnv1a } from '#agency/consequence'
  *
  * `ke` for known-entity, which is what `keid` has always stood for — the
  * vocabulary was never social. The first cut of this minted `person:` ids and
- * that was a narrower word than the system uses: the dossier has carried
- * `kind: 'sentient' | 'thing'` since it shipped, and the split here is not a
- * social idea. It is referent vs. access path, which is how anything is held —
- * you remember the book, and separately that it is on the shelf, on the Kindle,
- * or at the library. A document, a repo, a dashboard, a room all have several
- * routes that come and go while the thing itself stays put.
+ * that was a narrower word than the system uses: the dossier has held things beside
+ * people since it shipped, and the split here is not a social idea. It is referent
+ * vs. access path, which is how anything is held — you remember the book, and
+ * separately that it is on the shelf, on the Kindle, or at the library. A document, a
+ * repo, a dashboard, a place all have several routes that come and go while the thing
+ * itself stays put.
  */
 export const REFERENT_PREFIX = 'ke:'
 
 export const ALIAS_TYPE  = 'known-entity-alias'
 export const DOSSIER_TYPE = 'known-entity'
 
+/**
+ * Marks an id as a KIND of thing, by a word, and never a thing. An idea has no
+ * dossier, because an act is offered on everything that has one and nobody waters the
+ * idea of a seedling.
+ */
+export const CONCEPT_PREFIX = 'co:'
+export const CONCEPT_TYPE   = 'concept'
+
+/** A KIND of thing the mind knows, by its own word for it (ONTOLOGY §4.2). Its id is its entity's id. */
+export interface Concept {
+  id:       string
+  name:     string
+  /** Whether those of this kind are someone (true) or something (false). Absent: not settled. */
+  minds?:   boolean
+  /** The mind said so, or everything it has placed of this kind agrees. */
+  mindsBy?: 'verdict' | 'members'
+}
+
+/**
+ * What settled whether a referent is someone or something, the weakest first. The weaker
+ * never unsettles the stronger (ONTOLOGY §4.2).
+ */
+export const MINDS_EVIDENCE = [ 'sense', 'kind', 'voice', 'verdict' ] as const
+export type MindsBy = typeof MINDS_EVIDENCE[number]
+
 /** True for an anchor, false for a transport address (`discord:…`, `whatsapp:…`). */
 export function isReferentId( id: string ): boolean {
   return id.startsWith( REFERENT_PREFIX )
 }
 
+/** True for a kind of thing. */
+export function isConceptId( id: string ): boolean {
+  return id.startsWith( CONCEPT_PREFIX )
+}
+
+/** A kind's word, without what never makes it another one: capitals and spacing. */
+export function kindWord( word: string ): string {
+  return word.normalize('NFKC').trim().replace( /\s+/g, ' ').toLowerCase()
+}
+
+/** The id of the kind a word names, or an id as it is. From the word alone, so every run mints the same (R2). */
+export function conceptIdOf( word: string ): string {
+  return isConceptId( word.trim() ) ? word.trim() : `${ CONCEPT_PREFIX }${ fnv1a( kindWord( word ) ).toString( 36 ) }`
+}
+
+/** The word for a referent whose name is not known. */
+export const beingWord = ( minds: boolean | undefined ): string =>
+  minds === undefined ? 'someone or something' : minds ? 'someone' : 'something'
+
+/**
+ * Whether a dossier is someone (true), something (false), or not settled (undefined).
+ *
+ * A record from before this was asked holds `kind`, decided once from the sense the
+ * referent arrived through: `thing`, or `sentient` for everyone else, whoever the mind
+ * had only heard about included. Those were never placed by anything, so they are read
+ * as not settled.
+ */
+export function mindsOf( dossier: Record<string, unknown> | undefined ): boolean | undefined {
+  if( typeof dossier?.['minds'] === 'boolean') return dossier['minds']
+  if( dossier?.['kind'] === 'thing') return false
+  return dossier?.['kind'] === 'sentient' && ( num( dossier['encounterCount'] ) ?? 0 ) > 0 ? true : undefined
+}
+
 /**
  * Mint the anchor for a referent first met at `seedKeid`.
  *
- * Kind is deliberately NOT in the id. It lives on the dossier, because kind is
+ * What it is, is deliberately NOT in the id. That lives on the dossier, because it is
  * LEARNED and correctable — a handle you took for a bot turns out to be a person.
  * Baked into the id, correcting it would mean re-identifying, and every faculty
  * keyed off that id would lose its history of them at the moment it finally
@@ -87,29 +149,23 @@ export function mintReferentId( seedKeid: string ): string {
 /**
  * A way this referent has been reachable, and what happened there.
  *
- * `kind` is the one fact that decides whether a room is the right place for a
- * given utterance, and it was being computed at the Discord edge (`isDM`) and
- * discarded before the mind could see it.
+ * `private` is the one fact that decides whether this is the right place for a given
+ * utterance, and it was being computed at the Discord edge (`isDM`) and discarded
+ * before the mind could see it.
  *
- * `lastAnsweredTick` is evidence, not configuration — it arrives free from the
- * `social.responsiveness` signal. It is what lets the mind prefer the DM because
- * that is where this person actually answers, rather than because a constant in
- * the code says DMs rank higher.
+ * `lastSeenTick` is evidence, not configuration: they spoke here, so this reaches them.
+ * It stood beside two ticks, last used and last answered, that nothing ever wrote, and
+ * so the mind read "never answered me there" of whoever was talking to it.
  */
 export interface Handle {
   /** The transport address — what a channel bridge can actually deliver to. */
   keid:             string
-  /**
-   * 'dm' — a private thread. 'room' — somewhere others are listening. Left open
-   * for a non-social referent, where the meaningful distinction is a different one.
-   */
-  kind:             'dm' | 'room' | 'unknown'
-  /** The place this handle lives in, once places are dossiers of their own. */
+  /** True: only they hear what is said here. False: others can. Absent: nobody said. */
+  private?:         boolean
+  /** The place this is, by the anchor of its own dossier. A private one has none: it is them. */
   place?:           string
-  /** When the mind last SAID something here. */
-  lastUsedTick?:    Tick
-  /** When someone last answered it here — the only evidence that this route works. */
-  lastAnsweredTick?: Tick
+  /** When they last spoke to the mind here. Absent in a mind woken from its artifact, whose clock starts again. */
+  lastSeenTick?:    Tick
   /** Free-form, so a host can mark what its own vocabulary cares about. */
   tags?:            string[]
 }
@@ -129,6 +185,22 @@ function meta( e: EntityLike ): Record<string, unknown> {
 
 function str( v: unknown ): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined
+}
+
+function num( v: unknown ): number | undefined {
+  return typeof v === 'number' && Number.isFinite( v ) ? v : undefined
+}
+
+/**
+ * The handles a dossier holds, read whole. One saved before 2026-12-11 says `kind:
+ * 'dm' | 'room' | 'unknown'`, a chat application's words for the same one bit.
+ */
+export function readHandles( dossier: Record<string, unknown> | undefined ): Handle[] {
+  const held = dossier?.['handles']
+  if( !Array.isArray( held ) ) return []
+  return ( held as Array<Handle & { kind?: string }> )
+    .filter( h => typeof h?.keid === 'string')
+    .map( ( { kind, ...h } ) => h.private !== undefined || ( kind !== 'dm' && kind !== 'room' ) ? h : { ...h, private: kind === 'dm' } )
 }
 
 /**
@@ -181,9 +253,10 @@ export type Resolver = ( ref: string ) => string | undefined
  * two people genuinely can share a name — and the KnownEntityTracker's
  * recognition pass already guards fusing them.
  *
- * A private thread is the one id `## People I Know` shows for a person, so the
+ * A private thread is the one id `## Who and What I Know` shows for a person, so the
  * mind names people by it. It means them as long as they alone are reached there;
- * a room is a place with a dossier of its own, and never means who is in it.
+ * where others can hear is a place with a dossier of its own, and never means who is
+ * in it.
  *
  * Last, the anchor this address WOULD mint, when it is held: an artifact from before
  * they carried addresses has the dossiers alone, and minting is deterministic.
@@ -208,13 +281,13 @@ export function referentResolver(
       first( k.keid.toLowerCase(), k.keid )
       first( k.name?.trim().toLowerCase() ?? '', k.keid )
       for( const h of k.handles ?? [] ){
-        if( h?.kind === 'room' || typeof h?.keid !== 'string') continue
+        if( h.private === false ) continue
         const at = h.keid.toLowerCase()
         threads.set( at, threads.has( at ) && threads.get( at ) !== k.keid ? null : k.keid )
       }
     }
     for( const alias of aliases.keys() )
-      if( !spelled.has( alias.toLowerCase() ) ) spelled.set( alias.toLowerCase(), alias )
+      if( !isConceptId( alias ) && !spelled.has( alias.toLowerCase() ) ) spelled.set( alias.toLowerCase(), alias )
   }
 
   return ref => {
@@ -251,7 +324,26 @@ function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ ke
     const keid = str( m['keid'] )
     if( !keid ) continue
     const name = str( m['name'] )
-    yield { keid, ...( name ? { name } : {} ), ...( Array.isArray( m['handles'] ) ? { handles: m['handles'] as Handle[] } : {} ) }
+    yield { keid, ...( name ? { name } : {} ), handles: readHandles( m ) }
+  }
+}
+
+/**
+ * What a belief can be about: anyone or anything the mind knows, else a kind it holds,
+ * named by its word or by its id.
+ *
+ * The referent comes first, so a word that is both somebody's name and a kind means the
+ * somebody. Kept apart from `resolverOf`, which is what an act goes through: an act is
+ * toward something in the world, and a kind is not in it.
+ */
+export function subjectResolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolver {
+  const who = resolverOf( entities )
+  let aliases: ReadonlyMap<string, string> | undefined
+  return ref => {
+    const referent = who( ref )
+    if( referent ) return referent
+    const kind = canonicalOf( aliases ??= readAliases( entities ), conceptIdOf( ref ) )
+    return entities.get( kind )?.type === CONCEPT_TYPE ? kind : undefined
   }
 }
 
@@ -285,17 +377,13 @@ export function nameOf( entities: ReadonlyMap<string, EntityLike>, referentId: s
   return undefined
 }
 
-/** Every route the mind holds for this referent, most recently answered first. */
+/** Every route the mind holds for this referent, where they last spoke first. */
 export function handlesOf( entities: ReadonlyMap<string, EntityLike>, referentId: string ): Handle[] {
   for( const [ , e ] of entities ){
     if( e.type !== DOSSIER_TYPE || str( meta( e )['keid'] ) !== referentId ) continue
-    const raw = meta( e )['handles']
-    if( !Array.isArray( raw ) ) return []
-    return ( raw as Handle[] )
-      .filter( h => h && typeof h.keid === 'string' )
+    return readHandles( meta( e ) )
       .sort( ( a, b ) =>
-        ( b.lastAnsweredTick ?? -1 ) - ( a.lastAnsweredTick ?? -1 )
-        || ( b.lastUsedTick ?? -1 ) - ( a.lastUsedTick ?? -1 )
+        ( b.lastSeenTick ?? -1 ) - ( a.lastSeenTick ?? -1 )
         || ( a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0 ) )
   }
   return []
@@ -327,27 +415,23 @@ export function addressesOf( entities: ReadonlyMap<string, EntityLike>, referent
 /**
  * The route to use when the mind has expressed no preference.
  *
- * A DEFAULT, not a decision. Which room to speak in is the mind's call, made
+ * A DEFAULT, not a decision. Where to say something is the mind's call, made
  * from the circumstances it can now see; this only answers "nothing was chosen
  * and the words must still go somewhere" — the case where the alternative is
  * dropping the message.
  *
- * Ordering is evidence-first: somewhere this person has actually answered beats
- * somewhere they have not, and a DM beats a room only as a tiebreak. A live Will
- * lost a promised follow-up into a public channel precisely because its fallback
- * ranked "where I last saw them" above "where they talk to me".
+ * Where only they hear it, else wherever comes first (`handlesOf`: where they last
+ * spoke). A live Will lost a promised follow-up into a public channel precisely
+ * because its fallback ranked "where I last saw them" above "where they talk to me".
  */
 export function defaultHandle( handles: readonly Handle[] ): Handle | undefined {
-  if( handles.length === 0 ) return undefined
-  const answered = handles.filter( h => h.lastAnsweredTick !== undefined )
-  const pool     = answered.length > 0 ? answered : handles
-  return pool.find( h => h.kind === 'dm') ?? pool[0]
+  return handles.find( h => h.private ) ?? handles[0]
 }
 
 /**
  * Fold a newly-seen address into a person's handle list.
  *
- * Merges rather than appends: meeting someone again in a room already known is
+ * Merges rather than appends: meeting someone again in a place already known is
  * not a new way to reach them, it is news about an existing one. Pure — returns
  * a fresh array, so a caller writing it back through `setEntity` cannot
  * accidentally share a mutable reference with frozen state.
@@ -356,9 +440,6 @@ export function withHandle( handles: readonly Handle[], next: Handle ): Handle[]
   const out = handles.filter( h => h.keid !== next.keid )
   const old = handles.find( h => h.keid === next.keid )
   out.push( old ? { ...old, ...next,
-    // Never let a fresh sighting erase evidence the old record already held.
-    lastUsedTick:     next.lastUsedTick     ?? old.lastUsedTick,
-    lastAnsweredTick: next.lastAnsweredTick ?? old.lastAnsweredTick,
     tags: [ ...new Set([ ...( old.tags ?? [] ), ...( next.tags ?? [] ) ]) ],
   } : next )
   return out.sort( ( a, b ) => ( a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0 ) )

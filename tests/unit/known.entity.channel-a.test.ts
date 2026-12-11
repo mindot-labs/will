@@ -16,7 +16,7 @@ const cfg = ( params: Record<string, number> ) =>
 
 const dossier = ( keid: string, familiarity: number, resolution: number, reliability = 0.5 ) =>
   ( { id: `ke-${keid}`, type: 'known-entity',
-      metadata: { keid, kind: 'sentient', familiarity, valence: 0, reliability, encounterCount: 3, lastSeenTick: 10, resolutionConfidence: resolution } } )
+      metadata: { keid, minds: true, familiarity, valence: 0, reliability, encounterCount: 3, lastSeenTick: 10, resolutionConfidence: resolution } } )
 
 const stateWith = ( params: Record<string, number>, ...extra: any[] ) => {
   const entities = new Map<string, any>()

@@ -23,7 +23,7 @@ const percept = ( keid: string, opts: { domain?: string; name?: string; salience
 const emptyState = ( tick = 100 ) => ( { tick, entities: new Map(), metrics: new Map() } as any )
 
 describe('KnownEntityTracker — perceptual dossier accretion', () => {
-  it('creates a dossier on first encounter, with the channel-supplied name + kind', async () => {
+  it('creates a dossier on first encounter, with the channel-supplied name, as someone', async () => {
     const t = new KnownEntityTracker()
     expect( t.getDossier('alex') ).toBeUndefined()
 
@@ -33,7 +33,7 @@ describe('KnownEntityTracker — perceptual dossier accretion', () => {
     const d = t.getDossier('alex')!
     expect( d ).toBeDefined()
     expect( d.name ).toBe('Alex')
-    expect( d.kind ).toBe('sentient')            // audition → a mind
+    expect( d.minds ).toBe( true )               // it spoke
     expect( d.encounterCount ).toBe( 1 )
     expect( d.familiarity ).toBeCloseTo( 0.15, 5 ) // 0 + 0.15·(1−0)
     expect( d.resolutionConfidence ).toBeCloseTo( 0.45, 5 ) // name 0.4 + 1·0.05
@@ -111,7 +111,7 @@ describe('KnownEntityTracker — perceptual dossier accretion', () => {
     const t = new KnownEntityTracker()
     const entities = new Map<string, any>()
     entities.set('ke-sam', { id: 'ke-sam', type: 'known-entity',
-      metadata: { keid: 'sam', kind: 'sentient', name: 'Sam', familiarity: 0.5, valence: 0, encounterCount: 3, lastSeenTick: 40, resolutionConfidence: 0.55 } } )
+      metadata: { keid: 'sam', minds: true, name: 'Sam', familiarity: 0.5, valence: 0, encounterCount: 3, lastSeenTick: 40, resolutionConfidence: 0.55 } } )
     await t.react( 1000 as any, 100 as any, { tick: 100, entities, metrics: new Map() } as any, {} as any )
 
     const d = t.getDossier('sam')!

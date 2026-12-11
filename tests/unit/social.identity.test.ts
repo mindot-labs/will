@@ -23,6 +23,7 @@ import {
   REFERENT_PREFIX, isReferentId, mintReferentId, readAliases, canonicalOf,
   resolveKeid, nameOf, handlesOf, defaultHandle, withHandle, type Handle,
 } from '#cognition/social.identity'
+import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 
 interface E { type: string; metadata?: Record<string, unknown> }
 const world = ( ...rows: Array<[ string, E ]> ): Map<string, E> => new Map( rows )
@@ -66,7 +67,7 @@ describe('resolving anything the mind might name', () => {
   const PID = mintReferentId('discord:111')
   const w = world(
     dossier( PID, { name: 'Fabrice', handles: [
-      { keid: 'discord:111', kind: 'dm' }, { keid: 'whatsapp:999', kind: 'dm' },
+      { keid: 'discord:111', private: true }, { keid: 'whatsapp:999', private: true },
     ] } ),
     alias('discord:111', PID ),
     alias('whatsapp:999', PID ),
@@ -138,29 +139,32 @@ describe('the ways the mind knows to reach someone', () => {
     // away the second way to reach them. Choosing a route was impossible by
     // construction, because there was only ever one left.
     const hs = handlesOf( withHandles([
-      { keid: 'discord:dm:1', kind: 'dm' }, { keid: 'discord:room:9', kind: 'room' },
+      { keid: 'discord:dm:1', private: true }, { keid: 'discord:room:9', private: false },
     ]), PID )
     expect( hs.map( h => h.keid ).sort() ).toEqual([ 'discord:dm:1', 'discord:room:9' ])
   } )
 
-  it('orders by where they actually answer, not by where they were last seen', () => {
-    const hs = handlesOf( withHandles([
-      { keid: 'room', kind: 'room', lastUsedTick: 900 },
-      { keid: 'dm',   kind: 'dm',   lastUsedTick: 100, lastAnsweredTick: 120 },
-    ]), PID )
-    expect( hs[0]!.keid ).toBe('dm')
+  it('orders by where they last spoke, and then the same for everyone', () => {
+    const seen = ( ...hs: Handle[] ) => handlesOf( withHandles( hs ), PID ).map( h => h.keid )
+    expect( seen( { keid: 'a', lastSeenTick: 100 as never }, { keid: 'b', lastSeenTick: 900 as never }, { keid: 'c' } ) ).toEqual( [ 'b', 'a', 'c' ] )
+    expect( seen( { keid: 'b' }, { keid: 'a' } ) ).toEqual( [ 'a', 'b' ] )
   } )
 
-  it('prefers a route that has actually worked', () => {
+  it('goes to the private one when nothing was chosen, wherever they spoke last', () => {
     const chosen = defaultHandle([
-      { keid: 'room', kind: 'room', lastUsedTick: 900 },
-      { keid: 'dm',   kind: 'dm',   lastAnsweredTick: 120 },
+      { keid: 'room', private: false, lastSeenTick: 900 as never },
+      { keid: 'dm',   private: true,  lastSeenTick: 120 as never },
     ])
     expect( chosen?.keid ).toBe('dm')
   } )
 
-  it('still answers when nothing has ever worked — dropping the message is worse', () => {
-    const chosen = defaultHandle([ { keid: 'room', kind: 'room' } ])
+  it('reads the words a chat application gave them, as they were saved before', () => {
+    const saved = [ { keid: 'a', kind: 'dm', lastSeenTick: 5 }, { keid: 'b', kind: 'room' }, { keid: 'c', kind: 'unknown' } ]
+    expect( handlesOf( withHandles( saved as never ), PID ) ).toEqual( [ { keid: 'a', private: true, lastSeenTick: 5 }, { keid: 'b', private: false }, { keid: 'c' } ] )
+  } )
+
+  it('still answers when the only way is one others can hear — dropping the message is worse', () => {
+    const chosen = defaultHandle([ { keid: 'room', private: false } ])
     expect( chosen?.keid ).toBe('room')
   } )
 
@@ -174,8 +178,8 @@ describe('the ways the mind knows to reach someone', () => {
     // now see. This only covers "nothing was chosen and the words must still go
     // somewhere", so it must never be the only path to a room.
     const hs = handlesOf( withHandles([
-      { keid: 'room', kind: 'room', lastAnsweredTick: 500 },
-      { keid: 'dm',   kind: 'dm' },
+      { keid: 'room', private: false, lastSeenTick: 500 as never },
+      { keid: 'dm',   private: true },
     ]), PID )
     expect( hs.map( h => h.keid ) ).toContain('room')
   } )
@@ -183,42 +187,39 @@ describe('the ways the mind knows to reach someone', () => {
 
 describe('folding a fresh sighting into what is already known', () => {
   it('updates an existing route rather than stacking a duplicate', () => {
-    const out = withHandle([ { keid: 'discord:dm:1', kind: 'dm', lastUsedTick: 10 } ],
-                            { keid: 'discord:dm:1', kind: 'dm', lastUsedTick: 50 } )
-    expect( out ).toHaveLength( 1 )
-    expect( out[0]!.lastUsedTick ).toBe( 50 )
+    const out = withHandle([ { keid: 'discord:dm:1', private: true, lastSeenTick: 10 as never } ],
+                            { keid: 'discord:dm:1', private: true, lastSeenTick: 50 as never } )
+    expect( out ).toEqual( [ { keid: 'discord:dm:1', private: true, lastSeenTick: 50, tags: [] } ] )
   } )
 
   it('never lets a fresh sighting erase evidence already held', () => {
-    // Being seen in a room again is news about that room, not grounds to forget
-    // that they once answered there.
-    const out = withHandle([ { keid: 'r', kind: 'room', lastAnsweredTick: 42 } ],
-                            { keid: 'r', kind: 'room', lastUsedTick: 99 } )
-    expect( out[0]!.lastAnsweredTick ).toBe( 42 )
-    expect( out[0]!.lastUsedTick ).toBe( 99 )
+    // Met there again on a channel that did not say whether others could hear:
+    // not grounds to forget that they could, or which place it is.
+    const out = withHandle([ { keid: 'r', private: false, place: 'ke:r' } ], { keid: 'r', lastSeenTick: 99 as never } )
+    expect( out ).toEqual( [ { keid: 'r', private: false, place: 'ke:r', lastSeenTick: 99, tags: [] } ] )
   } )
 
   it('adds a genuinely new route', () => {
-    const out = withHandle([ { keid: 'a', kind: 'dm' } ], { keid: 'b', kind: 'room' } )
+    const out = withHandle([ { keid: 'a', private: true } ], { keid: 'b', private: false } )
     expect( out.map( h => h.keid ) ).toEqual([ 'a', 'b' ])
   } )
 
   it('unions tags instead of replacing them', () => {
-    const out = withHandle([ { keid: 'a', kind: 'dm', tags: [ 'work' ] } ],
-                            { keid: 'a', kind: 'dm', tags: [ 'urgent' ] } )
+    const out = withHandle([ { keid: 'a', private: true, tags: [ 'work' ] } ],
+                            { keid: 'a', private: true, tags: [ 'urgent' ] } )
     expect( out[0]!.tags!.sort() ).toEqual([ 'urgent', 'work' ])
   } )
 
   it('returns a fresh array — frozen state must never share a mutable reference', () => {
-    const original: Handle[] = [ { keid: 'a', kind: 'dm' } ]
-    const out = withHandle( original, { keid: 'b', kind: 'room' } )
+    const original: Handle[] = [ { keid: 'a', private: true } ]
+    const out = withHandle( original, { keid: 'b', private: false } )
     expect( out ).not.toBe( original )
     expect( original ).toHaveLength( 1 )
   } )
 
   it('orders deterministically, so two runs write byte-identical state', () => {
-    const a = withHandle( withHandle([], { keid: 'z', kind: 'dm' } ), { keid: 'a', kind: 'room' } )
-    const b = withHandle( withHandle([], { keid: 'a', kind: 'room' } ), { keid: 'z', kind: 'dm' } )
+    const a = withHandle( withHandle([], { keid: 'z', private: true } ), { keid: 'a', private: false } )
+    const b = withHandle( withHandle([], { keid: 'a', private: false } ), { keid: 'z', private: true } )
     expect( a.map( h => h.keid ) ).toEqual( b.map( h => h.keid ) )
   } )
 } )
@@ -248,10 +249,16 @@ describe('the room a message was addressed in survives the edge', () => {
     expect( sdk ).toMatch( /stimulus\.direct !== undefined/ )
   } )
 
-  it('reaches the dossier as a handle with its kind', () => {
-    const tracker = read('cognition/faculties/known.entity.tracker.ts')
-    expect( tracker ).toMatch( /raw\?\.direct === 'boolean'/ )
-    expect( tracker ).toMatch( /enc\.direct === true \? 'dm'/ )
+  it.each( [ [ true, { private: true } ], [ false, { private: false } ], [ undefined, {} ] ] )( 'reaches the dossier as it was said: direct %s', async ( direct, said ) => {
+    const t = new KnownEntityTracker()
+    t.onCognitiveEvent( { type: 'senses.audition.percept', salience: 0.5, payload: { domain: 'audition', sourceEntityId: 'web:42', raw: { threadId: 'web:t1', direct } } } as never )
+    await t.react( 1000 as never, 5 as never, { tick: 5, entities: new Map(), metrics: new Map() } as never, {} as never )
+    const [ handle ] = t.getDossier('web:42')!.handles
+    expect( handle ).toMatchObject( { keid: 'web:t1', lastSeenTick: 5, ...said } )
+    expect( 'private' in handle! ).toBe( direct !== undefined )
+    // Others can hear it: it is a place, with a dossier of its own, and the handle says which.
+    expect( handle!.place ).toBe( direct === false ? t.getDossier('web:t1')!.keid : undefined )
+    if( direct !== false ) expect( t.getDossier('web:t1') ).toBeUndefined()
   } )
 } )
 
@@ -333,8 +340,9 @@ describe('two records of one someone, both established', () => {
     // It has evidence a name-match does not — usually that somebody just told it.
     expect( tracker ).toMatch( /if\( u\.sameAs \)/ )
     expect( read('cognition/faculties/executive.engine/types.ts') ).toMatch( /sameAs\?:\s+string/ )
-    expect( read('cognition/faculties/executive.engine/commands.ts') ).toContain('u.sameAs')
-    expect( read('cognition/faculties/executive.engine/facet.ts') ).toContain('u.sameAs')
+    // Both seats hand over the whole update by the one function (facts.have-subjects has it driven).
+    expect( read('cognition/faculties/executive.engine/commands.ts') ).toContain('publishLearned(')
+    expect( read('cognition/faculties/executive.engine/facet.ts') ).toContain('publishLearned(')
   } )
 
   it('fuses through ONE implementation, however it was concluded', () => {
@@ -353,27 +361,6 @@ describe('two records of one someone, both established', () => {
   it('clears the doubt once it is answered', () => {
     const body = tracker.slice( tracker.indexOf('private _fuse('), tracker.indexOf('private _resolution') )
     expect( body ).toContain('suspectedSameAs = settled')
-  } )
-} )
-
-describe('a room is something the mind can know', () => {
-  const tracker = readFileSync( join( process.cwd(), 'src/cognition/faculties/known.entity.tracker.ts'), 'utf8')
-
-  it('gives a shared room its own dossier', () => {
-    // `kind: 'thing'` existed since this tracker shipped and nothing had ever
-    // created one — the seat for a non-person was built and left empty.
-    expect( tracker ).toMatch( /this\._getOrCreate\( enc\.thread, 'place', tick \)/ )
-  } )
-
-  it('does NOT give a private thread one — a DM is not a place, it is the person', () => {
-    // Otherwise every someone would be doubled by a room that is only them.
-    expect( tracker ).toMatch( /if\( enc\.direct === false \)\{/ )
-  } )
-
-  it('lets the mind see where it can reach someone and how that has gone', () => {
-    const factory = readFileSync( join( process.cwd(), 'src/cognition/faculties/executive.engine/prompt.factory.ts'), 'utf8')
-    expect( factory ).toContain('reachable:')
-    expect( factory ).toContain('never answered me there')
   } )
 } )
 

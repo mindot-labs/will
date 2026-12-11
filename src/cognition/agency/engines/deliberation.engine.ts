@@ -269,7 +269,7 @@ export class DeliberationEngine implements CognitiveEngine {
       // what agency-intent-30 actually is", and chose at 0.3 confidence anyway
       // because the instructions forbid inventing an action outside the list.
       //
-      // The prompt factory already holds this line for "## People I Know"
+      // The prompt factory already holds this line for "## Who and What I Know"
       // ("never leak the raw keid"); the deliberation focus is the one place that
       // did not. Resolved through the same dossier lookup, so a `reach-out toward
       // ke:1sqlkux` now reads as the person's name.

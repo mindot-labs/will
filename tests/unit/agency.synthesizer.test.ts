@@ -83,7 +83,7 @@ describe('AffordanceSynthesizer — perception evokes bound affordances', () => 
       entities: [ {
         id:       'ke-alice',
         type:     'known-entity',
-        metadata: { keid: 'alice', kind: 'sentient', name: 'Alice', familiarity: 0.8, valence: 0.4 },
+        metadata: { keid: 'alice', minds: true, name: 'Alice', familiarity: 0.8, valence: 0.4 },
       } ],
     }), CTX )
 
@@ -112,7 +112,7 @@ describe('AffordanceSynthesizer — a goal lifts outreach above the attention ca
       metrics:  { 'energy.level': 80, 'attention.capacity': 3 },
       entities: [
         { id: 'ke-dr-chen', type: 'known-entity',
-          metadata: { keid: 'dr-chen', kind: 'sentient', name: 'Dr. Chen', familiarity: 0.1, valence: 0.05 } },
+          metadata: { keid: 'dr-chen', minds: true, name: 'Dr. Chen', familiarity: 0.1, valence: 0.05 } },
         { id: 'goal-reach', type: 'goal',
           metadata: { status: 'active', priority: 0.95, targetEntityId: 'dr-chen',
                       description: 'Reach out to Dr. Chen' } },
@@ -137,7 +137,7 @@ describe('AffordanceSynthesizer — a goal lifts outreach above the attention ca
       metrics:  { 'energy.level': 80, 'attention.capacity': 3 },
       entities: [
         { id: 'ke-stranger', type: 'known-entity',
-          metadata: { keid: 'stranger', kind: 'sentient', name: 'Stranger', familiarity: 0.1, valence: 0.05 } },
+          metadata: { keid: 'stranger', minds: true, name: 'Stranger', familiarity: 0.1, valence: 0.05 } },
         ...flood,
       ],
     }), CTX )
@@ -158,7 +158,7 @@ describe('AffordanceSynthesizer — a goal lifts outreach above the attention ca
       metrics:  { 'energy.level': 80, 'attention.capacity': 3 },
       entities: [
         { id: 'ke-dr-chen', type: 'known-entity',
-          metadata: { keid: 'dr-chen', kind: 'sentient', name: 'Dr. Chen', familiarity: 0.1, valence: 0.05 } },
+          metadata: { keid: 'dr-chen', minds: true, name: 'Dr. Chen', familiarity: 0.1, valence: 0.05 } },
         // Entity-linked via a `keid:` tag (no targetEntityId metadata) — the convention
         // KnownEntityTracker uses for the curiosity goals it auto-forms about a new mind.
         { id: 'goal-curiosity', type: 'goal',
@@ -267,7 +267,7 @@ describe('AffordanceSynthesizer — ideomotor parameters passthrough (executive 
 describe('AffordanceSynthesizer — inspect reaches what curiosity is about', () => {
   const room = ( over: Record<string, unknown> = {} ) => ({
     id: 'ke-room', type: 'known-entity',
-    metadata: { keid: 'ke:room9', kind: 'thing', familiarity: 0.8, resolutionConfidence: 0.1, ...over },
+    metadata: { keid: 'ke:room9', minds: false, familiarity: 0.8, resolutionConfidence: 0.1, ...over },
   })
 
   const inspectsOf = ( set: EntityInput[] | undefined ) =>
@@ -313,7 +313,7 @@ describe('AffordanceSynthesizer — inspect reaches what curiosity is about', ()
       metrics: { 'energy.level': 70 },
       entities: [
         { id: 'ke-clearer', type: 'known-entity',
-          metadata: { keid: 'ke:clearer', kind: 'thing', familiarity: 0.8, resolutionConfidence: 0.5 } },
+          metadata: { keid: 'ke:clearer', minds: false, familiarity: 0.8, resolutionConfidence: 0.5 } },
         room(),   // same familiarity, far less resolved
       ],
     }), CTX )
@@ -366,7 +366,7 @@ const TRANSPORT = 'discord:1019376031150379101'
 
 const fabrice = () => ({
   id: 'ke-fabrice', type: 'known-entity',
-  metadata: { keid: ANCHOR, kind: 'sentient', name: 'Fabrice', familiarity: 0.8, valence: 0.4 },
+  metadata: { keid: ANCHOR, minds: true, name: 'Fabrice', familiarity: 0.8, valence: 0.4 },
 })
 const alias = () => ({
   id: 'alias-fabrice-discord', type: 'known-entity-alias',

@@ -5,7 +5,7 @@
  * Known-entity dossier → executive reasoning (Phase 1a). The Will's models of the others
  * it has met — theory-of-mind (what they want/feel), reputation (trust / reliability) and
  * attachment (closeness) — are joined per `keid` into ExecutiveContext.knownEntities and
- * rendered as "## People I Know", so the Will reasons about *whom it is dealing with*.
+ * rendered as "## Who and What I Know", so the Will reasons about *whom it is dealing with*.
  * Identity is provisional: a known entity surfaces by `name` when learned, else as
  * "someone" — the raw keid never leaks into the prompt.
  */
@@ -30,9 +30,9 @@ const stateWithEntities = () => {
 }
 
 describe('extractKnownEntities — joins the dossier per keid', () => {
-  it('merges theory-of-mind + reputation + attachment into one sentient dossier', () => {
+  it('merges theory-of-mind + reputation + attachment into one dossier, of someone', () => {
     const alex = extractKnownEntities( stateWithEntities() )!.find( m => m.keid === 'alex')!
-    expect( alex.kind ).toBe('sentient')
+    expect( alex.minds ).toBe( true )
     expect( alex.name ).toBe('Alex')
     expect( alex.intention ).toBe('get help with the report')
     expect( alex.emotion ).toBe('anxious')
@@ -44,18 +44,18 @@ describe('extractKnownEntities — joins the dossier per keid', () => {
   it('keeps name undefined for an entity the Will has not yet identified', () => {
     const sam = extractKnownEntities( stateWithEntities() )!.find( m => m.keid === 'sam')!
     expect( sam.name ).toBeUndefined()
-    expect( sam.kind ).toBe('sentient')
+    expect( sam.minds ).toBe( true )   // only a faculty that models minds knows of them
   } )
 
   it('surfaces a merely-perceived entity from its dossier, before any triple models it', () => {
     const entities = new Map<string, any>()
     // a known-entity dossier (from the perception binder) with no tom/reputation/bond
     entities.set('ke-mara', { id: 'ke-mara', type: 'known-entity',
-      metadata: { keid: 'mara', kind: 'sentient', name: 'Mara', familiarity: 0.3, lastSeenTick: 70 } } )
+      metadata: { keid: 'mara', minds: true, name: 'Mara', familiarity: 0.3, lastSeenTick: 70 } } )
     const mara = extractKnownEntities( { tick: 80, entities, metrics: new Map() } as any )!.find( m => m.keid === 'mara')!
     expect( mara ).toBeDefined()      // perceived ⇒ known, even unmodelled
     expect( mara.name ).toBe('Mara')
-    expect( mara.kind ).toBe('sentient')
+    expect( mara.minds ).toBe( true )
   } )
 
   it('sorts by interaction recency (most recent first)', () => {
@@ -86,8 +86,8 @@ describe('buildUserMessage — renders the dossier block (provisional identity)'
     } )
 
   it('renders a named entity by name, with its inferred state + trust/reliability', () => {
-    const msg = render( [ { keid: 'alex', kind: 'sentient', name: 'Alex', intention: 'get help', trust: 0.8, reliability: 0.72, closeness: 0.6 } ] )
-    expect( msg ).toContain('## People I Know')
+    const msg = render( [ { keid: 'alex', minds: true, name: 'Alex', intention: 'get help', trust: 0.8, reliability: 0.72, closeness: 0.6 } ] )
+    expect( msg ).toContain('## Who and What I Know')
     expect( msg ).toContain('- Alex')
     expect( msg ).toContain('seems to want: get help')
     expect( msg ).toContain('trust: 80%')
@@ -96,13 +96,13 @@ describe('buildUserMessage — renders the dossier block (provisional identity)'
   } )
 
   it('renders an un-named entity as "someone" — never the raw keid', () => {
-    const msg = render( [ { keid: 'sam-7f3a', kind: 'sentient', trust: 0.3 } ] )
+    const msg = render( [ { keid: 'sam-7f3a', minds: true, trust: 0.3 } ] )
     expect( msg ).toContain('- someone')
     expect( msg ).not.toContain('sam-7f3a')
   } )
 
   it('omits the block when the Will knows no one', () => {
-    expect( render() ).not.toContain('## People I Know')
-    expect( render( [] ) ).not.toContain('## People I Know')
+    expect( render() ).not.toContain('## Who and What I Know')
+    expect( render( [] ) ).not.toContain('## Who and What I Know')
   } )
 } )

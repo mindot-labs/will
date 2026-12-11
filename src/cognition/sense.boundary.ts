@@ -67,6 +67,7 @@ import { REVOCATION_TYPE }  from '#agency/revocation'
 import { SETTLEMENT_TYPE }  from '#agency/settlement'
 import { ACTION_RECORD_TYPE } from '#faculties/executive.engine/action.record'
 import { PERSONA_PRIOR_TYPE } from '#cognition/persona.prior'
+import { CONCEPT_TYPE } from '#cognition/social.identity'
 
 /**
  * Entity types that ARE the mind — written by its own engines about its own
@@ -105,7 +106,8 @@ export const MIND_OWN_ENTITY_TYPES: ReadonlySet<string> = new Set([
   // mind then holds about them, and re-perceiving it double-counts.
   'affect.blends', 'empathic_state', 'attachment.bond',
   'theory_of_mind', 'reputation',
-  'known-entity', 'known-entity-alias',
+  // A kind is an idea it holds about them (ONTOLOGY §4.2).
+  'known-entity', 'known-entity-alias', CONCEPT_TYPE,
 
   // ── conversation records ──────────────────────────────────────
   // SocialPerception is the sense that owns these (it reads

@@ -13,8 +13,13 @@
  *   - familiarity   — mere-exposure: rises with each encounter, decays in absence
  *   - encounterCount, lastSeen
  *   - name          — when the channel supplies one (e.g. TextMessage.speakerName)
- *   - kind          — sentient | thing
+ *   - minds         — someone (true), something (false), or not settled, and what says so
  *   - resolutionConfidence — how identified this referent is (drives curiosity, Phase 3)
+ *
+ * It keeps the KINDS the mind knows as well (`concept`, ONTOLOGY §4.2). That this is a
+ * valve is a belief, and what is known of valves is beliefs about them: what is kept
+ * here is the word, whether those of it are someone or something, and on each dossier
+ * an index of the kinds its beliefs say it is of.
  *
  * The *conscious* layer (facts learned in reasoning, a felt valence) is written separately
  * via `knownEntityUpdates` (Phase 2.2). The executive joins both, plus the social triple,
@@ -37,8 +42,11 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { Percept } from '#senses/index'
 import { GenerativeModel } from '#cognition/generative.model'
+import { kindHeldIn } from '#faculties/semantic.engine/types'
+import type { KnownEntityUpdate } from '#faculties/executive.engine/types'
 import {
-  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, type Handle,
+  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, mindsOf,
+  beingWord, conceptIdOf, CONCEPT_TYPE, MINDS_EVIDENCE, type Concept, type Handle, type MindsBy,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
 
@@ -56,7 +64,12 @@ export interface KnownEntityTrackerConfig {
 
 export interface KnownEntity {
   keid:                 string
-  kind:                 'sentient' | 'thing'
+  /** Someone (true) or something (false). Absent: not settled, and nothing is offered on it. */
+  minds?:               boolean
+  /** What settled it — the weaker never unsettles the stronger. */
+  mindsBy?:             MindsBy
+  /** The kinds its beliefs say it is of, the surest first. Read from them, never written to them. */
+  is?:                  Array<{ concept: string; confidence: number }>
   name?:                string
   /** Mere-exposure familiarity 0–1 — rises per encounter, decays in absence. */
   familiarity:          number
@@ -65,7 +78,7 @@ export interface KnownEntity {
   /**
    * Track-record reliability 0–1 — does it perform/behave as expected? An EMA of action
    * outcomes targeting this entity. General (a car/tool/place/person can have one), distinct
-   * from a sentient's *social* reputation. 0.5 = unknown.
+   * from the *social* reputation of someone. 0.5 = unknown.
    */
   reliability:          number
   encounterCount:       number
@@ -77,9 +90,8 @@ export interface KnownEntity {
    *
    * Distinct from an ALIAS, and the distinction is load-bearing: an alias is
    * another NAME for the same referent (a transport user id), a handle is a
-   * PLACE it can be reached (a thread, a room). One person has one identity and
-   * several rooms, and conflating them is what made "which room should I say
-   * this in?" unaskable.
+   * PLACE it can be reached. One person has one identity and several places, and
+   * conflating them is what made "where should I say this?" unaskable.
    */
   handles:              Handle[]
   /**
@@ -99,8 +111,8 @@ export interface KnownEntity {
   suspectedSameAs?:     string[]
 }
 
-/** Percept domains whose entities are minds. Everything else defaults to a thing. */
-const SENTIENT_DOMAINS = new Set<string>([ 'audition' ])
+/** Percept domains a mind is met through: what speaks there is someone. */
+const SPOKEN_DOMAINS = new Set<string>([ 'audition' ])
 
 // Per-entity curiosity (3.b): a *familiar* (≥) yet *unresolved* (<) referent earns a
 // specific "get to know them" pull; it subsides once resolution reaches RESOLVED.
@@ -140,6 +152,15 @@ const BLIP_DECAY_RATE  = 0.005
 const RECOGNITION_MERGE_MAX_ENCOUNTERS = 8
 const RECOGNITION_CONCURRENCY_WINDOW   = 20
 
+const weightOf = ( by: MindsBy | undefined ): number => by ? MINDS_EVIDENCE.indexOf( by ) : -1
+
+/** Whether this is someone or something, unless what already says so is stronger. */
+function judge( d: KnownEntity, minds: boolean, by: MindsBy ): void {
+  if( weightOf( by ) < weightOf( d.mindsBy ) ) return
+  d.minds   = minds
+  d.mindsBy = by
+}
+
 export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   readonly name = 'known-entity-tracker'
 
@@ -152,25 +173,27 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   // Recognition (Phase 5): alias keid → the canonical keid it was fused into. Incoming
   // references are redirected so an aliased referent never re-forms its own dossier.
   private _aliases = new Map<string, string>()
+  /** The kinds the mind knows, by id. */
+  private _concepts = new Map<string, Concept>()
+  /** Kinds some belief has been about, this session: one that no longer is, is let go. */
+  private _spokenOf = new Set<string>()
+  /** True once a belief has been seen in state. Before that the kinds held are the restored ones. */
+  private _indexed = false
   /** True after dossiers have been rehydrated from persisted state on first tick. */
   private _restored = false
 
   // Buffered from senses.*.percept events; drained each tick in react().
   private _pendingEncounters: Array<{
     keid: string; domain: string; name?: string
-    /** The room this encounter happened in, and whether it was a private one. */
+    /** The place this encounter happened in, and whether it was a private one. */
     thread?: string; direct?: boolean
-    /** What that room is called, where the channel offered a label. */
+    /** What that place is called, where the channel offered a label. */
     threadName?: string
   }> = []
   // Buffered from known.entity.learned (the conscious / reasoning write-path, Phase 2.2).
+  private _pendingConscious: Array<Omit<KnownEntityUpdate, 'learned'>> = []
   /** How many facts the mind holds about each referent, as of this tick. */
   private _facts = new Map<string, number>()
-  private _pendingConscious: Array<{
-    keid: string; name?: string; feeling?: number
-    /** "This is the same someone as that." The mind settling an identity itself. */
-    sameAs?: string
-  }> = []
   // Buffered from action.outcome — the reliability track-record signal (Phase 4).
   private _pendingOutcomes: Array<{ keid: string; signal: number }> = []
 
@@ -230,11 +253,10 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   onCognitiveEvent( e: CognitiveEvent ): StateCommands | void {
     this._model.observe( e.type, e.salience )
 
-    // Conscious learning (the reasoning write-path): a learned name + felt valence.
+    // Conscious learning (the reasoning write-path), whole.
     if( e.type === 'known.entity.learned'){
-      const u = e.payload as { keid?: string; name?: string; feeling?: number; sameAs?: string }
-      if( u?.keid && u.keid !== 'agent-self')
-        this._pendingConscious.push({ keid: u.keid, name: u.name, feeling: u.feeling, sameAs: u.sameAs })
+      const u = e.payload as Omit<KnownEntityUpdate, 'learned'> | undefined
+      if( u?.keid && u.keid !== 'agent-self') this._pendingConscious.push( u )
       return
     }
 
@@ -252,16 +274,16 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     if( !keid || keid === 'agent-self') return
 
     // A channel-supplied display name rides on the raw input (e.g. TextMessage.speakerName).
-    // A channel supplies the display name AND the room, both on the raw input.
+    // A channel supplies the display name AND the place, both on the raw input.
     // `direct` is the one bit the Discord edge computed (`isDM`) and threw away
-    // before the mind could see it — the single fact that decides whether a room
-    // is the right place for a given utterance.
+    // before the mind could see it — the single fact that decides whether this is
+    // the right place for a given utterance.
     const raw  = p?.raw as { speakerName?: unknown; threadId?: unknown; direct?: unknown; threadName?: unknown } | undefined
     const name = typeof raw?.speakerName === 'string' ? raw.speakerName : undefined
     const thread = typeof raw?.threadId === 'string' ? raw.threadId : undefined
     const direct = typeof raw?.direct === 'boolean' ? raw.direct : undefined
-    // What the room is CALLED. A place has had a dossier since 0.9.0 and no way
-    // to be named, so every room the mind knew rendered as "something".
+    // What the place is CALLED. It has had a dossier since 0.9.0 and no way to be
+    // named, so every place the mind knew rendered as "something".
     const threadName = typeof raw?.threadName === 'string' ? raw.threadName : undefined
 
     this._pendingEncounters.push({ keid, domain: p!.domain, name, thread, direct, threadName })
@@ -299,54 +321,69 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // Drain encounters — each percept is an exposure that re-warms familiarity.
     let touched = false
     for( const enc of this._pendingEncounters.splice( 0 ) ){
-      const d = this._getOrCreate( enc.keid, enc.domain, tick )
+      const d     = this._getOrCreate( enc.keid, tick )
+      const spoke = SPOKEN_DOMAINS.has( enc.domain )
+      judge( d, spoke, spoke ? 'voice' : 'sense')
       d.encounterCount += 1
       d.familiarity     = Math.min( 1, d.familiarity + this._growthRate * ( 1 - d.familiarity ) )
       d.lastSeenTick    = tick
       // Where this happened is part of what happened. Merged, not appended:
-      // meeting someone again in a room already known is news about that room,
+      // meeting someone again in a place already known is news about that place,
       // not a new way to reach them.
       if( enc.thread ){
-        d.handles = withHandle( d.handles, {
-          keid: enc.thread,
-          kind: enc.direct === true ? 'dm' : enc.direct === false ? 'room' : 'unknown',
-          lastSeenTick: tick,
-        } as Handle )
-
-        // The ROOM is a referent too, and gets a dossier of its own.
+        // A PLACE others can hear is a referent too, with a dossier of its own.
         //
-        // `kind: 'thing'` has existed since this tracker shipped and nothing had
-        // ever created one — SENTIENT_DOMAINS admits only audition, so the seat
-        // for a non-person was built and left empty. A place earns exactly the
-        // same things a person does: familiarity with the room, a felt valence
-        // toward it, and a reliability that means something real — whether the
-        // mind gets answered there. A shared room nobody replies in is a fact
-        // about the ROOM as much as about the people in it, and until now there
-        // was nowhere to put it.
+        // It earns exactly the same things a person does: familiarity with it, a
+        // felt valence toward it, and a reliability that means something real —
+        // whether the mind gets answered there. A place nobody replies in is a
+        // fact about the PLACE as much as about the people in it.
         //
-        // Private threads are deliberately excluded: a DM is not a place, it is
-        // the person. Giving it a dossier would double every someone.
-        if( enc.direct === false ){
-          const place = this._getOrCreate( enc.thread, 'place', tick )
+        // A private thread is deliberately excluded: it is not a place, it is the
+        // person. Giving it a dossier would double every someone.
+        const place = enc.direct === false ? this._getOrCreate( enc.thread, tick ) : undefined
+        if( place ){
+          judge( place, false, 'sense')
           place.encounterCount += 1
           place.familiarity     = Math.min( 1, place.familiarity + this._growthRate * ( 1 - place.familiarity ) )
           place.lastSeenTick    = tick
-          // A room learns its name the same way a person does — from what the
-          // channel offers, and only while it has none. Re-taken every encounter
-          // it would churn the cached prompt on a rename; more to the point, a
-          // name the mind already holds is the mind's, not the platform's.
+          // It learns its name the same way a person does — from what the channel
+          // offers, and only while it has none. Re-taken every encounter it would
+          // churn the cached prompt on a rename; more to the point, a name the mind
+          // already holds is the mind's, not the platform's.
           if( enc.threadName && !place.name ) place.name = enc.threadName
           place.resolutionConfidence = this._resolution( place )
         }
+
+        d.handles = withHandle( d.handles, {
+          keid: enc.thread, lastSeenTick: tick,
+          ...( enc.direct === undefined ? {} : { private: enc.direct } ),
+          ...( place ? { place: place.keid } : {} ),
+        } )
       }
       if( enc.name && !d.name ) d.name = enc.name   // learn a name the channel offers
       d.resolutionConfidence = this._resolution( d )
       touched = true
     }
 
-    // Drain conscious updates — a name learned in reasoning, and a felt valence (eased
-    // toward, not slammed). A known someone can exist here with no perceptual encounter.
-    for( const u of this._pendingConscious.splice( 0 ) ){
+    // Drain conscious updates — a name learned in reasoning, a felt valence (eased
+    // toward, not slammed), what something is. A known someone can exist here with no
+    // perceptual encounter.
+    const told = this._pendingConscious.splice( 0 )
+    // The kinds first, all of them: "a seedling is something" may be said before "this
+    // is a seedling" in the one breath, and would be taken for somebody of that name.
+    for( const u of told )
+      for( const word of ( Array.isArray( u.is ) ? u.is : [ u.is ] ) as unknown[] )
+        if( typeof word === 'string' && word.trim() ) this._conceive( word )
+
+    for( const u of told ){
+      // About a kind, and not about anything of it. Somebody who goes by the word comes first.
+      const kind = this._known( u.keid ) ? undefined : this._kindCalled( u.keid )
+      if( kind ){
+        if( typeof u.minds === 'boolean'){ kind.minds = u.minds; kind.mindsBy = 'verdict' }
+        if( typeof u.sameAs === 'string' && !this._known( u.sameAs ) ) this._fuseKinds( kind, u.sameAs, commands )
+        continue
+      }
+
       const d = this._meant( u.keid, u.name, tick )
       if( !d ) continue
 
@@ -360,6 +397,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       }
 
       if( u.name ) d.name = u.name
+      if( typeof u.minds === 'boolean') judge( d, u.minds, 'verdict')
       if( u.feeling != null )
         d.valence = Math.max( -1, Math.min( 1, d.valence + 0.5 * ( u.feeling - d.valence ) ) )
       d.resolutionConfidence = this._resolution( d )
@@ -385,21 +423,48 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // here and not counted as facts arrive: a fact can fade, be let go, or turn out to
     // be about somebody else, and then it no longer tells anyone apart. A belief with no
     // `lastUpdatedAt` is a copy on its way to being one (semantic.engine/integrator).
+    // What it IS is among them, and is indexed apart (`is`).
     const facts = new Map<string, number>()
+    const is    = new Map<string, Map<string, number>>()
     for( const e of state.entities.values() ){
       if( e.type !== 'belief' || e.metadata?.['lastUpdatedAt'] === undefined ) continue
+      this._indexed = true
       const about = e.metadata['about']
       if( !Array.isArray( about ) ) continue
-      for( const id of about as string[] ){
-        const keid = canonicalOf( this._aliases, id )
-        facts.set( keid, ( facts.get( keid ) ?? 0 ) + 1 )
+      const meant = ( about as string[] ).map( id => canonicalOf( this._aliases, id ) )
+      const held  = kindHeldIn({ about: meant, relation: e.metadata['relation'] })
+      if( held ){
+        const of = is.get( held.keid ) ?? new Map<string, number>()
+        of.set( held.concept, Math.max( of.get( held.concept ) ?? 0, ( e.metadata['confidence'] as number ) ?? 0 ) )
+        is.set( held.keid, of )
       }
+      for( const id of meant )
+        // A thing's kind is not one more fact beside itself (_resolution counts it).
+        if( !held || id === held.concept ) facts.set( id, ( facts.get( id ) ?? 0 ) + 1 )
     }
-    const before = this._facts
-    this._facts  = facts
+    const placedBy = ( d: KnownEntity ): string => `${ this._facts.get( d.keid ) ?? 0 }|${ d.is?.length ?? 0 }|${ d.minds }`
+    const before   = new Map( [ ...this._dossiers.values() ].map( d => [ d.keid, placedBy( d ) ] ) )
+    this._facts    = facts
+
+    if( this._indexed ){
+      for( const d of this._dossiers.values() ){
+        const of = [ ...( is.get( d.keid ) ?? [] ) ].filter( ( [ id ] ) => this._concepts.has( id ) )
+        if( of.length === 0 ){ delete d.is; continue }
+        d.is = of.map( ( [ concept, confidence ] ) => ( { concept, confidence } ) )
+                 .sort( ( a, b ) => b.confidence - a.confidence || ( a.concept < b.concept ? -1 : 1 ) )
+      }
+      // A kind is let go with the last belief about it. One nobody has spoken of YET
+      // is kept: its first belief is on its way to state.
+      for( const id of [ ...this._concepts.keys() ] )
+        if( facts.has( id ) ) this._spokenOf.add( id )
+        else if( this._spokenOf.delete( id ) ){
+          this._concepts.delete( id )
+          commands.delete!.push( id )
+        }
+      this._settleMinds()
+    }
     for( const d of this._dossiers.values() )
-      if( ( before.get( d.keid ) ?? 0 ) !== ( facts.get( d.keid ) ?? 0 ) )
-        d.resolutionConfidence = this._resolution( d )
+      if( before.get( d.keid ) !== placedBy( d ) ) d.resolutionConfidence = this._resolution( d )
 
     // Recognition (Phase 5): two referents the Will has resolved to the *same name* are very
     // likely the same someone — fuse them. Human-mind-like: provisional (two people *can*
@@ -421,7 +486,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // and so is someone the mind still knows something about: their fact would be left with
     // nobody to belong to.
     for( const d of [ ...this._dossiers.values() ] )
-      if( d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get( d.keid ) ){
+      if( d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get( d.keid ) && !d.is ){
         this._dossiers.delete( d.keid )
         commands.delete!.push(`ke-${d.keid}`)
       }
@@ -439,7 +504,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         type: 'known-entity',
         metadata: {
           keid:                 d.keid,
-          kind:                 d.kind,
+          ...( d.mindsBy ? { minds: d.minds, mindsBy: d.mindsBy } : {} ),
+          ...( d.is      ? { is: d.is } : {} ),
           name:                 d.name,
           familiarity:          d.familiarity,
           valence:              d.valence,
@@ -452,6 +518,10 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         },
       })
     }
+
+    for( const c of this._concepts.values() )
+      commands.set!.push({ id: c.id, type: CONCEPT_TYPE,
+        metadata: { name: c.name, ...( c.mindsBy ? { minds: c.minds, mindsBy: c.mindsBy } : {} ) } })
 
     commands.metrics!.push([ 'known_entity.tracked', this._dossiers.size ])
 
@@ -468,7 +538,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     commands.metrics!.push([ 'drive.curiosity_resolve', Math.min( 1, curiosity * this._curiosityGain ) ])
 
     // Per-entity curiosity (Phase 3.b): the vivid "who *was* that?". For a familiar-yet-
-    // unresolved someone, raise a specific pull — an attention.demand that GoalManager turns
+    // unresolved referent, raise a specific pull — an attention.demand that GoalManager turns
     // into a per-keid goal "get to know <name|someone>", completing on *that* referent's
     // resolution. Cleared once resolved. (keid is sanitised for the metric-condition parser,
     // which only accepts [\w.] names — keids may contain ':' e.g. web:42.)
@@ -483,7 +553,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
           type: 'attention.demand',
           metadata: {
             generatesGoal:           true,
-            goalDescription:         `Get to know ${d.name ?? 'someone I keep encountering'}`,
+            goalDescription:         `Get to know ${ d.name ?? `${ beingWord( d.minds ) } I keep encountering` }`,
             goalPriority:            0.45,
             goalTags:                [ 'curiosity', 'known-entity', `keid:${d.keid}` ],
             goalCompletionType:      'metric',
@@ -544,6 +614,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     canon.valence               = ( canon.valence + alias.valence ) / 2
     canon.reliability           = ( canon.reliability + alias.reliability ) / 2
     canon.name                ??= alias.name
+    if( alias.mindsBy && weightOf( alias.mindsBy ) > weightOf( canon.mindsBy ) ) judge( canon, alias.minds!, alias.mindsBy )
     for( const h of alias.handles ) canon.handles = withHandle( canon.handles, h )
 
     // The doubt is answered — on both sides, and about each other only. A
@@ -570,10 +641,77 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   /**
    * Resolution confidence: a learned name identifies a referent, and so does meeting them
    * again and knowing something about them. A fact says as much as two meetings.
+   *
+   * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel.
+   * Someone is more than their kind, and for them it is a fact like any other.
    */
   private _resolution( d: KnownEntity ): number {
-    const facts = this._facts.get( d.keid ) ?? 0
-    return Math.min( 1, ( d.name ? 0.4 : 0 ) + Math.min( 0.6, d.encounterCount * 0.05 + facts * 0.1 ) )
+    const kinds = d.is?.length ?? 0
+    const placed = d.minds === false && kinds > 0
+    const facts  = ( this._facts.get( d.keid ) ?? 0 ) + ( placed ? 0 : kinds )
+    return Math.min( 1, ( d.name ? 0.4 : 0 ) + ( placed ? 0.6 : 0 ) + Math.min( 0.6, d.encounterCount * 0.05 + facts * 0.1 ) )
+  }
+
+  // ── Kinds ────────────────────────────────────────────────
+
+  /** The kind a word names, when the mind holds one. */
+  private _kindCalled( word: string ): Concept | undefined {
+    return this._concepts.get( canonicalOf( this._aliases, conceptIdOf( word ) ) )
+  }
+
+  /** Begin a kind, the first time something is said to be of it. */
+  private _conceive( word: string ): void {
+    const id = canonicalOf( this._aliases, conceptIdOf( word ) )
+    if( !this._concepts.has( id ) ) this._concepts.set( id, { id, name: word.trim().replace( /\s+/g, ' ') } )
+    this._spokenOf.delete( id )   // its belief is on its way, even if the last one has just gone
+  }
+
+  /** Another word for a kind the mind holds, whether or not it held that word as a kind too. */
+  private _fuseKinds( canon: Concept, word: string, commands: StateCommands ): void {
+    const id = canonicalOf( this._aliases, conceptIdOf( word ) )
+    if( !word.trim() || id === canon.id ) return
+    const alias = this._concepts.get( id )
+    if( alias ){
+      if( alias.mindsBy === 'verdict' && canon.mindsBy !== 'verdict'){ canon.minds = alias.minds; canon.mindsBy = 'verdict' }
+      this._concepts.delete( id )
+      commands.delete!.push( id )
+    }
+    this._aliases.set( id, canon.id )
+    this._mintedAliases.push({ alias: id, canonical: canon.id })
+  }
+
+  /**
+   * Whether each kind, and then each referent nothing stronger has spoken for, is
+   * someone or something.
+   *
+   * A kind is what the mind said it is, else what everything it has placed of that kind
+   * agrees on — by a verdict or a voice only. What was itself placed by its kind has no
+   * say in it, or a kind and its members would hold each other up.
+   */
+  private _settleMinds(): void {
+    const placed = new Map<string, Set<boolean>>()
+    for( const d of this._dossiers.values() )
+      if( weightOf( d.mindsBy ) > weightOf('kind') )
+        for( const { concept } of d.is ?? [] )
+          placed.set( concept, ( placed.get( concept ) ?? new Set() ).add( d.minds! ) )
+
+    for( const c of this._concepts.values() ){
+      if( c.mindsBy === 'verdict') continue
+      const says = placed.get( c.id )
+      if( says?.size === 1 ){ c.minds = [ ...says ][ 0 ]; c.mindsBy = 'members' }
+      else { delete c.minds; delete c.mindsBy }
+    }
+
+    for( const d of this._dossiers.values() ){
+      if( weightOf( d.mindsBy ) > weightOf('kind') ) continue
+      const says = d.is?.map( k => this._concepts.get( k.concept )?.minds ).find( m => m !== undefined )
+      if( says !== undefined ){ d.minds = says; d.mindsBy = 'kind' }
+      else if( d.mindsBy === 'kind'){
+        // Its kinds no longer say. What it was before them: perceived, or only heard of.
+        delete d.minds; delete d.mindsBy
+        if( d.encounterCount > 0 ) judge( d, false, 'sense')
+      }
+    }
   }
 
   /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
@@ -583,8 +721,9 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   }
 
   /**
-   * The someone the mind means by `ref` when it records what it learned of them — or a
-   * new someone, when it has never met who it means.
+   * Who or what the mind means by `ref` when it records what it learned of them — or a
+   * new record, when it has never met what it means. Whether that is someone is not
+   * settled by its having heard of them.
    *
    * Every address the mind is shown belongs to someone already held here, so a lone
    * reference that finds nobody is a name it has heard, and that is what they are called.
@@ -595,10 +734,10 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _meant( ref: string, name: string | undefined, tick: Tick ): KnownEntity | undefined {
     const held = this._known( ref )
     if( held ) return held
-    if( name && name.trim().toLowerCase() !== ref.trim().toLowerCase() ) return this._getOrCreate( ref, 'audition', tick )
+    if( name && name.trim().toLowerCase() !== ref.trim().toLowerCase() ) return this._getOrCreate( ref, tick )
     if( ref.includes(':') ) return undefined
 
-    const d = this._getOrCreate( mintReferentId( ref.trim().toLowerCase() ), 'audition', tick )
+    const d = this._getOrCreate( mintReferentId( ref.trim().toLowerCase() ), tick )
     d.name ??= ref.trim()
     return d
   }
@@ -663,7 +802,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
    * longer a route. The same human met later on another channel resolves to this
    * same anchor instead of becoming a second person nobody could connect.
    */
-  private _getOrCreate( keid: string, domain: string, tick: Tick ): KnownEntity {
+  private _getOrCreate( keid: string, tick: Tick ): KnownEntity {
     keid = canonicalOf( this._aliases, keid )   // an alias lands on the canonical dossier
     const existing = this._dossiers.get( keid )
     if( existing ) return existing
@@ -681,7 +820,6 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
     const d: KnownEntity = {
       keid:                 anchor,
-      kind:                 SENTIENT_DOMAINS.has( domain ) ? 'sentient' : 'thing',
       familiarity:          0,
       valence:              0,
       reliability:          0.5,   // unknown until acted on
@@ -704,19 +842,27 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       }
 
     for( const entity of state.entities.values() ){
+      if( entity.type === CONCEPT_TYPE ){
+        const { name, minds, mindsBy } = ( entity.metadata ?? {} ) as Partial<Concept>
+        if( name ) this._concepts.set( entity.id, { id: entity.id, name, ...( mindsBy ? { minds, mindsBy } : {} ) })
+        continue
+      }
       if( entity.type !== 'known-entity') continue
       const m    = entity.metadata ?? {}
       const keid = m['keid'] as string | undefined
       if( !keid || this._dossiers.has( keid ) ) continue
 
+      // Saved before what settled it was kept: it was decided by the sense alone.
+      const minds = mindsOf( m )
       this._dossiers.set( keid, {
         keid,
-        kind:                 ( m['kind']                 as 'sentient' | 'thing') ?? 'sentient',
+        ...( minds === undefined ? {} : { minds, mindsBy: ( m['mindsBy'] as MindsBy | undefined ) ?? ( minds ? 'voice' : 'sense') } ),
+        ...( Array.isArray( m['is'] ) ? { is: m['is'] as KnownEntity['is'] } : {} ),
         name:                 ( m['name']                 as string | undefined ),
         familiarity:          ( m['familiarity']          as number ) ?? 0,
         valence:              ( m['valence']              as number ) ?? 0,
         reliability:          ( m['reliability']          as number ) ?? 0.5,
-        handles:              Array.isArray( m['handles'] ) ? ( m['handles'] as Handle[] ) : [],
+        handles:              readHandles( m ),
         ...( Array.isArray( m['suspectedSameAs'] ) ? { suspectedSameAs: m['suspectedSameAs'] as string[] } : {} ),
         encounterCount:       ( m['encounterCount']       as number ) ?? 0,
         lastSeenTick:         ( m['lastSeenTick']         as Tick )   ?? ( 0 as unknown as Tick ),

@@ -91,27 +91,27 @@ describe('agency — entity-bound effectors', () => {
   const personState = () => ( {
     tick: 1, time: 0,
     entities: new Map( [ [ 'ke-ada', { type: 'known-entity', metadata: {
-      keid: 'ada', kind: 'sentient', name: 'Ada',
+      keid: 'ada', minds: true, name: 'Ada',
       familiarity: 0.8, valence: 0.5, resolutionConfidence: 0.9,
     } } ] ] ),
     metrics: new Map(),
   } as any )
 
-  it('declares binds:entity on the schema (default stays none)', () => {
-    expect( externalSchemas( [ { name: 'give', binds: 'entity' } ] )[0]!.binds ).toBe('entity')
+  it('declares what it binds on the schema (default stays none)', () => {
+    expect( externalSchemas( [ { name: 'give', binds: 'someone' } ] )[0]!.binds ).toBe('someone')
     expect( externalSchemas( [ { name: 'ponder' } ] )[0]!.binds ).toBe('none')
     expect( externalSchemas( [ 'move' ] )[0]!.binds ).toBe('none')
   } )
 
-  it('binds an entity-effector to each perceived sentient entity, alongside innate reach-out', async () => {
-    const repertoire = new SchemaRepertoire( [ ...INNATE_SCHEMAS, ...externalSchemas( [ { name: 'give', binds: 'entity' } ] ) ] )
+  it('binds an ability toward someone to each one known to have a mind, alongside innate reach-out', async () => {
+    const repertoire = new SchemaRepertoire( [ ...INNATE_SCHEMAS, ...externalSchemas( [ { name: 'give', binds: 'someone' } ] ) ] )
     const synth = new AffordanceSynthesizer(); synth.attachRepertoire( repertoire )
     const field = ( ( await synth.react( 0, 1, personState(), CTX ) ).commands?.set ?? [] ).filter( ( e: any ) => e.type === 'affordance')
 
     const give = field.find( ( e: any ) => e.metadata?.schema === 'give')
     expect( give?.metadata?.targetEntityId ).toBe('ada')                    // bound to the person
     expect( ( give?.metadata?.parameters as any )?.targetEntityName ).toBe('Ada')
-    // additive, not a replacement: the innate entity schema still binds too
+    // additive, not a replacement: the innate one still binds too
     expect( field.some( ( e: any ) => e.metadata?.schema === 'reach-out' && e.metadata?.targetEntityId === 'ada') ).toBe( true )
   } )
 
@@ -125,12 +125,12 @@ describe('agency — entity-bound effectors', () => {
   } )
 } )
 
-describe('agency — object-binding + routing tags', () => {
+describe('agency — what an ability binds + routing tags', () => {
   const mixedState = () => ( {
     tick: 1, time: 0,
     entities: new Map( [
-      [ 'ke-ada', { type: 'known-entity', metadata: { keid: 'ada', kind: 'sentient', name: 'Ada', familiarity: 0.8 } } ],
-      [ 'ke-axe', { type: 'known-entity', metadata: { keid: 'axe', kind: 'thing',    name: 'Axe', familiarity: 0.5 } } ],
+      [ 'ke-ada', { type: 'known-entity', metadata: { keid: 'ada', minds: true, name: 'Ada', familiarity: 0.8 } } ],
+      [ 'ke-axe', { type: 'known-entity', metadata: { keid: 'axe', minds: false, name: 'Axe', familiarity: 0.5 } } ],
     ] ),
     metrics: new Map(),
   } as any )
@@ -141,20 +141,28 @@ describe('agency — object-binding + routing tags', () => {
     expect( s!.tags!.filter( t => t === 'external').length ).toBe( 1 )   // deduped
   } )
 
-  it('declares binds:object on the schema', () => {
-    expect( externalSchemas( [ { name: 'use', binds: 'object' } ] )[0]!.binds ).toBe('object')
+  it('reads the words a host declared before 0.12, and nothing it made up', () => {
+    const binds = ( b: unknown ) => externalSchemas( [ { name: 'use', binds: b } as never ] )[0]!.binds
+    expect( [ binds('something'), binds('object'), binds('entity') ] ).toEqual( [ 'something', 'something', 'someone' ] )
+    expect( [ binds('percept'), binds('anyone') ] ).toEqual( [ 'none', 'none' ] )   // the first is the engine's own
   } )
 
-  it('binds an object-effector to a thing and a person-effector to a person — never crossed', async () => {
+  it('a saved schema in the old words is still an ability toward someone', () => {
+    const repertoire = new SchemaRepertoire( INNATE_SCHEMAS )
+    repertoire.restoreComposites( new Map( [ [ 'x', { type: 'agency.schema', metadata: { id: 'greet-then-give', kind: 'composite', binds: 'entity' } } ] ] ) as never )
+    expect( repertoire.getSchema('greet-then-give')?.binds ).toBe('someone')
+  } )
+
+  it('binds one toward something to a thing and one toward someone to a person — never crossed', async () => {
     const repertoire = new SchemaRepertoire( [ ...INNATE_SCHEMAS, ...externalSchemas( [
-      { name: 'use',   binds: 'object' },
-      { name: 'greet', binds: 'entity' },
+      { name: 'use',   binds: 'something' },
+      { name: 'greet', binds: 'someone' },
     ] ) ] )
     const synth = new AffordanceSynthesizer(); synth.attachRepertoire( repertoire )
     const field = ( ( await synth.react( 0, 1, mixedState(), CTX ) ).commands?.set ?? [] ).filter( ( e: any ) => e.type === 'affordance')
     const targetsOf = ( schema: string ) => field.filter( ( e: any ) => e.metadata?.schema === schema ).map( ( e: any ) => e.metadata?.targetEntityId )
 
-    expect( targetsOf('use') ).toEqual( [ 'axe' ] )     // object-effector → the thing only
-    expect( targetsOf('greet') ).toEqual( [ 'ada' ] )   // person-effector → the person only
+    expect( targetsOf('use') ).toEqual( [ 'axe' ] )     // the thing only
+    expect( targetsOf('greet') ).toEqual( [ 'ada' ] )   // the person only
   } )
 } )

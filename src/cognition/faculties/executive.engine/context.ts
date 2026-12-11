@@ -13,8 +13,9 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
-import { nameOf as referentName, resolverOf, resolveSubjects } from '#cognition/social.identity'
+import { canonicalOf, CONCEPT_TYPE, mindsOf, nameOf as referentName, readAliases, readHandles, resolveSubjects, subjectResolverOf } from '#cognition/social.identity'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
+import { bindsReferent } from '#agency/types'
 import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
 import { compactText, queryMatch, type BroughtBack, type RecallRequest, type RecallSection } from '#faculties/executive.engine/view'
 
@@ -26,10 +27,10 @@ const SPOKEN_TURNS_SHOWN = 6
  * How many of each a call shows — attention, not the window (LOSSLESS_P5 D5).
  * The rest is counted and reachable by `[RECALL]`, a page of this size at a time.
  */
-export const PEOPLE_SHOWN   = 6
+export const KNOWN_SHOWN    = 6
 export const PERCEPTS_SHOWN = 10
 export const MEMORIES_SHOWN = 8
-export const SECTION_PAGE_SIZE = { beliefs: 30, people: PEOPLE_SHOWN, percepts: PERCEPTS_SHOWN, memories: MEMORIES_SHOWN,
+export const SECTION_PAGE_SIZE = { beliefs: 30, known: KNOWN_SHOWN, kinds: 12, percepts: PERCEPTS_SHOWN, memories: MEMORIES_SHOWN,
   'self-observations': 6, said: SPOKEN_TURNS_SHOWN, traits: 6 } as const
 
 export interface ContextDependencies {
@@ -167,17 +168,18 @@ export async function buildExecutiveContext(
     lastActionType:        g.lastActionType,
   }))
 
-  // People, those this call is with first, and what is known about each of them on
-  // their own line; every other belief under its own heading, naming its subject.
-  const who    = resolverOf( state.entities )
+  // Who and what it knows, those this call is with first, and what is known about each
+  // on their own line; every other belief under its own heading, naming its subject.
+  const who    = subjectResolverOf( state.entities )
   const withMe = new Set( resolveSubjects( attending, who ) )
   const ranked = rankKnownEntities( state )
   const inOrder = [ ...ranked.filter( p => withMe.has( p.keid ) ), ...ranked.filter( p => !withMe.has( p.keid ) ) ]
-  const peopleInView = Math.max( PEOPLE_SHOWN, inOrder.filter( p => withMe.has( p.keid ) ).length )
-  const { beliefs, beyond: beliefsBeyond, people } = viewBeliefs( {
+  const knownInView = Math.max( KNOWN_SHOWN, inOrder.filter( p => withMe.has( p.keid ) ).length )
+  const { beliefs, beyond: beliefsBeyond, known, kinds } = viewBeliefs( {
     held:    deps.semanticIntegrator?.getBeliefs() ?? [],
-    people:  inOrder,
-    inView:  peopleInView,
+    known:   inOrder,
+    kinds:   kindsHeld( state ),
+    inView:  knownInView,
     withMe,
     tick:    state.tick as unknown as number,
     goals:   goalsList,
@@ -315,10 +317,12 @@ export async function buildExecutiveContext(
     spokenTurns,
     behavioralDisposition,
     selfTuning,
-    knownEntities: people.length > 0 ? people.slice( 0, peopleInView ) : undefined,
+    knownEntities: known.length > 0 ? known.slice( 0, knownInView ) : undefined,
+    ...( kinds.inView.length > 0 ? { kinds: kinds.inView } : {} ),
     outOfView: {
       beliefs:     beliefsBeyond,
-      people:      people.slice( peopleInView ),
+      known:       known.slice( knownInView ),
+      kinds:       kinds.beyond,
       percepts:    perceptsRanked.slice( PERCEPTS_SHOWN ),
       spokenTurns: spokenRanked.slice( SPOKEN_TURNS_SHOWN ),
     },
@@ -369,7 +373,7 @@ export function extractAbilities( state: ReadonlySimulationState ): ExecutiveCon
     const m = e.metadata as Record<string, unknown> | undefined
     if( e.type === SCHEMA_ENTITY_TYPE && m?.['source'] === 'external' && typeof m['id'] === 'string'){
       const a = entry( m['id'] as string, typeof m['description'] === 'string' ? m['description'] as string : undefined )
-      if( m['binds'] === 'entity' || m['binds'] === 'object') a.towardReferent = true
+      if( bindsReferent( m['binds'] ) ) a.towardReferent = true
     }
   }
 
@@ -416,12 +420,23 @@ export function extractCurrentFocus(
   }
 }
 
+/** The kinds of thing it knows, by name. */
+function kindsHeld( state: ReadonlySimulationState ): NonNullable<ExecutiveContext['kinds']> {
+  const kinds: NonNullable<ExecutiveContext['kinds']> = []
+  for( const e of state.entities.values() )
+    if( e.type === CONCEPT_TYPE ){
+      const { name, minds } = ( e.metadata ?? {} ) as { name?: string; minds?: boolean }
+      if( name ) kinds.push({ keid: e.id, name, ...( minds === undefined ? {} : { minds } ) })
+    }
+  return kinds.sort( ( a, b ) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0 )
+}
+
 /**
- * The Will's social models — its understanding of other agents. Joins the social-cognition
- * stack by keid: theory-of-mind (`tom-*`: what they want/feel), reputation
- * (`reputation-*`: trust/cooperativeness), and attachment (`bond-*`: closeness). Sorted by
- * interaction recency and capped, so the executive can reason about *whom it is dealing
- * with* without flooding the prompt. Undefined when the Will knows no one.
+ * Everyone and everything the Will knows: the dossier, joined by keid with the faculties
+ * that model other minds — theory-of-mind (`tom-*`: what they want/feel), reputation
+ * (`reputation-*`: trust/cooperativeness) and attachment (`bond-*`: closeness). Sorted by
+ * recency, so the executive can reason about *whom and what it is dealing with* without
+ * flooding the prompt.
  */
 export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable<ExecutiveContext['knownEntities']> {
   type Acc = NonNullable<ExecutiveContext['knownEntities']>[number] & { _recency: number }
@@ -429,19 +444,14 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
 
   // Recognition (Phase 5): redirect a fused alias keid to its canonical referent, so the
   // triple / dossier / beliefs under the old keid all aggregate under the one someone.
-  const alias = new Map<string, string>()
-  for( const e of state.entities.values() )
-    if( e.type === 'known-entity-alias'){
-      const a = e.metadata?.aliasKeid as string | undefined
-      const c = e.metadata?.canonicalKeid as string | undefined
-      if( a && c ) alias.set( a, c )
-    }
+  const alias = readAliases( state.entities )
+  const kinds = new Map( kindsHeld( state ).map( k => [ k.keid, k.name ] ) )
   const get = ( id: string ): Acc => {
-    id = alias.get( id ) ?? id
+    id = canonicalOf( alias, id )
     let a = byKeid.get( id )
-    // kind is 'sentient' for the whole social triple; 'thing' dossiers arrive with the
-    // generalised store. name stays undefined until the Will actually learns it.
-    if( !a ){ a = { keid: id, kind: 'sentient', _recency: 0 }; byKeid.set( id, a ) }
+    // What only the faculties that model minds know of is someone; a dossier, when there
+    // is one, says for itself. name stays undefined until the Will actually learns it.
+    if( !a ){ a = { keid: id, minds: true, _recency: 0 }; byKeid.set( id, a ) }
     return a
   }
 
@@ -458,30 +468,39 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
       if( typeof m.name === 'string') a.name = m.name
       a.trust           = m.trustworthiness as number
       a.cooperativeness = m.cooperativeness as number
-      a.reliability   ??= m.reliability as number   // sentient social reliability — the dossier's wins if present
+      a.reliability   ??= m.reliability as number   // the social one — the dossier's wins if present
       a._recency        = Math.max( a._recency, ( m.lastInteractionTick as number ) ?? 0 )
     }
     else if( e.type === 'known-entity' && m.keid ){
-      // The perceptual dossier (known.entity.tracker): a learned name, the kind, recency,
+      // The perceptual dossier (known.entity.tracker): a learned name, what it is, recency,
       // and the *general* track-record reliability (decision #3 — authoritative over the
-      // sentient social one). (familiarity is intentionally NOT surfaced — it decays each
+      // social one). (familiarity is intentionally NOT surfaced — it decays each
       // tick and would churn the cached prompt; it stays internal to the tracker.)
       const a = get( m.keid as string )
       if( typeof m.name === 'string') a.name = m.name
-      if( m.kind === 'thing' || m.kind === 'sentient') a.kind = m.kind as 'thing' | 'sentient'
+      const minds = mindsOf( m )
+      if( minds === undefined ) delete a.minds
+      else a.minds = minds
+      if( Array.isArray( m.is ) )
+        a.is = ( m.is as Array<{ concept: string; confidence: number }> ).flatMap( k => {
+          const name = kinds.get( k.concept )
+          return name ? [ { ...k, name } ] : []
+        } )
       if( typeof m.reliability === 'number') a.reliability = m.reliability as number
 
       // The routes, so choosing where to say something is a decision the mind
       // makes rather than a fallback the plumbing makes for it.
-      if( Array.isArray( m.handles ) )
-        a.handles = ( m.handles as Array<{ keid?: string; kind?: string; lastAnsweredTick?: number }> )
-          .filter( h => typeof h?.keid === 'string')
-          .map( h => ({
-            keid: h.keid!,
-            kind: h.kind ?? 'unknown',
-            ...( typeof h.lastAnsweredTick === 'number'
-              ? { answeredAgo: Math.max( 0, state.tick - h.lastAnsweredTick ) } : {} ),
-          }) )
+      const handles = readHandles( m )
+      if( handles.length > 0 )
+        a.handles = handles.map( h => {
+          const place = h.place && referentName( state.entities, canonicalOf( alias, h.place ) )
+          return {
+            keid: h.keid,
+            ...( h.private === undefined ? {} : { private: h.private } ),
+            ...( place ? { place } : {} ),
+            ...( h.lastSeenTick === undefined ? {} : { metAgo: Math.max( 0, state.tick - h.lastSeenTick ) } ),
+          }
+        } )
 
       // An identity the mind has not settled. Carried as NAMES where it knows
       // them, because a raw keid in a prompt is noise it cannot act on.
@@ -502,10 +521,10 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
     .map( ( { _recency, ...rest } ) => rest )
 }
 
-/** The people I know as the view shows them: the most recent few, or undefined when none. */
+/** Who and what I know as the view shows them: the most recent few, or undefined when none. */
 export function extractKnownEntities( state: ReadonlySimulationState ): ExecutiveContext['knownEntities'] {
-  const people = rankKnownEntities( state )
-  return people.length > 0 ? people.slice( 0, PEOPLE_SHOWN ) : undefined
+  const known = rankKnownEntities( state )
+  return known.length > 0 ? known.slice( 0, KNOWN_SHOWN ) : undefined
 }
 
 /**
