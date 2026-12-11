@@ -2618,7 +2618,8 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
         /**
          * Whom or what: an anchor, an address, or a name. Both sides are resolved as
          * the question is asked, so an episode filed under someone since found to be
-         * somebody else already known answers for them.
+         * somebody else already known answers for them. A thing let go of has no record
+         * to resolve to, and the host's id of it still finds it: that always meant one anchor.
          */
         about?: string[];
         fromTick?: Tick;
@@ -2901,6 +2902,9 @@ declare class DefaultVectorMemoryAdapter implements VectorMemoryAdapter {
      * alone, at most a hundred characters, so recall could find that she had read a
      * listing and never the part of it that answered. A page longer than the
      * embedder takes is split into pieces, never cut.
+     *
+     * What it was about goes with the label: a host's `{ status: 'late' }` about a thing it
+     * calls *Cement delivery* has that name in neither.
      */
     private _texts;
     indexBatch(episodes: Array<{
@@ -5085,6 +5089,22 @@ type RecallRequest = {
     query?: string;
 };
 
+/** One thing a signal is about, as its host names it (ONTOLOGY §4.4). */
+interface SignalReferent {
+    /**
+     * The host's own id for it, namespaced as a speaker's is: `erp:D-9`, `gh:bed-3`. The host
+     * vouches for it: the same id is the same thing, and two ids are two things whatever
+     * they are called. Only the mind can find that two of them are one.
+     */
+    id: string;
+    /** What kind of thing it is, in the host's word: `delivery`, `bed`. */
+    is?: string;
+    /** What it is called, when it has a name. */
+    name?: string;
+    /** The part it plays in this signal: `supplier`, `where`. Shown to the mind, and never taken for a relation. */
+    as?: string;
+}
+
 interface ExecutiveOutputFull {
     actions: Array<{
         type: string;
@@ -6910,6 +6930,15 @@ interface Concept {
 declare const MINDS_EVIDENCE: readonly ["sense", "kind", "voice", "verdict"];
 type MindsBy = typeof MINDS_EVIDENCE[number];
 /**
+ * An id a host gave for something a signal was about, and the kind it said that is, by the
+ * concept's id (ONTOLOGY §4.4). It is the host's word and stays apart from what the mind
+ * finds: neither is ever written over the other (§4.5).
+ */
+interface Vouched {
+    id: string;
+    is?: string;
+}
+/**
  * A way this referent has been reachable, and what happened there.
  *
  * `private` is the one fact that decides whether this is the right place for a given
@@ -6937,8 +6966,9 @@ interface Handle {
  * KnownEntityTracker — the cross-modal binder, and owner of the known-entity dossier.
  *
  * This is the faculty `base.sense.engine.ts` anticipates: it subscribes to every
- * `senses.*.percept` and, per `sourceEntityId`, accretes a dossier — the node for anything
- * the Will has come to know (someone or something). It maintains the *perceptual /
+ * `senses.*.percept` and accretes a dossier for whoever it came from and for each thing it
+ * was about (ONTOLOGY §4.4) — the node for anything the Will has come to know (someone or
+ * something). What a host places in the world is met the same way. It maintains the *perceptual /
  * subconscious* layer of that knowledge:
  *
  *   - familiarity   — mere-exposure: rises with each encounter, decays in absence
@@ -6946,6 +6976,11 @@ interface Handle {
  *   - name          — when the channel supplies one (e.g. TextMessage.speakerName)
  *   - minds         — someone (true), something (false), or not settled, and what says so
  *   - resolutionConfidence — how identified this referent is (drives curiosity, Phase 3)
+ *   - vouched       — the ids a host gave it, and what it said it is, apart from what the mind finds
+ *
+ * A world is full of things named after what they are, so a name their host gave neither
+ * makes two of them one nor keeps either for good. What keeps a thing is the mind having
+ * something of its own about it.
  *
  * It keeps the KINDS the mind knows as well (`concept`, ONTOLOGY §4.2). That this is a
  * valve is a belief, and what is known of valves is beliefs about them: what is kept
@@ -6983,7 +7018,15 @@ interface KnownEntity {
         concept: string;
         confidence: number;
     }>;
+    /**
+     * The host's own ids for it, and the kind it says each is of. One in here is a thing a
+     * signal was about, or one the host placed: an identity vouched for, never fused with
+     * another by its name. Never written to by the mind.
+     */
+    vouched?: Vouched[];
     name?: string;
+    /** Whose word the name is, while it is only the host's. Absent: a speaker's own, or the mind's. */
+    nameBy?: 'host';
     /** Mere-exposure familiarity 0–1 — rises per encounter, decays in absence. */
     familiarity: number;
     /** Felt affective tone toward the entity (−1..1). Set by the conscious layer (2.2). */
@@ -7041,6 +7084,8 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     private _pendingConscious;
     /** How many facts the mind holds about each referent, as of this tick. */
     private _facts;
+    /** Whoever and whatever the mind is bound to, wants something of, or is acting toward, as of this tick. */
+    private _heldTo;
     private _pendingOutcomes;
     /**
      * Aliases minted this tick, awaiting persistence. `_getOrCreate` runs deep inside
@@ -7094,8 +7139,9 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
      * Resolution confidence: a learned name identifies a referent, and so does meeting them
      * again and knowing something about them. A fact says as much as two meetings.
      *
-     * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel.
-     * Someone is more than their kind, and for them it is a fact like any other.
+     * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel,
+     * and that holds from the moment its host says it is one. Someone is more than their
+     * kind, and for them it is a fact like any other.
      */
     private _resolution;
     /** The kind a word names, when the mind holds one. */
@@ -7106,12 +7152,44 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     private _fuseKinds;
     /**
      * Whether each referent nothing stronger has spoken for is someone or something, as the
-     * surest of its kinds that the mind has said it of.
+     * surest of its kinds that the mind has said it of. What it found this to be comes
+     * before what the host calls it.
      *
      * Only from the kind to the thing. That the one helper it has met is someone does not
      * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
      */
     private _settleMinds;
+    /** One more time with it. */
+    private _meet;
+    /**
+     * A thing a signal is about, by the id its host gave it. Whether it is someone or
+     * something is not settled by that: a customer is named in the same place as a parcel,
+     * and nobody asked the host which is which.
+     *
+     * An anchor is the mind's id and not the host's, so one handed back means who it means,
+     * and nobody when it is no longer held.
+     */
+    private _vouchedFor;
+    /** Whoever and whatever has a claim on the mind that is not a belief: a bond, a goal or a plan still open, an act on its way. */
+    private _readHeldTo;
+    /**
+     * Whether the mind has anything of its own about it: a fact, a kind, a feeling or a
+     * verdict it gave, a name that is not only the host's, or a claim on it (`_readHeldTo`).
+     */
+    private _remarked;
+    /** A thing it knows only because signals were about it, and has nothing of its own about. Not one that has spoken. */
+    private _unremarked;
+    /**
+     * Whether it fades as any blip does, and is let go of when it has. Not while the host
+     * still has it standing there: that it did not change is no reason to forget it.
+     */
+    private _fleeting;
+    /**
+     * Let go of these, and of all that was kept only for them: their curiosity, and each
+     * address that would mint the same anchor if it came again. One that would not was
+     * joined to them by the mind, and is kept, or it would have to find that out twice.
+     */
+    private _forget;
     /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
     private _known;
     /**
@@ -7129,6 +7207,9 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     /**
      * Fuse dossiers that have resolved to the same name into one canonical referent. Returns
      * true if any merge happened. Pure + deterministic.
+     *
+     * Two things vouched for are never one by their name, and a name that two of them bear
+     * says nothing about who else bears it (ONTOLOGY §4.4).
      */
     private _recognise;
     /**
@@ -7176,6 +7257,8 @@ interface MotorSchema {
     cost: number;
     /** What this schema binds to when afforded. */
     binds: SchemaBinding;
+    /** The kinds of target it is for — see `EffectorDeclaration.of`. */
+    of?: string[];
     /** Body-state gates evaluated against live metrics. */
     preconditions?: SchemaPrecondition[];
     /** Sub-schema ids, in policy order — composite schemas only. */
@@ -7214,6 +7297,12 @@ type EffectorDeclaration = string | {
      * as `ctx.targetEntityId`.
      */
     binds?: DeclaredBinding;
+    /**
+     * The kinds of target it is for, in the host's words: `[ 'delivery' ]`. It is then
+     * offered on what is of one of them, believed or told, and on nothing else. Goes
+     * with `binds`. It says what comes to mind, never what may be willed (ONTOLOGY §4.4).
+     */
+    of?: string[];
     /**
      * Routing tags folded into the schema (merged with 'external'/'host').
      * A tag the drive system recognises lets a homeostatic drive lift this
@@ -7748,6 +7837,7 @@ declare class OutboxWriter {
  * before. `senses/index` re-exports everything here, so the public path is
  * unchanged.
  */
+
 /**
  * Whether a signal arriving at the senses was caused by this mind's own
  * efference (SIGNAL_BOUNDARY P0a).
@@ -7809,7 +7899,8 @@ type SignalProvenance = 'exafferent' | 'reafferent' | 'unknown';
  *
  * `sourceIntentId` stays optional by the same rule that made `provenance`
  * required: there is no id meaning "no intent", so absence is the only way to
- * say it, and it is meaningless unless `provenance` is `'reafferent'`.
+ * say it, and it is meaningless unless `provenance` is `'reafferent'`. `about` is
+ * optional by the same rule: no list means the host did not say.
  */
 interface SensorySignal {
     /** Mine, the world's, or honestly unknown. Asserted by the host — never inferred. */
@@ -7820,15 +7911,21 @@ interface SensorySignal {
      * needs to ask *"is this the echo of that?"* (`ACT_EXPECTATIONS`).
      */
     sourceIntentId?: string;
+    /**
+     * What this is about, beside who or what it came from: the delivery the webhook reports,
+     * the bed the probe is in (ONTOLOGY §4.4). Each is known from then on as anyone who
+     * speaks is. Read through `asAbout` at the sense.
+     */
+    about?: SignalReferent[];
 }
 /**
- * A percept as a sense engine BUILDS it — provenance omitted, because it is not
- * the engine's to write. `publishPercept()` applies the host's assertion, so
+ * A percept as a sense engine BUILDS it — whose doing it was and what it is about
+ * omitted, because neither is the engine's to write. `publishPercept()` applies the host's assertion, so
  * this type is what makes laundering a compile error rather than a runtime one.
  */
 type Transduced<P extends {
     provenance: SignalProvenance;
-}> = Omit<P, 'provenance' | 'sourceIntentId'>;
+}> = Omit<P, keyof SensorySignal>;
 /**
  * Normalize an UNTYPED provenance — one arriving over a protocol the type
  * system cannot police: an MCP tool call, an HTTP body, a wire envelope, a
@@ -8170,13 +8267,14 @@ declare abstract class BaseSenseEngine implements SenseEngine {
      * here — instead of stashing the in-flight input on a field — is what keeps
      * the stamp correct while `_perceive()` is async and two ingests overlap.
      *
-     * The percept arrives as `Transduced`, i.e. WITHOUT the two fields, so a
+     * The percept arrives as `Transduced`, i.e. WITHOUT those fields, so a
      * sense engine cannot supply them at all. An earlier cut let one through: the
      * stamp overwrote `provenance` unconditionally but `sourceIntentId` only when
      * the host supplied one, so an engine could fabricate an intent id and it
      * survived — provenance the mind would later trust, laundered by the very
      * step that exists to establish it. The type now refuses it outright; the
-     * host's assertion is the only authority.
+     * host's assertion is the only authority. What the signal is `about` is the host's
+     * in the same way, and is read here, so every sense carries it and none reads it.
      *
      * Returns the stamped percept so a sense engine that needs it downstream (as
      * audition does, to route the turn) uses the SAME object the bus saw, rather
@@ -8194,7 +8292,8 @@ declare abstract class BaseSenseEngine implements SenseEngine {
      * tick collapse to one percept, which is the same coalescing audition already
      * applies to a burst of identical messages.
      *
-     * IDENTICAL means the same data, answering the same act — not the same label.
+     * IDENTICAL means the same data about the same things, answering the same act — not
+     * the same label.
      * The id hashed only the label, and a label may be a bounded glance: two calls
      * of one tool whose answers began alike, or two that each said "Done (no
      * output).", were one percept, and the second overwrote the first — its data,
@@ -8534,7 +8633,7 @@ declare class AuditionEngine extends BaseSenseEngine {
     private _getAttachmentScore;
     /** Active-goal topic text accessor — for salience topic-overlap. */
     private _getActiveGoalText;
-    /** In-flight inbound text per entity — paired with the reply into an exchange memory. */
+    /** In-flight inbound text per entity, and what it was about — paired with the reply into an exchange memory. */
     private _inflightInbound;
     /** In-flight thread per entity — stamps chunk envelopes with the current threadId. */
     private _inflightThread;
@@ -9098,6 +9197,8 @@ interface EffectorAck {
      * at any point on the way in; what the host sent is what the mind gets.
      */
     observation?: unknown;
+    /** What the observation is about, by the host's own ids (ONTOLOGY §4.4). */
+    about?: SignalReferent[];
     metrics?: Record<string, number>;
     /** POLICY_REAFFERENCE P2 — set when the ack is a policy refusal, so the
      *  ReafferenceEngine routes it to availability rather than competence. */
@@ -9204,8 +9305,10 @@ interface InboundMessageEnvelope extends BaseEnvelope {
     direct?: boolean;
     /** What the place is called, e.g. `#general`. A label, not an address. */
     threadName?: string;
+    /** What these words are about, by the sending host's own ids. Read through `asAbout()`. */
+    about?: SignalReferent[];
 }
-/** A non-conversational external percept (webhook, system signal, etc.). */
+/** A non-conversational external percept (webhook, system signal, etc.). Its `payload.about` says what it is about. */
 interface InboundPerceptEnvelope extends BaseEnvelope {
     channel: 'inbound_percept';
     domain: string;
@@ -9854,6 +9957,10 @@ interface PMARelationshipStub {
          * and nothing known about them reached whoever spoke from it.
          */
         aliases?: string[];
+        /** The ids their host vouches for, and the kind it says each is of. Never what the mind found. */
+        vouched?: Vouched[];
+        /** Whose word the name is, while it is only the host's. */
+        nameBy?: 'host';
     };
 }
 /**
@@ -10624,6 +10731,18 @@ interface Stimulus {
      * it. Nothing here is cut: read it whole or say why not (LOSSLESS P5d).
      */
     attachments?: SharedFile[];
+    /**
+     * What this is about, when you know: the order being asked after, the bed the probe is
+     * in. Each by your own id, with its kind and its name if it has them:
+     *
+     *     about: [ { id: 'erp:D-9', is: 'delivery', name: 'Cement delivery' },
+     *              { id: 'erp:S-4', name: 'Delta', as: 'supplier' } ]
+     *
+     * The Will comes to know each of them, as it knows whoever speaks to it, and can be
+     * offered an ability made for things of that kind (`EffectorSpec.of`). Leave it out and
+     * nothing changes: it is never guessed from the text or the data.
+     */
+    about?: SignalReferent[];
 }
 /** A message the Will emitted to someone. */
 interface WillMessage {
@@ -10715,6 +10834,8 @@ type EffectorResult = string | {
      * pretend somebody had spoken.
      */
     observation?: unknown;
+    /** What the observation is about, by your own ids, when you know. See `Stimulus.about`. */
+    about?: SignalReferent[];
     metrics?: Record<string, number>;
 };
 /** Your implementation of an ability the Will can choose to use. */
@@ -10765,6 +10886,13 @@ interface EffectorSpec {
      * ('entity' and 'object', the words until 0.11, are read for one release more.)
      */
     binds?: DeclaredBinding;
+    /**
+     * The kinds of target it is for, in your own words: `[ 'delivery' ]`. It is then offered
+     * on what is of one of those kinds, as you say it is (`Stimulus.about`) or as the Will
+     * has come to believe, and on nothing else. Goes with `binds`. It says what comes to
+     * mind: the Will can still mean to do it to anything it knows.
+     */
+    of?: string[];
     /**
      * Routing tags (merged with 'external'/'host'). A drive-recognised tag (e.g.
      * 'social', 'nourishment') lets a homeostatic drive lift this ability when it
@@ -11011,4 +11139,4 @@ declare class Will {
     private _emitError;
 }
 
-export { DefaultSimulationClock as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, DefaultEventBus as T, DefaultMetricCollector as U, DefaultOrchestrator as V, DefaultReplayRecorder as W, DefaultReplaySession as X, DefaultScenario as Y, DefaultSerializer as Z, DefaultSimulation as _, type AckResult as a, type MessageEnvelope as a$, DefaultStateManager as a0, DefaultVectorMemoryAdapter as a1, DeliberationEngine as a2, DeltaEncoder as a3, type DeltaSnapshot as a4, type DenialFinality as a5, DreamSimulator as a6, type DreamSimulatorConfig as a7, type Duration as a8, ESCALATION_DEMAND as a9, type ForgettingCurveConfig as aA, FrustrationEvaluator as aB, type FrustrationEvaluatorConfig as aC, GENESIS_HASH as aD, GoalManager as aE, type GoalManagerConfig as aF, GustationEngine as aG, type InboundEnvelope as aH, type InboundMessageEnvelope as aI, type InboundPerceptEnvelope as aJ, InhibitionController as aK, type InhibitionControllerConfig as aL, Interoception as aM, type InteroceptionConfig as aN, IntrospectionEngine as aO, type IntrospectionEngineConfig as aP, KNOWN_PROVIDERS as aQ, KnownEntityTracker as aR, type KnownEntityTrackerConfig as aS, type KnownProvider as aT, type LLMCallMeta as aU, type LLMCompletionRecord as aV, type LLMCompletionSink as aW, type LLMProvider as aX, type LLMWire as aY, LossEvaluator as aZ, type LossEvaluatorConfig as a_, type EffectorDeclaration as aa, type EffectorEntry as ab, type EffectorHandler as ac, type EffectorResult as ad, type EffectorSpec as ae, type EmbeddingProvider as af, EmpathySimulator as ag, type EmpathySimulatorConfig as ah, EnergyRegulator as ai, type EnergyRegulatorConfig as aj, type EngineRegistry as ak, type EngineResult as al, type Envelope as am, EpisodicConsolidator as an, type EpisodicConsolidatorConfig as ao, type EventBus as ap, type EventBusConfig as aq, type EventFilter as ar, type EventHandler as as, type EventPayload as at, ExecutiveEngine as au, type ExecutiveEngineConfig$1 as av, type ExternalTransport as aw, Exteroception as ax, type ExteroceptionConfig as ay, ForgettingCurve as az, type ActionRequest as b, RewardEvaluator as b$, type MetricCollector as b0, type MetricPoint as b1, type MinimalContext as b2, MockEmbedder as b3, type ModelPrice as b4, type ModelRoute as b5, type ModelRouter as b6, MoralEvaluator as b7, type MoralEvaluatorConfig as b8, MotorSchemaExecutor as b9, type PolicyInvocation as bA, type PriceTable as bB, type ProviderCredential as bC, RECORD_CHAIN as bD, type ReadonlySimulationState as bE, ReafferenceEngine as bF, type ReasoningFootprint as bG, type ReconstructionFidelityReport as bH, type ReconstructionFidelityScores as bI, RecordChain as bJ, type RecordDigest as bK, type RecordStream as bL, type RecordUsageInput as bM, type ReplayComparison as bN, type ReplayConfig as bO, type ReplayDifference as bP, ReplayManager as bQ, type ReplayMetadata as bR, type ReplayRecord as bS, type ReplayRecorder as bT, type ReplaySession as bU, type ReplyEnvelope as bV, ReputationTracker as bW, type ReputationTrackerConfig as bX, type RequestFields as bY, type RequestFieldsTable as bZ, type RestoreOptions as b_, NULL_ARBITER as ba, NULL_ROUTER as bb, NoveltyDetector as bc, type NoveltyDetectorConfig as bd, OlfactionEngine as be, OpenAICompatibleEmbedder as bf, type Orchestrator as bg, type OrchestratorConfig as bh, type OutboundEnvelope as bi, type OutboxMessage as bj, type PMABehavioral as bk, type PMABelief as bl, type PMAEmotionalBaseline as bm, PMAEvalHarness as bn, type PMAGoal as bo, type PMAIdentity as bp, type PMAProbe as bq, type PMASnapshot as br, type PerceptEnvelope as bs, PersonaConsolidator as bt, type PersonaConsolidatorConfig as bu, PlanningEngine as bv, type PlanningEngineConfig as bw, type PolicyArbiter as bx, type PolicyCounterfactual as by, type PolicyDecision as bz, type ActionResult as c, type VectorIndex as c$, type RewardEvaluatorConfig as c0, type RoutingRule as c1, type Scenario as c2, type ScenarioConfig as c3, type ScenarioValidationResult as c4, type SchemaPrecondition as c5, type SeededPRNG as c6, SelfModelUpdater as c7, type SelfModelUpdaterConfig as c8, SemanticIntegrator as c9, SpacedRepetition as cA, type SpacedRepetitionConfig as cB, type StateCommands as cC, type StateManager as cD, type StateSnapshot as cE, type Stimulus as cF, type StorageAdapter as cG, StressRegulator as cH, type StressRegulatorConfig as cI, TableRouter as cJ, TaskSwitcher as cK, type TaskSwitcherConfig as cL, type TextMessage as cM, TheoryOfMind as cN, type TheoryOfMindConfig as cO, ThreatEvaluator as cP, type ThreatEvaluatorConfig as cQ, type Tick as cR, type TickListener as cS, type Timestamp as cT, type TokenLedgerRecord as cU, type TokenReportEnvelope as cV, TokenTracker as cW, type TokenTrackerConfig as cX, type TokenUsage as cY, type Transduced as cZ, type TransportStatus as c_, type SemanticIntegratorConfig as ca, type SensoryInput as cb, type SensorySignal as cc, type SerializationConfig as cd, type SerializationFormat as ce, type SerializedEntity as cf, type SerializedState as cg, type Serializer as ch, type SessionLogEnvelope as ci, type SharedFile as cj, type SignalProvenance as ck, type Simulation as cl, type SimulationClock as cm, type SimulationConfig as cn, type SimulationContext as co, type SimulationEngine as cp, type SimulationEntity as cq, type SimulationEvent as cr, type SimulationEventBase as cs, type SimulationEventListener as ct, type SimulationState as cu, type SleepPressureConfig as cv, SleepPressureRegulator as cw, SocialPerception as cx, type SocialPerceptionConfig as cy, SomatosensationEngine as cz, ActionSelector as d, type VectorMemoryAdapter as d0, type VectorMemoryConfig as d1, type VectorQueryFilter as d2, type VectorQueryResult as d3, type VectorRecord as d4, type Verdict as d5, VisionEngine as d6, type VoiceChunk as d7, Will as d8, type WillAffect as d9, knownWireFor as dA, recordHash as dB, resolvePricing as dC, setCompletionRecorder as dD, verifyChain as dE, type WillConfig as da, type WillEffectorAct as db, type WillInstance as dc, type WillMessage as dd, type WillStateSummary as de, type WillStatus as df, WillStem as dg, type WillSummary as dh, WorkingMemory as di, type WorkingMemoryConfig as dj, type WorldEntity as dk, type WorldInterface as dl, asFinality as dm, asProvenance as dn, assembleMind as dp, canonical as dq, chainRouters as dr, clearCompletionRecorder as ds, defaultBaseFor as dt, type effectorInvocation as du, type effectorInvocationEnvelope as dv, finalityOf as dw, getCompletionRecorder as dx, isNullArbiter as dy, isNullRouter as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
+export { DefaultSimulationClock as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, DefaultEventBus as T, DefaultMetricCollector as U, DefaultOrchestrator as V, DefaultReplayRecorder as W, DefaultReplaySession as X, DefaultScenario as Y, DefaultSerializer as Z, DefaultSimulation as _, type AckResult as a, type MessageEnvelope as a$, DefaultStateManager as a0, DefaultVectorMemoryAdapter as a1, DeliberationEngine as a2, DeltaEncoder as a3, type DeltaSnapshot as a4, type DenialFinality as a5, DreamSimulator as a6, type DreamSimulatorConfig as a7, type Duration as a8, ESCALATION_DEMAND as a9, type ForgettingCurveConfig as aA, FrustrationEvaluator as aB, type FrustrationEvaluatorConfig as aC, GENESIS_HASH as aD, GoalManager as aE, type GoalManagerConfig as aF, GustationEngine as aG, type InboundEnvelope as aH, type InboundMessageEnvelope as aI, type InboundPerceptEnvelope as aJ, InhibitionController as aK, type InhibitionControllerConfig as aL, Interoception as aM, type InteroceptionConfig as aN, IntrospectionEngine as aO, type IntrospectionEngineConfig as aP, KNOWN_PROVIDERS as aQ, KnownEntityTracker as aR, type KnownEntityTrackerConfig as aS, type KnownProvider as aT, type LLMCallMeta as aU, type LLMCompletionRecord as aV, type LLMCompletionSink as aW, type LLMProvider as aX, type LLMWire as aY, LossEvaluator as aZ, type LossEvaluatorConfig as a_, type EffectorDeclaration as aa, type EffectorEntry as ab, type EffectorHandler as ac, type EffectorResult as ad, type EffectorSpec as ae, type EmbeddingProvider as af, EmpathySimulator as ag, type EmpathySimulatorConfig as ah, EnergyRegulator as ai, type EnergyRegulatorConfig as aj, type EngineRegistry as ak, type EngineResult as al, type Envelope as am, EpisodicConsolidator as an, type EpisodicConsolidatorConfig as ao, type EventBus as ap, type EventBusConfig as aq, type EventFilter as ar, type EventHandler as as, type EventPayload as at, ExecutiveEngine as au, type ExecutiveEngineConfig$1 as av, type ExternalTransport as aw, Exteroception as ax, type ExteroceptionConfig as ay, ForgettingCurve as az, type ActionRequest as b, RewardEvaluator as b$, type MetricCollector as b0, type MetricPoint as b1, type MinimalContext as b2, MockEmbedder as b3, type ModelPrice as b4, type ModelRoute as b5, type ModelRouter as b6, MoralEvaluator as b7, type MoralEvaluatorConfig as b8, MotorSchemaExecutor as b9, type PolicyInvocation as bA, type PriceTable as bB, type ProviderCredential as bC, RECORD_CHAIN as bD, type ReadonlySimulationState as bE, ReafferenceEngine as bF, type ReasoningFootprint as bG, type ReconstructionFidelityReport as bH, type ReconstructionFidelityScores as bI, RecordChain as bJ, type RecordDigest as bK, type RecordStream as bL, type RecordUsageInput as bM, type ReplayComparison as bN, type ReplayConfig as bO, type ReplayDifference as bP, ReplayManager as bQ, type ReplayMetadata as bR, type ReplayRecord as bS, type ReplayRecorder as bT, type ReplaySession as bU, type ReplyEnvelope as bV, ReputationTracker as bW, type ReputationTrackerConfig as bX, type RequestFields as bY, type RequestFieldsTable as bZ, type RestoreOptions as b_, NULL_ARBITER as ba, NULL_ROUTER as bb, NoveltyDetector as bc, type NoveltyDetectorConfig as bd, OlfactionEngine as be, OpenAICompatibleEmbedder as bf, type Orchestrator as bg, type OrchestratorConfig as bh, type OutboundEnvelope as bi, type OutboxMessage as bj, type PMABehavioral as bk, type PMABelief as bl, type PMAEmotionalBaseline as bm, PMAEvalHarness as bn, type PMAGoal as bo, type PMAIdentity as bp, type PMAProbe as bq, type PMASnapshot as br, type PerceptEnvelope as bs, PersonaConsolidator as bt, type PersonaConsolidatorConfig as bu, PlanningEngine as bv, type PlanningEngineConfig as bw, type PolicyArbiter as bx, type PolicyCounterfactual as by, type PolicyDecision as bz, type ActionResult as c, type TransportStatus as c$, type RewardEvaluatorConfig as c0, type RoutingRule as c1, type Scenario as c2, type ScenarioConfig as c3, type ScenarioValidationResult as c4, type SchemaPrecondition as c5, type SeededPRNG as c6, SelfModelUpdater as c7, type SelfModelUpdaterConfig as c8, SemanticIntegrator as c9, SomatosensationEngine as cA, SpacedRepetition as cB, type SpacedRepetitionConfig as cC, type StateCommands as cD, type StateManager as cE, type StateSnapshot as cF, type Stimulus as cG, type StorageAdapter as cH, StressRegulator as cI, type StressRegulatorConfig as cJ, TableRouter as cK, TaskSwitcher as cL, type TaskSwitcherConfig as cM, type TextMessage as cN, TheoryOfMind as cO, type TheoryOfMindConfig as cP, ThreatEvaluator as cQ, type ThreatEvaluatorConfig as cR, type Tick as cS, type TickListener as cT, type Timestamp as cU, type TokenLedgerRecord as cV, type TokenReportEnvelope as cW, TokenTracker as cX, type TokenTrackerConfig as cY, type TokenUsage as cZ, type Transduced as c_, type SemanticIntegratorConfig as ca, type SensoryInput as cb, type SensorySignal as cc, type SerializationConfig as cd, type SerializationFormat as ce, type SerializedEntity as cf, type SerializedState as cg, type Serializer as ch, type SessionLogEnvelope as ci, type SharedFile as cj, type SignalProvenance as ck, type SignalReferent as cl, type Simulation as cm, type SimulationClock as cn, type SimulationConfig as co, type SimulationContext as cp, type SimulationEngine as cq, type SimulationEntity as cr, type SimulationEvent as cs, type SimulationEventBase as ct, type SimulationEventListener as cu, type SimulationState as cv, type SleepPressureConfig as cw, SleepPressureRegulator as cx, SocialPerception as cy, type SocialPerceptionConfig as cz, ActionSelector as d, type VectorIndex as d0, type VectorMemoryAdapter as d1, type VectorMemoryConfig as d2, type VectorQueryFilter as d3, type VectorQueryResult as d4, type VectorRecord as d5, type Verdict as d6, VisionEngine as d7, type VoiceChunk as d8, Will as d9, isNullRouter as dA, knownWireFor as dB, recordHash as dC, resolvePricing as dD, setCompletionRecorder as dE, verifyChain as dF, type WillAffect as da, type WillConfig as db, type WillEffectorAct as dc, type WillInstance as dd, type WillMessage as de, type WillStateSummary as df, type WillStatus as dg, WillStem as dh, type WillSummary as di, WorkingMemory as dj, type WorkingMemoryConfig as dk, type WorldEntity as dl, type WorldInterface as dm, asFinality as dn, asProvenance as dp, assembleMind as dq, canonical as dr, chainRouters as ds, clearCompletionRecorder as dt, defaultBaseFor as du, type effectorInvocation as dv, type effectorInvocationEnvelope as dw, finalityOf as dx, getCompletionRecorder as dy, isNullArbiter as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };

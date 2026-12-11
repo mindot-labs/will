@@ -2486,9 +2486,9 @@ function identityUpdateCommand(state, updates) {
         changed = true;
       }
     }
-    const said = typeof u.style === "string" ? u.style.trim() : "";
-    if (said && isGenericStyle(style) && !isGenericStyle(said)) {
-      style = said;
+    const said2 = typeof u.style === "string" ? u.style.trim() : "";
+    if (said2 && isGenericStyle(style) && !isGenericStyle(said2)) {
+      style = said2;
       changed = true;
     }
   }
@@ -4935,6 +4935,388 @@ function episodeContentToText(content) {
   }
 }
 
+// src/cognition/agency/consequence.ts
+var CONSEQUENCE_TYPE = "agency.consequence";
+var ATTENUATION = 0.25;
+var MIN_TEXT_MATCH_LEN = 12;
+var CONSEQUENCE_TTL_TICKS = 30;
+function fnv1a(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+function paramsKey(value) {
+  if (value === null || typeof value !== "object")
+    return typeof value === "string" ? JSON.stringify(value) : String(value);
+  if (Array.isArray(value))
+    return `[${value.map(paramsKey).join(",")}]`;
+  const obj = value;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${k}:${paramsKey(obj[k])}`).join(",")}}`;
+}
+function consequenceEntity(d) {
+  return {
+    id: `agency-consequence-${d.intentId}`,
+    type: CONSEQUENCE_TYPE,
+    metadata: { ...d }
+  };
+}
+var ENACTED_TYPE = "agency.enacted";
+function enactedId(schema, targetEntityId) {
+  return `agency-enacted-${schema}-${targetEntityId}`;
+}
+function enactedEntity(schema, targetEntityId, tick) {
+  return {
+    id: enactedId(schema, targetEntityId),
+    type: ENACTED_TYPE,
+    metadata: { schema, targetEntityId, tick }
+  };
+}
+function enactedAtBySchemaTarget(entities, canon) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [, e] of entities) {
+    if (e.type !== ENACTED_TYPE) continue;
+    const meta3 = e.metadata ?? {};
+    const schema = typeof meta3["schema"] === "string" ? meta3["schema"] : void 0;
+    const target = typeof meta3["targetEntityId"] === "string" ? meta3["targetEntityId"] : void 0;
+    const tick = typeof meta3["tick"] === "number" ? meta3["tick"] : void 0;
+    if (!schema || !target || tick === void 0) continue;
+    out.set(enactedKey(schema, canon ? canon(target) : target), tick);
+  }
+  return out;
+}
+function enactedKey(schema, targetEntityId) {
+  return `${schema}\0${targetEntityId}`;
+}
+function readConsequence(m) {
+  const meta3 = m ?? {};
+  const intentId = typeof meta3["intentId"] === "string" ? meta3["intentId"] : void 0;
+  const schema = typeof meta3["schema"] === "string" ? meta3["schema"] : void 0;
+  const mode = meta3["mode"] === "communicate" || meta3["mode"] === "external" ? meta3["mode"] : void 0;
+  if (!intentId || !schema || !mode) return null;
+  return {
+    intentId,
+    schema,
+    mode,
+    effector: typeof meta3["effector"] === "string" ? meta3["effector"] : void 0,
+    targetEntityId: typeof meta3["targetEntityId"] === "string" ? meta3["targetEntityId"] : void 0,
+    textHash: typeof meta3["textHash"] === "number" ? meta3["textHash"] : void 0,
+    text: typeof meta3["text"] === "string" ? meta3["text"] : void 0,
+    paramsHash: typeof meta3["paramsHash"] === "number" ? meta3["paramsHash"] : void 0,
+    // Decoded, not just written — a field only one side knows about is the shape
+    // of defect this codebase has hit five times now.
+    pending: meta3["pending"] === true ? true : void 0,
+    expiresAt: typeof meta3["expiresAt"] === "number" ? meta3["expiresAt"] : 0,
+    tick: typeof meta3["tick"] === "number" ? meta3["tick"] : 0
+  };
+}
+function liveConsequences(entities, tick, canon) {
+  const out = [];
+  for (const [, e] of entities) {
+    if (e.type !== CONSEQUENCE_TYPE) continue;
+    const d = readConsequence(e.metadata);
+    if (!d) continue;
+    if (d.tick > tick) continue;
+    if (tick < d.expiresAt)
+      out.push(canon && d.targetEntityId ? { ...d, targetEntityId: canon(d.targetEntityId) } : d);
+  }
+  return out.sort((a, b) => a.intentId < b.intentId ? -1 : a.intentId > b.intentId ? 1 : 0);
+}
+function matchConsequenceText(descriptors, candidate) {
+  if (candidate.length === 0) return null;
+  const candidateHash = fnv1a(candidate);
+  for (const d of descriptors) {
+    if (d.textHash !== void 0 && d.textHash === candidateHash) return d;
+    if (d.text !== void 0 && d.text.length >= MIN_TEXT_MATCH_LEN && candidate.includes(d.text)) return d;
+  }
+  return null;
+}
+function enactionFootprint(descriptors, schema, targetEntityId, tick, windowTicks = CONSEQUENCE_TTL_TICKS, spokenAt, selfEnactedAt, spokeAnywhereAt, enactedAt) {
+  if (windowTicks <= 0) return 0;
+  if (!targetEntityId) {
+    let strongest2 = selfEnactedAt === void 0 ? 0 : (windowTicks - (tick - selfEnactedAt)) / windowTicks;
+    for (const d of descriptors) {
+      if (d.schema !== schema || d.targetEntityId !== void 0) continue;
+      if (d.pending) continue;
+      const remaining = (windowTicks - (tick - d.tick)) / windowTicks;
+      if (remaining > strongest2) strongest2 = remaining;
+    }
+    return strongest2 < 0 ? 0 : strongest2 > 1 ? 1 : strongest2;
+  }
+  let strongest = 0;
+  const enacted = enactedAt?.get(enactedKey(schema, targetEntityId));
+  if (enacted !== void 0) {
+    const remaining = (windowTicks - (tick - enacted)) / windowTicks;
+    if (remaining > strongest) strongest = remaining;
+  }
+  const spoken = spokenAt?.get(targetEntityId);
+  if (spoken !== void 0) {
+    const remaining = (windowTicks - (tick - spoken)) / windowTicks;
+    if (remaining > strongest) strongest = remaining;
+  }
+  if (spokeAnywhereAt !== void 0) {
+    const remaining = (CONSEQUENCE_TTL_TICKS - (tick - spokeAnywhereAt)) / CONSEQUENCE_TTL_TICKS;
+    if (remaining > strongest) strongest = remaining;
+  }
+  for (const d of descriptors) {
+    if (d.schema !== schema || d.targetEntityId !== targetEntityId) continue;
+    if (d.pending) continue;
+    const elapsed = tick - d.tick;
+    const remaining = (windowTicks - elapsed) / windowTicks;
+    if (remaining > strongest) strongest = remaining;
+  }
+  return strongest < 0 ? 0 : strongest > 1 ? 1 : strongest;
+}
+function spokenAtByEntity(entities, canon) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [, e] of entities) {
+    if (e.type !== "conversation.sent") continue;
+    const m = e.metadata ?? {};
+    const target = typeof m["targetEntityId"] === "string" ? m["targetEntityId"] : void 0;
+    if (!target) continue;
+    const at = typeof m["tick"] === "number" ? m["tick"] : typeof e.updatedAtTick === "number" ? e.updatedAtTick : typeof e.tick === "number" ? e.tick : 0;
+    const key = canon ? canon(target) : target;
+    if (at > (out.get(key) ?? -Infinity)) out.set(key, at);
+  }
+  return out;
+}
+var CORRESPONDENCE_ATTENUATION = 0.5;
+function matchConsequenceEntity(descriptors, entityId, changeType) {
+  if (changeType !== "modified" || entityId.length === 0) return null;
+  for (const d of descriptors)
+    if (d.mode === "external" && d.targetEntityId === entityId) return d;
+  return null;
+}
+
+// src/cognition/social.identity.ts
+var REFERENT_PREFIX = "ke:";
+var ALIAS_TYPE = "known-entity-alias";
+var DOSSIER_TYPE = "known-entity";
+var CONCEPT_PREFIX = "co:";
+var CONCEPT_TYPE = "concept";
+var MINDS_EVIDENCE = ["sense", "kind", "voice", "verdict"];
+function isReferentId(id) {
+  return id.startsWith(REFERENT_PREFIX);
+}
+function isConceptId(id) {
+  return id.startsWith(CONCEPT_PREFIX);
+}
+var oneLine = (said2) => said2.trim().replace(/\s+/g, " ");
+function kindWord(word) {
+  return oneLine(word.normalize("NFKC")).toLowerCase();
+}
+function conceptIdOf(word) {
+  return isConceptId(word.trim()) ? word.trim() : `${CONCEPT_PREFIX}${kindWord(word)}`;
+}
+var beingWord = (minds) => minds === void 0 ? "someone or something" : minds ? "someone" : "something";
+function mindsOf(dossier) {
+  if (typeof dossier?.["minds"] === "boolean") return dossier["minds"];
+  if (dossier?.["kind"] === "thing") return false;
+  return dossier?.["kind"] === "sentient" && (num(dossier["encounterCount"]) ?? 0) > 0 ? true : void 0;
+}
+function mintReferentId(seedKeid) {
+  return `${REFERENT_PREFIX}${fnv1a(seedKeid).toString(36)}`;
+}
+function meta(e) {
+  const m = e.metadata;
+  if (!m) return {};
+  return m instanceof Map ? Object.fromEntries(m) : m;
+}
+function str(v) {
+  return typeof v === "string" && v.length > 0 ? v : void 0;
+}
+function num(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : void 0;
+}
+function readHandles(dossier) {
+  const held = dossier?.["handles"];
+  if (!Array.isArray(held)) return [];
+  return held.filter((h) => typeof h?.keid === "string").map(({ kind, ...h }) => h.private !== void 0 || kind !== "dm" && kind !== "room" ? h : { ...h, private: kind === "dm" });
+}
+function readAliases(entities) {
+  const out = /* @__PURE__ */ new Map();
+  for (const [, e] of entities) {
+    if (e.type !== ALIAS_TYPE) continue;
+    const m = meta(e);
+    const a = str(m["aliasKeid"]);
+    const c = str(m["canonicalKeid"]);
+    if (a && c) out.set(a, c);
+  }
+  return out;
+}
+function readVouched(dossier) {
+  const held = dossier?.["vouched"];
+  return Array.isArray(held) ? held.filter((v) => typeof v?.id === "string") : [];
+}
+function kindsOf(dossier, aliases) {
+  return [...new Set([...(dossier.is ?? []).map((k) => k.concept), ...(dossier.vouched ?? []).flatMap((v) => v.is ? [v.is] : [])].map((id) => canonicalOf(aliases, id)))];
+}
+function canonicalOf(aliases, keid) {
+  const seen = /* @__PURE__ */ new Set();
+  let id = keid;
+  while (true) {
+    const next = aliases.get(id);
+    if (!next || next === id || seen.has(next)) return id;
+    seen.add(id);
+    id = next;
+  }
+}
+function referentResolver(aliases, known) {
+  const held = /* @__PURE__ */ new Set();
+  const byWord = /* @__PURE__ */ new Map();
+  const byName = /* @__PURE__ */ new Map();
+  const threads = /* @__PURE__ */ new Map();
+  const spelled = /* @__PURE__ */ new Map();
+  let read = false;
+  const first = (key, keid) => {
+    if (key && !byWord.has(key)) byWord.set(key, keid);
+  };
+  const readTables = () => {
+    read = true;
+    for (const k of known) {
+      held.add(k.keid);
+      first(k.keid.toLowerCase(), k.keid);
+      const name = k.name?.trim().toLowerCase();
+      if (name) {
+        const vouched = !!k.vouched?.length;
+        const bearer = byName.get(name);
+        if (!bearer || bearer.vouched && !vouched) byName.set(name, { keid: k.keid, vouched });
+        else if (bearer.vouched) byName.set(name, { vouched });
+      }
+      for (const h of k.handles ?? []) {
+        if (h.private === false) continue;
+        const at = h.keid.toLowerCase();
+        threads.set(at, threads.has(at) && threads.get(at) !== k.keid ? null : k.keid);
+      }
+    }
+    for (const alias of aliases.keys())
+      if (!isConceptId(alias) && !spelled.has(alias.toLowerCase())) spelled.set(alias.toLowerCase(), alias);
+  };
+  const resolve2 = (ref) => {
+    const raw = ref.trim();
+    if (!raw) return void 0;
+    if (!read) readTables();
+    const direct = canonicalOf(aliases, raw);
+    if (held.has(direct)) return direct;
+    const needle = raw.toLowerCase();
+    const found = byWord.get(needle) ?? byName.get(needle)?.keid ?? threads.get(needle);
+    if (found) return canonicalOf(aliases, found);
+    const alias = spelled.get(needle);
+    if (alias) return canonicalOf(aliases, alias);
+    const minted = canonicalOf(aliases, mintReferentId(raw));
+    if (held.has(minted)) return minted;
+    const beside = /\((\S+:[^\s,)]+)[^()]*\)$/.exec(raw)?.[1];
+    return beside ? resolve2(beside) : void 0;
+  };
+  return resolve2;
+}
+function resolverOf(entities) {
+  let over;
+  return (ref) => (over ??= referentResolver(readAliases(entities), dossiersOf(entities)))(ref);
+}
+function* dossiersOf(entities) {
+  for (const [, e] of entities) {
+    if (e.type !== DOSSIER_TYPE) continue;
+    const m = meta(e);
+    const keid = str(m["keid"]);
+    if (!keid) continue;
+    const name = str(m["name"]);
+    yield { keid, ...name ? { name } : {}, handles: readHandles(m), vouched: readVouched(m) };
+  }
+}
+function subjectResolverOf(entities) {
+  const who = resolverOf(entities);
+  let aliases;
+  return (ref) => {
+    const referent = isConceptId(ref.trim()) ? void 0 : who(ref);
+    if (referent) return referent;
+    const kind = canonicalOf(aliases ??= readAliases(entities), conceptIdOf(ref));
+    return entities.get(kind)?.type === CONCEPT_TYPE ? kind : void 0;
+  };
+}
+function resolveKeid(entities, ref) {
+  return resolverOf(entities)(ref);
+}
+function resolveSubjects(refs, resolve2) {
+  const named = (Array.isArray(refs) ? refs : [refs]).filter((r) => typeof r === "string" && r.trim().length > 0 && r.trim() !== "agent-self");
+  const about = [...new Set(named.map((r) => resolve2(r) ?? r.trim()))];
+  return about.length > 0 ? about : void 0;
+}
+function calledOf(d) {
+  const name = d?.name?.trim() || void 0;
+  const id = d?.vouched?.[0]?.id;
+  return name && id ? `${name} (${id})` : name ?? id;
+}
+function callsOf(entities) {
+  return new Map([...dossiersOf(entities)].flatMap((d) => {
+    const c = calledOf(d);
+    return c ? [[d.keid, c]] : [];
+  }));
+}
+function namesOf(entities) {
+  return new Map([...dossiersOf(entities)].flatMap((d) => d.name?.trim() ? [[d.keid, d.name.trim()]] : []));
+}
+function handlesOf(entities, referentId) {
+  for (const [, e] of entities) {
+    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
+    return readHandles(meta(e)).sort((a, b) => (b.lastSeenTick ?? -1) - (a.lastSeenTick ?? -1) || (a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0));
+  }
+  return [];
+}
+function addressesOf(entities, referentId) {
+  const aliases = readAliases(entities);
+  return [...aliases.entries()].filter(([, canonical2]) => canonical2 === referentId).map(([alias]) => alias).sort();
+}
+function defaultHandle(handles) {
+  return handles.find((h) => h.private) ?? handles[0];
+}
+function withHandle(handles, next) {
+  const out = handles.filter((h) => h.keid !== next.keid);
+  const old = handles.find((h) => h.keid === next.keid);
+  out.push(old ? {
+    ...old,
+    ...next,
+    tags: [.../* @__PURE__ */ new Set([...old.tags ?? [], ...next.tags ?? []])]
+  } : next);
+  return out.sort((a, b) => a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0);
+}
+
+// src/cognition/senses/about.ts
+var said = (v) => typeof v === "string" ? oneLine(v) : "";
+function asAbout(raw) {
+  if (raw === void 0 || raw === null) return void 0;
+  const given = Array.isArray(raw) ? raw : [raw];
+  const about = /* @__PURE__ */ new Map();
+  let lost = 0;
+  for (const entry of given) {
+    const id = said(entry?.id);
+    if (!id || isConceptId(id)) {
+      lost++;
+      continue;
+    }
+    if (id === "agent-self") continue;
+    const [is, name, as] = [said(entry.is), said(entry.name), said(entry.as)];
+    about.set(JSON.stringify([id, as]), { id, ...is ? { is } : {}, ...name ? { name } : {}, ...as ? { as } : {} });
+  }
+  if (lost > 0)
+    logger.warn(`[senses] ${lost} of ${given.length} things a signal was said to be about had no usable id, and were left out \u2014 each needs { id: 'host:its-own-id' }`);
+  return about.size > 0 ? [...about.values()] : void 0;
+}
+function aboutOf(record) {
+  const r = record && typeof record === "object" ? record : {};
+  const held = r["content"] && typeof r["content"] === "object" ? aboutOf(r["content"]) : void 0;
+  return held ?? [r["regarding"], r["about"]].find((a) => Array.isArray(a) && a.length > 0 && a.every((x) => typeof x?.id === "string"));
+}
+function sayAbout(about) {
+  return (about ?? []).map((a) => {
+    const what = a.name ? `${a.name} (${a.is ? `${a.is}, ` : ""}${a.id})` : `${a.is ? `${a.is} ` : ""}${a.id}`;
+    return `${a.as ? `${a.as}: ` : ""}${what}`;
+  }).join("; ");
+}
+
 // src/cognition/memory/vector.adapter.ts
 function heldData(content) {
   if (!content || typeof content !== "object") return void 0;
@@ -5001,9 +5383,13 @@ var DefaultVectorMemoryAdapter = class {
    * alone, at most a hundred characters, so recall could find that she had read a
    * listing and never the part of it that answered. A page longer than the
    * embedder takes is split into pieces, never cut.
+   *
+   * What it was about goes with the label: a host's `{ status: 'late' }` about a thing it
+   * calls *Cement delivery* has that name in neither.
    */
   _texts(episode, content) {
-    const out = [{ id: episode.id, text: episodeContentToText(content) }];
+    const about = sayAbout(aboutOf(content));
+    const out = [{ id: episode.id, text: `${episodeContentToText(content)}${about ? ` (about ${about})` : ""}` }];
     const data = heldData(content);
     if (data === void 0) return out;
     const piece = Math.max(64, Math.floor((this._embedder.maxInputTokens ?? 2048) * 0.75));
@@ -5518,162 +5904,6 @@ I grow with the organisation. Every decision, every project, every conversation 
 to what I know and how I reason. The company's intelligence compounds through me.`
 });
 
-// src/cognition/agency/consequence.ts
-var CONSEQUENCE_TYPE = "agency.consequence";
-var ATTENUATION = 0.25;
-var MIN_TEXT_MATCH_LEN = 12;
-var CONSEQUENCE_TTL_TICKS = 30;
-function fnv1a(text) {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
-function paramsKey(value) {
-  if (value === null || typeof value !== "object")
-    return typeof value === "string" ? JSON.stringify(value) : String(value);
-  if (Array.isArray(value))
-    return `[${value.map(paramsKey).join(",")}]`;
-  const obj = value;
-  const keys = Object.keys(obj).sort();
-  return `{${keys.map((k) => `${k}:${paramsKey(obj[k])}`).join(",")}}`;
-}
-function consequenceEntity(d) {
-  return {
-    id: `agency-consequence-${d.intentId}`,
-    type: CONSEQUENCE_TYPE,
-    metadata: { ...d }
-  };
-}
-var ENACTED_TYPE = "agency.enacted";
-function enactedId(schema, targetEntityId) {
-  return `agency-enacted-${schema}-${targetEntityId}`;
-}
-function enactedEntity(schema, targetEntityId, tick) {
-  return {
-    id: enactedId(schema, targetEntityId),
-    type: ENACTED_TYPE,
-    metadata: { schema, targetEntityId, tick }
-  };
-}
-function enactedAtBySchemaTarget(entities, canon) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [, e] of entities) {
-    if (e.type !== ENACTED_TYPE) continue;
-    const meta3 = e.metadata ?? {};
-    const schema = typeof meta3["schema"] === "string" ? meta3["schema"] : void 0;
-    const target = typeof meta3["targetEntityId"] === "string" ? meta3["targetEntityId"] : void 0;
-    const tick = typeof meta3["tick"] === "number" ? meta3["tick"] : void 0;
-    if (!schema || !target || tick === void 0) continue;
-    out.set(enactedKey(schema, canon ? canon(target) : target), tick);
-  }
-  return out;
-}
-function enactedKey(schema, targetEntityId) {
-  return `${schema}\0${targetEntityId}`;
-}
-function readConsequence(m) {
-  const meta3 = m ?? {};
-  const intentId = typeof meta3["intentId"] === "string" ? meta3["intentId"] : void 0;
-  const schema = typeof meta3["schema"] === "string" ? meta3["schema"] : void 0;
-  const mode = meta3["mode"] === "communicate" || meta3["mode"] === "external" ? meta3["mode"] : void 0;
-  if (!intentId || !schema || !mode) return null;
-  return {
-    intentId,
-    schema,
-    mode,
-    effector: typeof meta3["effector"] === "string" ? meta3["effector"] : void 0,
-    targetEntityId: typeof meta3["targetEntityId"] === "string" ? meta3["targetEntityId"] : void 0,
-    textHash: typeof meta3["textHash"] === "number" ? meta3["textHash"] : void 0,
-    text: typeof meta3["text"] === "string" ? meta3["text"] : void 0,
-    paramsHash: typeof meta3["paramsHash"] === "number" ? meta3["paramsHash"] : void 0,
-    // Decoded, not just written — a field only one side knows about is the shape
-    // of defect this codebase has hit five times now.
-    pending: meta3["pending"] === true ? true : void 0,
-    expiresAt: typeof meta3["expiresAt"] === "number" ? meta3["expiresAt"] : 0,
-    tick: typeof meta3["tick"] === "number" ? meta3["tick"] : 0
-  };
-}
-function liveConsequences(entities, tick, canon) {
-  const out = [];
-  for (const [, e] of entities) {
-    if (e.type !== CONSEQUENCE_TYPE) continue;
-    const d = readConsequence(e.metadata);
-    if (!d) continue;
-    if (d.tick > tick) continue;
-    if (tick < d.expiresAt)
-      out.push(canon && d.targetEntityId ? { ...d, targetEntityId: canon(d.targetEntityId) } : d);
-  }
-  return out.sort((a, b) => a.intentId < b.intentId ? -1 : a.intentId > b.intentId ? 1 : 0);
-}
-function matchConsequenceText(descriptors, candidate) {
-  if (candidate.length === 0) return null;
-  const candidateHash = fnv1a(candidate);
-  for (const d of descriptors) {
-    if (d.textHash !== void 0 && d.textHash === candidateHash) return d;
-    if (d.text !== void 0 && d.text.length >= MIN_TEXT_MATCH_LEN && candidate.includes(d.text)) return d;
-  }
-  return null;
-}
-function enactionFootprint(descriptors, schema, targetEntityId, tick, windowTicks = CONSEQUENCE_TTL_TICKS, spokenAt, selfEnactedAt, spokeAnywhereAt, enactedAt) {
-  if (windowTicks <= 0) return 0;
-  if (!targetEntityId) {
-    let strongest2 = selfEnactedAt === void 0 ? 0 : (windowTicks - (tick - selfEnactedAt)) / windowTicks;
-    for (const d of descriptors) {
-      if (d.schema !== schema || d.targetEntityId !== void 0) continue;
-      if (d.pending) continue;
-      const remaining = (windowTicks - (tick - d.tick)) / windowTicks;
-      if (remaining > strongest2) strongest2 = remaining;
-    }
-    return strongest2 < 0 ? 0 : strongest2 > 1 ? 1 : strongest2;
-  }
-  let strongest = 0;
-  const enacted = enactedAt?.get(enactedKey(schema, targetEntityId));
-  if (enacted !== void 0) {
-    const remaining = (windowTicks - (tick - enacted)) / windowTicks;
-    if (remaining > strongest) strongest = remaining;
-  }
-  const spoken = spokenAt?.get(targetEntityId);
-  if (spoken !== void 0) {
-    const remaining = (windowTicks - (tick - spoken)) / windowTicks;
-    if (remaining > strongest) strongest = remaining;
-  }
-  if (spokeAnywhereAt !== void 0) {
-    const remaining = (CONSEQUENCE_TTL_TICKS - (tick - spokeAnywhereAt)) / CONSEQUENCE_TTL_TICKS;
-    if (remaining > strongest) strongest = remaining;
-  }
-  for (const d of descriptors) {
-    if (d.schema !== schema || d.targetEntityId !== targetEntityId) continue;
-    if (d.pending) continue;
-    const elapsed = tick - d.tick;
-    const remaining = (windowTicks - elapsed) / windowTicks;
-    if (remaining > strongest) strongest = remaining;
-  }
-  return strongest < 0 ? 0 : strongest > 1 ? 1 : strongest;
-}
-function spokenAtByEntity(entities, canon) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [, e] of entities) {
-    if (e.type !== "conversation.sent") continue;
-    const m = e.metadata ?? {};
-    const target = typeof m["targetEntityId"] === "string" ? m["targetEntityId"] : void 0;
-    if (!target) continue;
-    const at = typeof m["tick"] === "number" ? m["tick"] : typeof e.updatedAtTick === "number" ? e.updatedAtTick : typeof e.tick === "number" ? e.tick : 0;
-    const key = canon ? canon(target) : target;
-    if (at > (out.get(key) ?? -Infinity)) out.set(key, at);
-  }
-  return out;
-}
-var CORRESPONDENCE_ATTENUATION = 0.5;
-function matchConsequenceEntity(descriptors, entityId, changeType) {
-  if (changeType !== "modified" || entityId.length === 0) return null;
-  for (const d of descriptors)
-    if (d.mode === "external" && d.targetEntityId === entityId) return d;
-  return null;
-}
-
 // src/cognition/conversation.memory.ts
 function buildConversationExchange(input) {
   const {
@@ -5685,7 +5915,8 @@ function buildConversationExchange(input) {
     activation = 0.85,
     attendedCount = 3,
     idSeed,
-    createdAt
+    createdAt,
+    about
   } = input;
   const name = input.entityName ?? entityId;
   return {
@@ -5698,8 +5929,10 @@ function buildConversationExchange(input) {
       attendedCount,
       tags: ["conversation", "exchange"],
       // The address they spoke from. It becomes the someone when it becomes a memory
-      // (EpisodicConsolidator), which has the state to say who that is.
-      about: [entityId],
+      // (EpisodicConsolidator), which has the state to say who that is. And whatever it
+      // was about, by its host's id; `regarding` is how the memory says it.
+      about: [.../* @__PURE__ */ new Set([entityId, ...(about ?? []).map((a) => a.id)])],
+      ...about?.length ? { regarding: about } : {},
       // Whole. This label is what recall renders for the exchange, so a cut here
       // was a cut of her memory of the conversation, 100 characters a side.
       summary: userMessage ? `${name}: "${userMessage}" \u2192 "${willReply}"` : `I \u2192 ${name}: "${willReply}"`,
@@ -6222,7 +6455,8 @@ function schemaEntity(s) {
       baseValence: s.baseValence,
       description: s.description,
       tags: s.tags,
-      ...s.requires?.length ? { requires: s.requires } : {}
+      ...s.requires?.length ? { requires: s.requires } : {},
+      ...s.of?.length ? { of: s.of } : {}
     }
   };
 }
@@ -6262,6 +6496,9 @@ function externalSchemas(effectors) {
     const meta3 = typeof decl === "string" ? null : decl;
     const declared = readBinding(meta3?.binds);
     const binds = declared === "percept" ? "none" : declared;
+    const of = [...new Set((meta3?.of ?? []).filter((w) => typeof w === "string").map(oneLine).filter(Boolean))];
+    if (of.length > 0 && !bindsReferent(binds))
+      logger.warn(`[agency] '${name}' is for ${of.join(", ")} and binds no target, so its kinds do nothing. Say binds: 'something' or 'someone' too.`);
     const tags = [.../* @__PURE__ */ new Set([...meta3?.tags ?? [], "external", "host"])];
     out.push({
       id: name,
@@ -6269,6 +6506,7 @@ function externalSchemas(effectors) {
       source: "external",
       cost: typeof meta3?.cost === "number" ? clamp(meta3.cost, 0, 1) : DEFAULT_EXTERNAL_COST,
       binds,
+      ...of.length > 0 ? { of } : {},
       baseValence: typeof meta3?.valence === "number" ? clamp(meta3.valence, -1, 1) : 0,
       ...meta3?.preconditions ? { preconditions: meta3.preconditions } : {},
       ...meta3?.description ? { description: meta3.description } : {},
@@ -7604,7 +7842,8 @@ function perceptEntity(facts, extra = {}) {
       ...facts.changeType !== void 0 ? { changeType: facts.changeType } : {},
       ...facts.valence !== void 0 ? { valence: facts.valence } : {},
       ...facts.valenceSource !== void 0 ? { valenceSource: facts.valenceSource } : {},
-      ...facts.data !== void 0 ? { data: facts.data } : {}
+      ...facts.data !== void 0 ? { data: facts.data } : {},
+      ...facts.about?.length ? { about: facts.about } : {}
     }
   };
 }
@@ -7758,8 +7997,8 @@ function actMatters(r, kind) {
 function actMemoryEntity(recordId, r, targetName, kind) {
   const toward = r.targetEntityId ? ` toward ${targetName ?? "someone"}` : "";
   const outcome = r.outcome.trim();
-  const said = outcome ? ` \u2014 ${outcome}` : "";
-  const summary = r.status === "withheld" ? `I held back from ${r.type}${toward}${said}` : r.status === "failed" ? `I tried ${r.type}${toward}, and it failed${said}` : `I did ${r.type}${toward}${said}`;
+  const said2 = outcome ? ` \u2014 ${outcome}` : "";
+  const summary = r.status === "withheld" ? `I held back from ${r.type}${toward}${said2}` : r.status === "failed" ? `I tried ${r.type}${toward}, and it failed${said2}` : `I did ${r.type}${toward}${said2}`;
   const { activation, attendedCount } = actMatters(r, kind) ? ACT_SIGNIFICANT : ACT_FAINT;
   return {
     id: `wm-act-${recordId}`,
@@ -7780,178 +8019,6 @@ function actMemoryEntity(recordId, r, targetName, kind) {
       tick: r.tick
     }
   };
-}
-
-// src/cognition/social.identity.ts
-var REFERENT_PREFIX = "ke:";
-var ALIAS_TYPE = "known-entity-alias";
-var DOSSIER_TYPE = "known-entity";
-var CONCEPT_PREFIX = "co:";
-var CONCEPT_TYPE = "concept";
-var MINDS_EVIDENCE = ["sense", "kind", "voice", "verdict"];
-function isReferentId(id) {
-  return id.startsWith(REFERENT_PREFIX);
-}
-function isConceptId(id) {
-  return id.startsWith(CONCEPT_PREFIX);
-}
-var oneLine = (said) => said.trim().replace(/\s+/g, " ");
-function kindWord(word) {
-  return oneLine(word.normalize("NFKC")).toLowerCase();
-}
-function conceptIdOf(word) {
-  return isConceptId(word.trim()) ? word.trim() : `${CONCEPT_PREFIX}${kindWord(word)}`;
-}
-var beingWord = (minds) => minds === void 0 ? "someone or something" : minds ? "someone" : "something";
-function mindsOf(dossier) {
-  if (typeof dossier?.["minds"] === "boolean") return dossier["minds"];
-  if (dossier?.["kind"] === "thing") return false;
-  return dossier?.["kind"] === "sentient" && (num(dossier["encounterCount"]) ?? 0) > 0 ? true : void 0;
-}
-function mintReferentId(seedKeid) {
-  return `${REFERENT_PREFIX}${fnv1a(seedKeid).toString(36)}`;
-}
-function meta(e) {
-  const m = e.metadata;
-  if (!m) return {};
-  return m instanceof Map ? Object.fromEntries(m) : m;
-}
-function str(v) {
-  return typeof v === "string" && v.length > 0 ? v : void 0;
-}
-function num(v) {
-  return typeof v === "number" && Number.isFinite(v) ? v : void 0;
-}
-function readHandles(dossier) {
-  const held = dossier?.["handles"];
-  if (!Array.isArray(held)) return [];
-  return held.filter((h) => typeof h?.keid === "string").map(({ kind, ...h }) => h.private !== void 0 || kind !== "dm" && kind !== "room" ? h : { ...h, private: kind === "dm" });
-}
-function readAliases(entities) {
-  const out = /* @__PURE__ */ new Map();
-  for (const [, e] of entities) {
-    if (e.type !== ALIAS_TYPE) continue;
-    const m = meta(e);
-    const a = str(m["aliasKeid"]);
-    const c = str(m["canonicalKeid"]);
-    if (a && c) out.set(a, c);
-  }
-  return out;
-}
-function canonicalOf(aliases, keid) {
-  const seen = /* @__PURE__ */ new Set();
-  let id = keid;
-  while (true) {
-    const next = aliases.get(id);
-    if (!next || next === id || seen.has(next)) return id;
-    seen.add(id);
-    id = next;
-  }
-}
-function referentResolver(aliases, known) {
-  const held = /* @__PURE__ */ new Set();
-  const byWord = /* @__PURE__ */ new Map();
-  const threads = /* @__PURE__ */ new Map();
-  const spelled = /* @__PURE__ */ new Map();
-  let read = false;
-  const first = (key, keid) => {
-    if (key && !byWord.has(key)) byWord.set(key, keid);
-  };
-  const readTables = () => {
-    read = true;
-    for (const k of known) {
-      held.add(k.keid);
-      first(k.keid.toLowerCase(), k.keid);
-      first(k.name?.trim().toLowerCase() ?? "", k.keid);
-      for (const h of k.handles ?? []) {
-        if (h.private === false) continue;
-        const at = h.keid.toLowerCase();
-        threads.set(at, threads.has(at) && threads.get(at) !== k.keid ? null : k.keid);
-      }
-    }
-    for (const alias of aliases.keys())
-      if (!isConceptId(alias) && !spelled.has(alias.toLowerCase())) spelled.set(alias.toLowerCase(), alias);
-  };
-  return (ref) => {
-    const raw = ref.trim();
-    if (!raw) return void 0;
-    if (!read) readTables();
-    const direct = canonicalOf(aliases, raw);
-    if (held.has(direct)) return direct;
-    const needle = raw.toLowerCase();
-    const found = byWord.get(needle) ?? threads.get(needle);
-    if (found) return canonicalOf(aliases, found);
-    const alias = spelled.get(needle);
-    if (alias) return canonicalOf(aliases, alias);
-    const minted = canonicalOf(aliases, mintReferentId(raw));
-    return held.has(minted) ? minted : void 0;
-  };
-}
-function resolverOf(entities) {
-  let over;
-  return (ref) => (over ??= referentResolver(readAliases(entities), dossiersOf(entities)))(ref);
-}
-function* dossiersOf(entities) {
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE) continue;
-    const m = meta(e);
-    const keid = str(m["keid"]);
-    if (!keid) continue;
-    const name = str(m["name"]);
-    yield { keid, ...name ? { name } : {}, handles: readHandles(m) };
-  }
-}
-function subjectResolverOf(entities) {
-  const who = resolverOf(entities);
-  let aliases;
-  return (ref) => {
-    const referent = isConceptId(ref.trim()) ? void 0 : who(ref);
-    if (referent) return referent;
-    const kind = canonicalOf(aliases ??= readAliases(entities), conceptIdOf(ref));
-    return entities.get(kind)?.type === CONCEPT_TYPE ? kind : void 0;
-  };
-}
-function resolveKeid(entities, ref) {
-  return resolverOf(entities)(ref);
-}
-function resolveSubjects(refs, resolve2) {
-  const named = (Array.isArray(refs) ? refs : [refs]).filter((r) => typeof r === "string" && r.trim().length > 0 && r.trim() !== "agent-self");
-  const about = [...new Set(named.map((r) => resolve2(r) ?? r.trim()))];
-  return about.length > 0 ? about : void 0;
-}
-function nameOf(entities, referentId) {
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
-    return str(meta(e)["name"])?.trim() || void 0;
-  }
-  return void 0;
-}
-function namesOf(entities) {
-  return new Map([...dossiersOf(entities)].flatMap((d) => d.name?.trim() ? [[d.keid, d.name.trim()]] : []));
-}
-function handlesOf(entities, referentId) {
-  for (const [, e] of entities) {
-    if (e.type !== DOSSIER_TYPE || str(meta(e)["keid"]) !== referentId) continue;
-    return readHandles(meta(e)).sort((a, b) => (b.lastSeenTick ?? -1) - (a.lastSeenTick ?? -1) || (a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0));
-  }
-  return [];
-}
-function addressesOf(entities, referentId) {
-  const aliases = readAliases(entities);
-  return [...aliases.entries()].filter(([, canonical2]) => canonical2 === referentId).map(([alias]) => alias).sort();
-}
-function defaultHandle(handles) {
-  return handles.find((h) => h.private) ?? handles[0];
-}
-function withHandle(handles, next) {
-  const out = handles.filter((h) => h.keid !== next.keid);
-  const old = handles.find((h) => h.keid === next.keid);
-  out.push(old ? {
-    ...old,
-    ...next,
-    tags: [.../* @__PURE__ */ new Set([...old.tags ?? [], ...next.tags ?? []])]
-  } : next);
-  return out.sort((a, b) => a.keid < b.keid ? -1 : a.keid > b.keid ? 1 : 0);
 }
 
 // src/cognition/sense.boundary.ts
@@ -8062,10 +8129,241 @@ function endogenousTypes(engines) {
   return /* @__PURE__ */ new Set([...MIND_OWN_ENTITY_TYPES, ...extra]);
 }
 
+// src/cognition/faculties/social.perception.ts
+var SOCIAL_SIGNAL_TYPES = ["message", "action", "expression", "social_signal", "communication"];
+var SocialPerception = class {
+  name = "social-perception";
+  _agentTypes;
+  _signalTypes;
+  // Track previously observed actions for change detection
+  _previousActions = /* @__PURE__ */ new Map();
+  // keid → last action
+  /**
+   * Signal id → the write already perceived. A signal is an act, perceived once
+   * per write: a host's signal entity stays in state until swept, and only one
+   * that carries a tick is ever swept, so this re-perceived it — and published
+   * another `interaction.occurred` to reputation, trust, theory of mind and
+   * attachment — on every tick it stayed. Re-set, it is a new act.
+   */
+  _perceived = /* @__PURE__ */ new Map();
+  _bus = null;
+  _model = new GenerativeModel();
+  constructor(config = {}) {
+    this._bus = config.bus ?? null;
+    this._agentTypes = new Set(config.agentTypes ?? [
+      "known-entity",
+      // the dossier — counted when it is someone (_countActiveAgents)
+      "agent",
+      "user",
+      "contact",
+      "persona"
+      // legacy / host-supplied
+    ]);
+    this._signalTypes = new Set(config.signalTypes ?? [
+      "conversation.received",
+      // someone spoke to us
+      ...SOCIAL_SIGNAL_TYPES
+    ]);
+  }
+  attachBus(bus) {
+    this._bus = bus;
+  }
+  // ── Engine interface ─────────────────────────────────────
+  subscribes() {
+    return ["executive.prediction.formed"];
+  }
+  publishes() {
+    return [{ type: "interaction.occurred", version: 1, validate: () => null }];
+  }
+  onCognitiveEvent(e) {
+    this._model.observe(e.type, e.salience);
+    if (e.type === "executive.prediction.formed") {
+      const p = e.payload;
+      if (p.predictedDomains.includes("social"))
+        this._model.setPrecision("social.agent_count", 1 + p.confidence * 0.5);
+    }
+  }
+  snapshot() {
+    return {};
+  }
+  async react(_delta, tick, state, context) {
+    const events = [], commands = { set: [], delete: [], metrics: [] };
+    const perceived = this._scanSocialSignals(state);
+    for (let i = 0; i < perceived.length; i++) {
+      const sp = perceived[i];
+      commands.set.push({
+        id: `social-percept-${tick}-${i}`,
+        type: "percept.social",
+        metadata: {
+          tick,
+          keid: sp.keid,
+          signalType: sp.signalType,
+          action: sp.action,
+          valence: sp.valence,
+          intensity: sp.intensity,
+          directedAtSelf: sp.directedAtSelf,
+          salience: sp.salience
+        }
+      });
+      this._updateRelationshipMetrics(sp, commands.metrics);
+      if (sp.salience > 0.5)
+        events.push({
+          type: `social.${sp.signalType}`,
+          source: this.name,
+          payload: sp
+        });
+    }
+    const activeAgents = this._countActiveAgents(state);
+    commands.metrics.push(
+      ["social.percepts_this_tick", perceived.length],
+      ["social.active_agents", activeAgents],
+      ["social.directed_at_self", perceived.filter((sp) => sp.directedAtSelf).length]
+    );
+    const evaluationThreat = this._computeEvaluationThreat(perceived);
+    commands.metrics.push(["social.evaluation_threat", evaluationThreat]);
+    commands.delete = this._collectStale(state, tick);
+    const _bus = this._bus;
+    if (_bus && activeAgents > 0) {
+      const predErr = this._model.observe("social.agent_count", activeAgents);
+      if (!predErr.gated)
+        _bus.publish({ type: "social.agents.present", version: 1, sourceEngine: this.name, salience: Math.max(0.3, predErr.salience), payload: { activeAgents } });
+    }
+    if (_bus) {
+      for (const sp of perceived) {
+        if (!sp.directedAtSelf && Math.abs(sp.valence) < 0.2) continue;
+        _bus.publish({
+          type: "interaction.occurred",
+          version: 1,
+          sourceEngine: this.name,
+          salience: sp.salience,
+          payload: {
+            keid: sp.keid,
+            valence: sp.valence,
+            intensity: sp.intensity,
+            directedAtSelf: sp.directedAtSelf,
+            interactionType: sp.signalType
+          }
+        });
+      }
+    }
+    return { events: events.length > 0 ? events : void 0, commands };
+  }
+  // ── Internal ─────────────────────────────────────────────
+  _scanSocialSignals(state) {
+    const percepts = [];
+    const selfId = "agent-self";
+    const aliases = readAliases(state.entities);
+    const present = /* @__PURE__ */ new Set();
+    for (const [id, entity] of state.entities) {
+      if (!this._signalTypes.has(entity.type)) continue;
+      present.add(id);
+      if (this._perceived.get(id) === entity.updatedAt) continue;
+      this._perceived.set(id, entity.updatedAt);
+      const sourceKeid = canonicalOf(aliases, entity.metadata?.sourceKeid ?? entity.metadata?.from ?? "unknown"), action = entity.metadata?.action ?? entity.metadata?.type ?? entity.type, directedAtSelf = entity.metadata?.recipientId === selfId || entity.metadata?.to === selfId || entity.metadata?.targetKeid === selfId || entity.metadata?.directedAtSelf === true, isNew = this._previousActions.get(sourceKeid) !== action;
+      const valence = typeof entity.metadata?.valence === "number" ? entity.metadata.valence : this._defaultValence(action);
+      const intensity = typeof entity.metadata?.intensity === "number" ? entity.metadata.intensity : typeof entity.metadata?.salience === "number" ? entity.metadata.salience : 0.5;
+      const salience = directedAtSelf ? 0.8 + intensity * 0.2 : isNew ? 0.4 + intensity * 0.3 : 0.2 + intensity * 0.2;
+      percepts.push({
+        keid: sourceKeid,
+        signalType: entity.type,
+        action,
+        valence,
+        intensity,
+        directedAtSelf,
+        salience: Math.min(1, salience)
+      });
+      this._previousActions.set(sourceKeid, action);
+    }
+    for (const id of this._perceived.keys())
+      if (!present.has(id)) this._perceived.delete(id);
+    percepts.sort((a, b) => b.salience - a.salience);
+    return percepts;
+  }
+  /**
+   * Default valence mapping for known action types.
+   */
+  _defaultValence(action) {
+    const positive = ["praise", "help", "cooperate", "greet", "smile", "agree", "support", "share"];
+    const negative = ["criticize", "threaten", "ignore", "insult", "attack", "reject", "lie", "betray"];
+    const lower = action.toLowerCase();
+    if (positive.some((p) => lower.includes(p))) return 0.6;
+    if (negative.some((n) => lower.includes(n))) return -0.6;
+    return 0;
+  }
+  /**
+   * Update running relationship metrics for a perceived will.
+   */
+  _updateRelationshipMetrics(percept, metrics) {
+    const prefix = `relationship.${percept.keid}`;
+    metrics.push([`${prefix}.valence`, percept.valence]);
+    metrics.push([`${prefix}.interaction_count`, 1]);
+    if (percept.directedAtSelf)
+      metrics.push([`${prefix}.directed_count`, 1]);
+  }
+  /**
+   * How many others there are. Not how many things it knows of: shame reads this as who
+   * is watching and belonging as whether it is alone, and a mind among nothing but
+   * instruments counted itself in company (ONTOLOGY §3.8).
+   */
+  _countActiveAgents(state) {
+    let count = 0;
+    for (const entity of state.entities.values()) {
+      if (!this._agentTypes.has(entity.type)) continue;
+      if (entity.type === DOSSIER_TYPE) {
+        const m = entity.metadata;
+        if (!mindsOf(m)) continue;
+        if (readVouched(m).some((v) => v.id !== entity.id && this._agentTypes.has(state.entities.get(v.id)?.type ?? ""))) continue;
+      }
+      count++;
+    }
+    return count;
+  }
+  /**
+   * Compute social evaluation threat — how much social scrutiny is perceived.
+   */
+  _computeEvaluationThreat(percepts) {
+    if (percepts.length === 0) return 0;
+    const directedPercepts = percepts.filter((p) => p.directedAtSelf), negativeDirected = directedPercepts.filter((p) => p.valence < 0);
+    if (directedPercepts.length === 0) return 0.1;
+    const negativeRatio = negativeDirected.length / directedPercepts.length, intensityAvg = directedPercepts.reduce((s, p) => s + p.intensity, 0) / directedPercepts.length;
+    return Math.min(1, (negativeRatio * 0.7 + intensityAvg * 0.3) * directedPercepts.length / 3);
+  }
+  _collectStale(state, currentTick) {
+    const stale = [];
+    for (const [id, entity] of state.entities) {
+      if (entity.type === "conversation.received") {
+        stale.push(id);
+        continue;
+      }
+      if (entity.type === "percept.social" && typeof entity.metadata?.tick === "number") {
+        if (currentTick - entity.metadata.tick > 2)
+          stale.push(id);
+      }
+      if (this._signalTypes.has(entity.type) && entity.type !== "percept.social") {
+        const createdAtTick = entity.metadata?.tick ?? entity.metadata?.injectedAtTick;
+        if (typeof createdAtTick === "number" && currentTick - createdAtTick > 1)
+          stale.push(id);
+      }
+    }
+    return stale;
+  }
+};
+
 // src/cognition/faculties/exteroception.ts
+var EXTERNAL_EVENT_PREFIX = "external-event-";
 function perceptibleContent(entity) {
-  const { createdAt: _c, updatedAt: _u, updatedAtTick: _t, ...said } = entity;
-  return JSON.stringify(said);
+  const { createdAt: _c, updatedAt: _u, updatedAtTick: _t, ...said2 } = entity;
+  return JSON.stringify(said2);
+}
+function aboutEntity(entity) {
+  const { name, about } = entity.metadata ?? {};
+  const named = Array.isArray(about) ? about : about ? [about] : [];
+  const event = entity.id.startsWith(EXTERNAL_EVENT_PREFIX) || SOCIAL_SIGNAL_TYPES.includes(entity.type);
+  return asAbout(event ? named : [{ id: entity.id, is: entity.type, name }, ...named]);
+}
+function heldBy(entity) {
+  const { about: _beside, ...held } = entity.metadata ?? {};
+  return Object.keys(held).length > 0 ? held : void 0;
 }
 var Exteroception = class {
   name = "exteroception";
@@ -8157,7 +8455,9 @@ var Exteroception = class {
         changeType: rp.changeType,
         ...hit ? { sourceIntentId: hit.intentId } : {},
         // affect→percept seam (registry #5): what this percept FEELS like
-        ...rp.valence !== void 0 ? { valence: rp.valence, valenceSource: rp.valenceSource } : {}
+        ...rp.valence !== void 0 ? { valence: rp.valence, valenceSource: rp.valenceSource } : {},
+        data: rp.data,
+        about: rp.about
       }));
     }
     commands.delete = this._collectStalePerceptIds(state, tick);
@@ -8203,6 +8503,8 @@ var Exteroception = class {
           category: entity.type,
           summary: this._summarizeEntity(entity, "appeared"),
           matchText: this._matchText(entity),
+          data: heldBy(entity),
+          about: aboutEntity(entity),
           ...this._valenceOf(id, state, who)
         });
       } else if (content !== previous.content) {
@@ -8213,6 +8515,8 @@ var Exteroception = class {
           category: entity.type,
           summary: this._summarizeEntity(entity, "modified"),
           matchText: this._matchText(entity),
+          data: heldBy(entity),
+          about: aboutEntity(entity),
           ...this._valenceOf(id, state, who)
         });
       }
@@ -8279,13 +8583,13 @@ var Exteroception = class {
     return content ?? description ?? summary;
   }
   _summarizeEntity(entity, changeType) {
-    const name = entity.metadata?.name;
+    const name = typeof entity.metadata?.name === "string" ? oneLine(entity.metadata.name) : void 0;
     const description = entity.metadata?.description;
     if (name) {
       return changeType === "appeared" ? `${name} appears` : `${name} changed`;
     }
     if (description) return description;
-    return `New ${entity.type}: ${entity.id}`;
+    return oneLine(`New ${entity.type}: ${entity.id}`);
   }
   /**
    * Compute salience of a percept based on entity characteristics.
@@ -8569,225 +8873,6 @@ var Interoception = class {
     for (const [id, entity] of state.entities) {
       if (entity.type === "interoception" && typeof entity.metadata?.tick === "number") {
         if (currentTick - entity.metadata.tick > 2)
-          stale.push(id);
-      }
-    }
-    return stale;
-  }
-};
-
-// src/cognition/faculties/social.perception.ts
-var SocialPerception = class {
-  name = "social-perception";
-  _agentTypes;
-  _signalTypes;
-  // Track previously observed actions for change detection
-  _previousActions = /* @__PURE__ */ new Map();
-  // keid → last action
-  /**
-   * Signal id → the write already perceived. A signal is an act, perceived once
-   * per write: a host's signal entity stays in state until swept, and only one
-   * that carries a tick is ever swept, so this re-perceived it — and published
-   * another `interaction.occurred` to reputation, trust, theory of mind and
-   * attachment — on every tick it stayed. Re-set, it is a new act.
-   */
-  _perceived = /* @__PURE__ */ new Map();
-  _bus = null;
-  _model = new GenerativeModel();
-  constructor(config = {}) {
-    this._bus = config.bus ?? null;
-    this._agentTypes = new Set(config.agentTypes ?? [
-      "known-entity",
-      // the dossier — counted when it is someone (_countActiveAgents)
-      "agent",
-      "user",
-      "contact",
-      "persona"
-      // legacy / host-supplied
-    ]);
-    this._signalTypes = new Set(config.signalTypes ?? [
-      "conversation.received",
-      // someone spoke to us
-      "message",
-      "action",
-      "expression",
-      "social_signal",
-      "communication"
-    ]);
-  }
-  attachBus(bus) {
-    this._bus = bus;
-  }
-  // ── Engine interface ─────────────────────────────────────
-  subscribes() {
-    return ["executive.prediction.formed"];
-  }
-  publishes() {
-    return [{ type: "interaction.occurred", version: 1, validate: () => null }];
-  }
-  onCognitiveEvent(e) {
-    this._model.observe(e.type, e.salience);
-    if (e.type === "executive.prediction.formed") {
-      const p = e.payload;
-      if (p.predictedDomains.includes("social"))
-        this._model.setPrecision("social.agent_count", 1 + p.confidence * 0.5);
-    }
-  }
-  snapshot() {
-    return {};
-  }
-  async react(_delta, tick, state, context) {
-    const events = [], commands = { set: [], delete: [], metrics: [] };
-    const perceived = this._scanSocialSignals(state);
-    for (let i = 0; i < perceived.length; i++) {
-      const sp = perceived[i];
-      commands.set.push({
-        id: `social-percept-${tick}-${i}`,
-        type: "percept.social",
-        metadata: {
-          tick,
-          keid: sp.keid,
-          signalType: sp.signalType,
-          action: sp.action,
-          valence: sp.valence,
-          intensity: sp.intensity,
-          directedAtSelf: sp.directedAtSelf,
-          salience: sp.salience
-        }
-      });
-      this._updateRelationshipMetrics(sp, commands.metrics);
-      if (sp.salience > 0.5)
-        events.push({
-          type: `social.${sp.signalType}`,
-          source: this.name,
-          payload: sp
-        });
-    }
-    const activeAgents = this._countActiveAgents(state);
-    commands.metrics.push(
-      ["social.percepts_this_tick", perceived.length],
-      ["social.active_agents", activeAgents],
-      ["social.directed_at_self", perceived.filter((sp) => sp.directedAtSelf).length]
-    );
-    const evaluationThreat = this._computeEvaluationThreat(perceived);
-    commands.metrics.push(["social.evaluation_threat", evaluationThreat]);
-    commands.delete = this._collectStale(state, tick);
-    const _bus = this._bus;
-    if (_bus && activeAgents > 0) {
-      const predErr = this._model.observe("social.agent_count", activeAgents);
-      if (!predErr.gated)
-        _bus.publish({ type: "social.agents.present", version: 1, sourceEngine: this.name, salience: Math.max(0.3, predErr.salience), payload: { activeAgents } });
-    }
-    if (_bus) {
-      for (const sp of perceived) {
-        if (!sp.directedAtSelf && Math.abs(sp.valence) < 0.2) continue;
-        _bus.publish({
-          type: "interaction.occurred",
-          version: 1,
-          sourceEngine: this.name,
-          salience: sp.salience,
-          payload: {
-            keid: sp.keid,
-            valence: sp.valence,
-            intensity: sp.intensity,
-            directedAtSelf: sp.directedAtSelf,
-            interactionType: sp.signalType
-          }
-        });
-      }
-    }
-    return { events: events.length > 0 ? events : void 0, commands };
-  }
-  // ── Internal ─────────────────────────────────────────────
-  _scanSocialSignals(state) {
-    const percepts = [];
-    const selfId = "agent-self";
-    const aliases = readAliases(state.entities);
-    const present = /* @__PURE__ */ new Set();
-    for (const [id, entity] of state.entities) {
-      if (!this._signalTypes.has(entity.type)) continue;
-      present.add(id);
-      if (this._perceived.get(id) === entity.updatedAt) continue;
-      this._perceived.set(id, entity.updatedAt);
-      const sourceKeid = canonicalOf(aliases, entity.metadata?.sourceKeid ?? entity.metadata?.from ?? "unknown"), action = entity.metadata?.action ?? entity.metadata?.type ?? entity.type, directedAtSelf = entity.metadata?.recipientId === selfId || entity.metadata?.to === selfId || entity.metadata?.targetKeid === selfId || entity.metadata?.directedAtSelf === true, isNew = this._previousActions.get(sourceKeid) !== action;
-      const valence = typeof entity.metadata?.valence === "number" ? entity.metadata.valence : this._defaultValence(action);
-      const intensity = typeof entity.metadata?.intensity === "number" ? entity.metadata.intensity : typeof entity.metadata?.salience === "number" ? entity.metadata.salience : 0.5;
-      const salience = directedAtSelf ? 0.8 + intensity * 0.2 : isNew ? 0.4 + intensity * 0.3 : 0.2 + intensity * 0.2;
-      percepts.push({
-        keid: sourceKeid,
-        signalType: entity.type,
-        action,
-        valence,
-        intensity,
-        directedAtSelf,
-        salience: Math.min(1, salience)
-      });
-      this._previousActions.set(sourceKeid, action);
-    }
-    for (const id of this._perceived.keys())
-      if (!present.has(id)) this._perceived.delete(id);
-    percepts.sort((a, b) => b.salience - a.salience);
-    return percepts;
-  }
-  /**
-   * Default valence mapping for known action types.
-   */
-  _defaultValence(action) {
-    const positive = ["praise", "help", "cooperate", "greet", "smile", "agree", "support", "share"];
-    const negative = ["criticize", "threaten", "ignore", "insult", "attack", "reject", "lie", "betray"];
-    const lower = action.toLowerCase();
-    if (positive.some((p) => lower.includes(p))) return 0.6;
-    if (negative.some((n) => lower.includes(n))) return -0.6;
-    return 0;
-  }
-  /**
-   * Update running relationship metrics for a perceived will.
-   */
-  _updateRelationshipMetrics(percept, metrics) {
-    const prefix = `relationship.${percept.keid}`;
-    metrics.push([`${prefix}.valence`, percept.valence]);
-    metrics.push([`${prefix}.interaction_count`, 1]);
-    if (percept.directedAtSelf)
-      metrics.push([`${prefix}.directed_count`, 1]);
-  }
-  /**
-   * How many others there are. Not how many things it knows of: shame reads this as who
-   * is watching and belonging as whether it is alone, and a mind among nothing but
-   * instruments counted itself in company (ONTOLOGY §3.8).
-   */
-  _countActiveAgents(state) {
-    let count = 0;
-    for (const entity of state.entities.values()) {
-      if (!this._agentTypes.has(entity.type)) continue;
-      if (entity.type === DOSSIER_TYPE && !mindsOf(entity.metadata)) continue;
-      count++;
-    }
-    return count;
-  }
-  /**
-   * Compute social evaluation threat — how much social scrutiny is perceived.
-   */
-  _computeEvaluationThreat(percepts) {
-    if (percepts.length === 0) return 0;
-    const directedPercepts = percepts.filter((p) => p.directedAtSelf), negativeDirected = directedPercepts.filter((p) => p.valence < 0);
-    if (directedPercepts.length === 0) return 0.1;
-    const negativeRatio = negativeDirected.length / directedPercepts.length, intensityAvg = directedPercepts.reduce((s, p) => s + p.intensity, 0) / directedPercepts.length;
-    return Math.min(1, (negativeRatio * 0.7 + intensityAvg * 0.3) * directedPercepts.length / 3);
-  }
-  _collectStale(state, currentTick) {
-    const stale = [];
-    for (const [id, entity] of state.entities) {
-      if (entity.type === "conversation.received") {
-        stale.push(id);
-        continue;
-      }
-      if (entity.type === "percept.social" && typeof entity.metadata?.tick === "number") {
-        if (currentTick - entity.metadata.tick > 2)
-          stale.push(id);
-      }
-      if (this._signalTypes.has(entity.type) && entity.type !== "percept.social") {
-        const createdAtTick = entity.metadata?.tick ?? entity.metadata?.injectedAtTick;
-        if (typeof createdAtTick === "number" && currentTick - createdAtTick > 1)
           stale.push(id);
       }
     }
@@ -10875,6 +10960,7 @@ var WorkingMemory = class {
         if (!weaker(this._items[at], candidate)) break;
         this._items.splice(at, 1);
       }
+      const about = aboutOf(entity.metadata);
       this._items.push({
         id: `wm-percept-${entity.id}`,
         type: "percept",
@@ -10886,6 +10972,9 @@ var WorkingMemory = class {
           summary,
           entityId: entity.id,
           ...entity.metadata?.data !== void 0 ? { data: entity.metadata.data } : {},
+          // What it was about as its host named it, so a memory of it can still
+          // say which delivery after the delivery is forgotten (ONTOLOGY §4.4).
+          ...about ? { about } : {},
           // How it arrived, so a memory of it can say — "what I found by acting"
           // is a different thing to remember than news from the world.
           ...typeof entity.metadata?.provenance === "string" ? { provenance: entity.metadata.provenance } : {},
@@ -10897,7 +10986,7 @@ var WorkingMemory = class {
         createdAt: tick,
         sourceEntityId: entity.id,
         // What it was about was dropped here, so a memory of it could not say.
-        about: resolveSubjects(entity.metadata?.entityId, who),
+        about: resolveSubjects([entity.metadata?.entityId, ...(about ?? []).map((a) => a.id)], who),
         tags: ["percept", ...entity.metadata?.tags ?? []],
         salience
       });
@@ -11241,8 +11330,9 @@ var EpisodicConsolidator = class {
     if (filters.tags?.length)
       results = results.filter((m) => filters.tags.some((t) => m.tags.includes(t)));
     if (filters.about?.length) {
-      const asked = new Set(resolveSubjects(filters.about, this._who));
-      results = results.filter((m) => m.about?.some((id) => asked.has(this._who(id) ?? id)));
+      const anchor = (ref) => this._who(ref) ?? (isReferentId(ref) ? ref : mintReferentId(ref));
+      const asked = new Set((resolveSubjects(filters.about, this._who) ?? []).map(anchor));
+      results = results.filter((m) => m.about?.some((id) => asked.has(anchor(id))));
     }
     if (filters.fromTick !== void 0)
       results = results.filter((m) => m.timestamp >= filters.fromTick);
@@ -11950,11 +12040,11 @@ function buildIdeomotorIntents(output, state, footprint) {
       }
       if (seen.has(keid2)) continue;
       seen.add(keid2);
-      const said = [...WORDS_ARG_KEYS].map((k) => args[k]).find((v) => typeof v === "string" && v.trim().length > 0);
+      const said2 = [...WORDS_ARG_KEYS].map((k) => args[k]).find((v) => typeof v === "string" && v.trim().length > 0);
       const parameters = {};
       for (const [k, v] of Object.entries(args))
         if (!WORDS_ARG_KEYS.has(k) && !ADDRESS_ARG_KEYS.has(k)) parameters[k] = v;
-      if (said) parameters["gist"] = said;
+      if (said2) parameters["gist"] = said2;
       const targetName = knownEntityName(keid2, state);
       if (targetName) parameters["targetEntityName"] = targetName;
       logger.info(
@@ -14907,6 +14997,9 @@ var RECENCY_FLOOR = 0.4;
 var GOAL_BOOST = 1.4;
 function viewBeliefs(o) {
   const known = new Map([...o.kinds, ...o.known].map((k) => [k.keid, k]));
+  const borne = /* @__PURE__ */ new Map();
+  for (const { name } of known.values()) if (name) borne.set(nameKey(name), (borne.get(nameKey(name)) ?? 0) + 1);
+  const shared = new Set([...borne].flatMap(([n, count]) => count > 1 ? [n] : []));
   const goalTags = new Set(o.goals.flatMap((g) => g.tags));
   const goalAbout = new Set(resolveSubjects(o.goals.flatMap((g) => [
     ...g.tags.filter((t) => t.startsWith("keid:")).map((t) => t.slice("keid:".length)),
@@ -14919,9 +15012,9 @@ function viewBeliefs(o) {
   const ranked = o.held.filter((b) => !onItsLine(b)).map((b) => {
     const recency = Math.max(RECENCY_FLOOR, 1 / (1 + Math.max(0, o.tick - b.lastUpdatedAt) / RECENCY_HALF_LIFE));
     const wanted = b.tags.some((t) => goalTags.has(t)) || b.about?.some((id) => goalAbout.has(id));
-    const subject = subjectLabel(b, known);
+    const subject = subjectLabel(b, known, shared);
     const onLine = Object.fromEntries((b.about ?? []).flatMap((id) => {
-      const lead = subjectLabel(b, known, id);
+      const lead = subjectLabel(b, known, shared, id);
       return lead ? [[id, lead]] : [];
     }));
     return {
@@ -14965,7 +15058,7 @@ function viewBeliefs(o) {
     return { ...k, facts, factsHeld: held.length };
   };
   const referents = o.known.map((k, i) => withFacts(k, i < o.inView));
-  const here = new Set(o.known.slice(0, o.inView).flatMap((k) => (k.is ?? []).map((x) => x.concept)));
+  const here = new Set(o.known.slice(0, o.inView).flatMap((k) => [...k.is ?? [], ...k.told ?? []].map((x) => x.concept)));
   const kinds = {
     inView: o.kinds.filter((k) => here.has(k.keid)).map((k) => withFacts(k, true)),
     beyond: o.kinds.filter((k) => !here.has(k.keid)).map((k) => withFacts(k, false))
@@ -14992,12 +15085,15 @@ function viewBeliefs(o) {
   const rest = ranked.filter((b) => !shown.has(b));
   return { beliefs, known: referents, kinds, beyond: [...rest.filter((b) => !repeats.has(b)), ...rest.filter((b) => repeats.has(b))] };
 }
-function subjectLabel(b, known, of) {
+function subjectLabel(b, known, shared, of) {
   const about = b.about ?? [];
   const label = (id) => {
     if (id === of) return void 0;
     const p = known.get(id);
     if (!p && isConceptId(id)) return void 0;
+    const hostId = p?.ids?.[0];
+    if (hostId && (!p.name || shared.has(nameKey(p.name))))
+      return p.name ? `${p.name} (${hostId})` : hostId;
     const name = p?.name ?? (p || /^\S*:\S+$/.test(id) ? void 0 : id);
     if (name) return names(b.statement, calledBy(p ?? { name })) ? void 0 : name;
     const at = p ? p.handles?.[0]?.keid : id.startsWith("ke:") ? void 0 : id;
@@ -15011,6 +15107,7 @@ function subjectLabel(b, known, of) {
   const unnamed = (of === void 0 ? about : about.slice(0, 1)).map(label).filter(Boolean);
   return unnamed.length > 0 ? unnamed.join(" and ") : void 0;
 }
+var nameKey = (name) => name.trim().toLowerCase();
 var words2 = (s) => (s.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+(?:['’.:-][\p{L}\p{N}]+)*/gu) ?? []).map((w) => w.replaceAll("\u2019", "'"));
 function calledBy(p) {
   const [first, ...rest] = p?.name?.trim().split(/\s+/) ?? [];
@@ -15018,16 +15115,16 @@ function calledBy(p) {
   return [[first, ...rest].join(" "), ...rest.length > 0 && p.minds && /^\p{Lu}/u.test(first) ? [first] : []];
 }
 function names(statement, called) {
-  const said = ` ${words2(statement).map((w) => w.replace(/'s$/, "")).join(" ")} `;
+  const said2 = ` ${words2(statement).map((w) => w.replace(/'s$/, "")).join(" ")} `;
   return called.some((c) => {
     const full = words2(c).join(" ");
-    return full.length > 0 && said.includes(` ${full} `);
+    return full.length > 0 && said2.includes(` ${full} `);
   });
 }
 function saysOf(b, known) {
-  const said = wordingOf(b.statement);
-  const lead = b.about?.length === 1 ? calledBy(known.get(b.about[0])).map(wordingOf).find((n) => n && said.startsWith(`${n} `)) : void 0;
-  return identityOf(b, lead ? said.slice(lead.length + 1) : said);
+  const said2 = wordingOf(b.statement);
+  const lead = b.about?.length === 1 ? calledBy(known.get(b.about[0])).map(wordingOf).find((n) => n && said2.startsWith(`${n} `)) : void 0;
+  return identityOf(b, lead ? said2.slice(lead.length + 1) : said2);
 }
 
 // src/cognition/faculties/executive.engine/context.ts
@@ -15054,6 +15151,8 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
   const identityTraitStats = identityEntity?.metadata?.traitStats;
   const identityStyle = identityEntity?.metadata?.style ?? "natural and authentic";
   const WM_FILTER_TYPES = /* @__PURE__ */ new Set(["conversation.exchange", "goal"]);
+  const who = resolverOf(state.entities);
+  const names2 = namesOf(state.entities);
   const wmItems = (deps.workingMemory?.getItems() ?? []).filter((item) => !WM_FILTER_TYPES.has(item.type));
   const workingMemory = wmItems.map((item) => ({
     type: item.type,
@@ -15063,7 +15162,8 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
     // lose it just as completely, one step later. A percept entity is swept
     // after 2 ticks and the executive fires on its own schedule, so memory is
     // often where the mind meets an observation at all.
-    ...itemData(item.content) !== void 0 ? { data: itemData(item.content), ...itemHandle(item.content) } : {}
+    ...itemData(item.content) !== void 0 ? { data: itemData(item.content), ...itemHandle(item.content) } : {},
+    ...aboutIn(item.content, who, names2)
   }));
   let memories = [];
   let relevantPlanIds = [];
@@ -15086,12 +15186,12 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
         }
       );
       relevantPlanIds = collectPlanIds(recalled);
-      memories = recalled.map(mapEpisodeToMemory);
+      memories = recalled.map((ep) => ({ ...mapEpisodeToMemory(ep), ...aboutIn(ep.content, who, names2) }));
     } catch (err) {
       const fallbackResults = deps.episodicConsolidator.query({ limit: 20 });
       const recalled = fallbackResults.filter((ep) => ep.sourceType !== "goal").slice().sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, MEMORIES_SHOWN);
       relevantPlanIds = collectPlanIds(recalled);
-      memories = recalled.map(mapEpisodeToMemory);
+      memories = recalled.map((ep) => ({ ...mapEpisodeToMemory(ep), ...aboutIn(ep.content, who, names2) }));
       for (const ep of recalled) deps.episodicConsolidator?.markRetrieved(ep.id, state.tick);
     }
   }
@@ -15106,7 +15206,6 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
     lastActionAttemptTick: g.lastActionAttemptTick,
     lastActionType: g.lastActionType
   }));
-  const who = resolverOf(state.entities);
   const withMe = new Set(resolveSubjects(attending, who));
   const ranked = rankKnownEntities(state);
   const inOrder = [...ranked.filter((p) => withMe.has(p.keid)), ...ranked.filter((p) => !withMe.has(p.keid))];
@@ -15121,7 +15220,7 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
     goals: goalsList,
     resolve: who
   });
-  const perceptsRanked = rankPercepts(state);
+  const perceptsRanked = rankPercepts(state, who, names2);
   const percepts = perceptsRanked.slice(0, PERCEPTS_SHOWN);
   const affect = extractAffect(state);
   const execParams = readEffectiveParams(state, "engine-config-executive");
@@ -15131,7 +15230,6 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
     impulsivity: execParams.impulsivity ?? 0.3
   } : void 0;
   const recentActionsCapped = recentActionRecords(state.entities);
-  const names2 = namesOf(state.entities);
   const spokenRanked = readSpokenTurns(state.entities).filter((t) => !t.isAck).reverse().map((t) => ({
     // Roster first, the record's stored name second. A name is learned over
     // time, so records written before the mind knew it keep the raw id — and
@@ -15237,9 +15335,13 @@ function extractAbilities(state) {
     const m = e.metadata;
     if (e.type === SCHEMA_ENTITY_TYPE && m?.["source"] === "external" && typeof m["id"] === "string") {
       const a = entry(m["id"], typeof m["description"] === "string" ? m["description"] : void 0);
-      if (bindsReferent(m["binds"])) a.towardReferent = true;
+      if (bindsReferent(m["binds"])) {
+        a.towardReferent = true;
+        if (Array.isArray(m["of"]) && m["of"].length > 0) a.of = m["of"];
+      }
     }
   }
+  const calls = callsOf(state.entities);
   for (const e of state.entities.values()) {
     if (e.type !== "affordance") continue;
     const m = e.metadata;
@@ -15254,7 +15356,7 @@ function extractAbilities(state) {
     a.offered = true;
     delete a.unavailable;
     const params = m["parameters"];
-    const target = m["targetEntityId"] ? typeof params?.["targetEntityName"] === "string" ? params["targetEntityName"] : String(m["targetEntityId"]) : void 0;
+    const target = m["targetEntityId"] ? calls.get(m["targetEntityId"]) ?? (typeof params?.["targetEntityName"] === "string" ? params["targetEntityName"] : String(m["targetEntityId"])) : void 0;
     if (target && !(a.targets ??= []).includes(target)) a.targets.push(target);
   }
   const out = [...held.values()].sort((x, y) => x.name < y.name ? -1 : x.name > y.name ? 1 : 0).map(({ offered: _o, ...a }) => a);
@@ -15318,6 +15420,16 @@ function rankKnownEntities(state) {
           const name = kinds.get(k.concept);
           return name ? [{ ...k, name }] : [];
         });
+      const vouched = readVouched(m);
+      if (vouched.length > 0) {
+        a.ids = vouched.map((v) => v.id);
+        const told2 = kindsOf({ vouched }, alias).flatMap((concept) => {
+          const name = kinds.get(concept);
+          return name && !a.is?.some((k) => k.concept === concept) ? [{ concept, name }] : [];
+        });
+        if (told2.length > 0) a.told = told2;
+      }
+      if (m.unremarked === true) a._unremarked = true;
       if (typeof m.reliability === "number") a.reliability = m.reliability;
       const handles = readHandles(m);
       if (handles.length > 0)
@@ -15338,7 +15450,7 @@ function rankKnownEntities(state) {
       get(keid).closeness = m.strength;
     }
   }
-  return [...byKeid.values()].sort((a, b) => b._recency - a._recency || (b.closeness ?? 0) - (a.closeness ?? 0)).map(({ _recency, ...rest }) => rest);
+  return [...byKeid.values()].sort((a, b) => Number(!!a._unremarked) - Number(!!b._unremarked) || b._recency - a._recency || (b.closeness ?? 0) - (a.closeness ?? 0)).map(({ _recency, _unremarked, ...rest }) => rest);
 }
 function buildSemanticQuery(state, goalManager) {
   const parts = [];
@@ -15351,7 +15463,7 @@ function buildSemanticQuery(state, goalManager) {
   if (dominantEmotion !== "neutral") parts.push(`Feeling ${dominantEmotion}`);
   const percepts = extractPercepts(state).slice(0, 3);
   if (percepts.length > 0) {
-    parts.push(`Recently observed: ${percepts.map((p) => p.summary).join("; ")}`);
+    parts.push(`Recently observed: ${percepts.map((p) => p.about ? `${p.summary} (about ${sayAbout(p.about)})` : p.summary).join("; ")}`);
   }
   return parts.length > 0 ? parts.join(". ") : "Current situation";
 }
@@ -15410,6 +15522,13 @@ function mapEpisodeToMemory(ep) {
     ...data !== void 0 ? { data, ...itemHandle(held), ...ep.matchedPage ? { matchedPage: ep.matchedPage } : {} } : {}
   };
 }
+function aboutIn(held, who, names2) {
+  const about = aboutOf(held);
+  return about ? { about: about.map((a) => {
+    const name = a.name ?? names2.get(who(a.id) ?? "");
+    return name ? { ...a, name } : a;
+  }) } : {};
+}
 function itemHandle(content) {
   const id = content && typeof content === "object" ? content["entityId"] : void 0;
   return typeof id === "string" ? { handle: id } : {};
@@ -15429,9 +15548,9 @@ function extractSummary(content) {
   return String(content ?? "");
 }
 function extractPercepts(state) {
-  return rankPercepts(state).slice(0, PERCEPTS_SHOWN);
+  return rankPercepts(state, resolverOf(state.entities), namesOf(state.entities)).slice(0, PERCEPTS_SHOWN);
 }
-function rankPercepts(state) {
+function rankPercepts(state, who, names2) {
   const percepts = [];
   for (const entity of state.entities.values()) {
     if (entity.type !== "percept" && entity.type !== "percept.social") continue;
@@ -15444,6 +15563,7 @@ function rankPercepts(state) {
       // reasoning only from labels is reasoning from somebody else's summary of
       // the evidence.
       ...entity.metadata?.data !== void 0 ? { data: entity.metadata.data, handle: entity.id } : {},
+      ...aboutIn(entity.metadata, who, names2),
       salience: entity.metadata?.salience ?? 0
     });
   }
@@ -15807,10 +15927,12 @@ function traitEmphasis(value) {
 }
 var TRAIT_NORM_BAND = 0.12;
 function perceptLine(p, view) {
-  return `- [${p.category}] ${p.summary} (salience: ${p.salience.toFixed(2)})${renderItemData(p.data, p.handle, view)}`;
+  return `- [${oneLine(p.category)}] ${p.summary} (salience: ${p.salience.toFixed(2)})${aboutLine(p.about)}${renderItemData(p.data, p.handle, view)}`;
 }
+var aboutLine = (about) => about?.length ? `
+  about: ${sayAbout(about)}` : "";
 function ruminationLine(w, view) {
-  return `- [${w.type}] ${w.summary} (activation: ${w.activation.toFixed(2)})${renderItemData(w.data, w.handle, view)}`;
+  return `- [${w.type}] ${w.summary} (activation: ${w.activation.toFixed(2)})${aboutLine(w.about)}${renderItemData(w.data, w.handle, view)}`;
 }
 function beliefLine(b) {
   return `- [${b.category}] ${b.subject ? `${b.subject}: ` : ""}${b.statement} (confidence: ${(b.confidence * 100).toFixed(0)}%)`;
@@ -15818,13 +15940,13 @@ function beliefLine(b) {
 function memoryLine(m, currentTick, view) {
   const asMemory = view ? { ...view, mode: "reference" } : void 0;
   const age = m.tick != null ? `, ~${currentTick - m.tick} ticks ago` : "";
-  return `- ${m.content} (relevance: ${m.relevance.toFixed(2)}, emotional: ${m.emotionalContext}${age})${renderItemData(m.data, m.handle, asMemory, m.matchedPage)}`;
+  return `- ${m.content} (relevance: ${m.relevance.toFixed(2)}, emotional: ${m.emotionalContext}${age})${aboutLine(m.about)}${renderItemData(m.data, m.handle, asMemory, m.matchedPage)}`;
 }
 function spokenTurnLine(t) {
   const words3 = t.text.trim();
-  const said = words3 ? ` \u2014 "${words3}"` : "";
+  const said2 = words3 ? ` \u2014 "${words3}"` : "";
   const back = t.answered ? t.answeredWith?.trim() ? ` \u2014 they answered: "${t.answeredWith.trim()}"` : " \u2014 they answered (I do not have their words here)" : " \u2014 no answer yet";
-  return `- **${t.target}** \xB7 ${t.age} ticks ago${said}${back}`;
+  return `- **${t.target}** \xB7 ${t.age} ticks ago${said2}${back}`;
 }
 function readSelfObservations(state) {
   const observations = [];
@@ -15888,7 +16010,7 @@ function recalledSection(r, context, state, has, view) {
       const inView = [...context.knownEntities ?? [], ...context.kinds ?? []];
       const named = [...inView, ...out?.known ?? []];
       const asked = r.query?.trim().toLowerCase();
-      const meant = asked ? named.find((k) => [k.name, k.keid, ...(k.handles ?? []).map((h) => h.keid)].some((n) => n?.toLowerCase() === asked))?.keid : void 0;
+      const meant = asked ? named.find((k) => [k.name, k.keid, ...k.ids ?? [], ...(k.handles ?? []).map((h) => h.keid)].some((n) => n?.toLowerCase() === asked))?.keid : void 0;
       const called = new Map(named.map((k) => [k.keid, k.name ?? ""]));
       const onLines = r.query === void 0 ? [] : inView.flatMap((k) => k.facts ?? []);
       got = pick(
@@ -15908,7 +16030,8 @@ function recalledSection(r, context, state, has, view) {
         (k) => knownLine(k, facts),
         (k) => [
           k.name,
-          ...(k.is ?? []).map((x) => x.name),
+          ...k.ids ?? [],
+          ...[...k.is ?? [], ...k.told ?? []].map((x) => x.name),
           k.intention,
           ...(k.handles ?? []).flatMap((h) => [h.keid, h.place]),
           ...(facts ? k.facts ?? [] : []).map((f) => f.statement)
@@ -15931,7 +16054,7 @@ function recalledSection(r, context, state, has, view) {
         [...context.percepts, ...out?.percepts ?? []],
         context.percepts.length,
         (p) => perceptLine(p, asRef),
-        (p) => `${p.summary} ${compactText(p.data)}`
+        (p) => `${p.summary} ${sayAbout(p.about)} ${compactText(p.data)}`
       );
       break;
     case "said":
@@ -15993,12 +16116,14 @@ function knownLine(s, facts = true) {
   const bits = [];
   if (s.is?.length)
     bits.push(`${s.minds === false ? "what it is" : "what they are"}: ${s.is.map((k) => `${k.name} (confidence: ${(k.confidence * 100).toFixed(0)}%)`).join(", ")}`);
+  if (s.told?.length) bits.push(`I am told ${s.minds ? "they are" : "it is"}: ${s.told.map((k) => k.name).join(", ")}`);
   if (s.intention) bits.push(`seems to want: ${s.intention}`);
   if (s.emotion) bits.push(`seems to feel: ${s.emotion}`);
   if (s.trust != null) bits.push(`trust: ${(s.trust * 100).toFixed(0)}%`);
   if (s.reliability != null && s.reliability !== 0.5) bits.push(`reliability: ${(s.reliability * 100).toFixed(0)}%`);
   if (s.closeness != null && s.closeness > 0.1) bits.push(`closeness: ${(s.closeness * 100).toFixed(0)}%`);
-  const who = s.name ? `${s.name} (${being(s.minds)})` : being(s.minds);
+  const ids = s.ids?.join(", ");
+  const who = s.name ? `${s.name} (${ids ? `${ids}, ` : ""}${being(s.minds)})` : ids ? `${ids} (${being(s.minds)})` : being(s.minds);
   const where = (s.handles ?? []).map((h) => {
     const heard = h.private === void 0 ? "somewhere" : h.private ? "privately" : "where others can hear";
     return `${heard}${h.place ? `, in ${h.place}` : ""} (${h.keid})${h.metAgo === void 0 ? "" : ` \u2014 last spoke to me there ${h.metAgo} ticks ago`}`;
@@ -16007,7 +16132,7 @@ function knownLine(s, facts = true) {
   reachable: ${where.join("; ")}` : "";
   const doubt = s.mayBeSameAs?.length ? `
   I hold a separate record for ${s.mayBeSameAs.join(" and ")} \u2014 this may be the same someone under another handle. I do not know. If I find out they are, I say so with **sameAs**.` : "";
-  const about = facts ? factsUnder(s, s.minds === false ? "it" : "them", s.name ?? s.handles?.[0]?.keid ?? s.keid) : "";
+  const about = facts ? factsUnder(s, s.minds === false ? "it" : "them", s.ids?.[0] ?? s.name ?? s.handles?.[0]?.keid ?? s.keid) : "";
   return `- ${who}${bits.length ? " \u2014 " + bits.join(", ") : ""}${reach}${about}${doubt}`;
 }
 function temporalLine(timeOfDay, circadian) {
@@ -16308,11 +16433,11 @@ ${context.goals.map((g) => {
     const spokenBlock = has("recentActions") ? this._buildSpokenTurnsSection(context.spokenTurns, context.outOfView?.spokenTurns.length).trim() : "";
     const heldInMind = new Set(has("ruminations") ? context.workingMemory.map((w) => w.handle).filter(Boolean) : []);
     const perceptsBlock = has("percepts") ? `## Percepts (What I Notice)
-${context.percepts.slice(0, 10).map((p) => p.handle && heldInMind.has(p.handle) ? `${perceptLine({ ...p, data: void 0 })} (held in mind \u2014 its data is under Active Ruminations)` : perceptLine(p, view)).join("\n") || "Nothing notable"}${moreTail(context.outOfView?.percepts.length ?? 0, "things I notice are", "percepts")}` : "";
+${context.percepts.slice(0, 10).map((p) => p.handle && heldInMind.has(p.handle) ? `${perceptLine({ ...p, data: void 0, about: void 0 })} (held in mind \u2014 its data is under Active Ruminations)` : perceptLine(p, view)).join("\n") || "Nothing notable"}${moreTail(context.outOfView?.percepts.length ?? 0, "things I notice are", "percepts")}` : "";
     const abilitiesBlock = context.abilities && context.abilities.length > 0 ? `## Abilities Available Now
 Things I can do \u2014 name one as an action's "type" (with "args" for any specifics it needs, and "target" for whom) and my body enacts it:
 ${context.abilities.map(
-      (a) => `- **${a.name}**${a.targets?.length ? ` (toward ${a.targets.join(", ")})` : a.towardReferent ? " (toward someone or something I know \u2014 this moment offers it toward no one)" : ""}${a.unavailable ? " (not available to me right now)" : ""}${a.description ? ` \u2014 ${a.description}` : ""}`
+      (a) => `- **${a.name}**${a.targets?.length ? ` (toward ${a.targets.join(", ")})` : a.towardReferent ? " (toward someone or something I know \u2014 this moment offers it toward no one)" : ""}${a.of?.length ? ` (for: ${a.of.join(", ")})` : ""}${a.unavailable ? " (not available to me right now)" : ""}${a.description ? ` \u2014 ${a.description}` : ""}`
     ).join("\n")}` : "";
     const ruminationsBlock = has("ruminations") ? `## Active Ruminations (retrieved memories & thoughts)
 ${context.workingMemory.map((w) => ruminationLine(w, view)).join("\n") || "Nothing actively held in mind"}` : "";
@@ -18427,6 +18552,7 @@ var ExecutiveEngine = class extends AsyncEngine {
     const out = [];
     const present = /* @__PURE__ */ new Set();
     const aliases = readAliases(state.entities);
+    const calls = callsOf(state.entities);
     for (const [id, e] of state.entities) {
       if (e.type !== ACTION_RECORD_TYPE) continue;
       present.add(id);
@@ -18437,7 +18563,7 @@ var ExecutiveEngine = class extends AsyncEngine {
       const target = r.targetEntityId ? canonicalOf(aliases, r.targetEntityId) : void 0;
       const innate = INNATE_SCHEMAS.find((x) => x.id === r.type);
       const held = state.entities.get(schemaEntityId(r.type))?.metadata;
-      out.push(actMemoryEntity(id, r, target ? nameOf(state.entities, target) : void 0, innate ?? held));
+      out.push(actMemoryEntity(id, r, target ? calls.get(target) : void 0, innate ?? held));
     }
     for (const id of this._actsOffered) if (!present.has(id)) this._actsOffered.delete(id);
     return out;
@@ -23296,6 +23422,11 @@ function judge(d, minds, by) {
   d.minds = minds;
   d.mindsBy = by;
 }
+function vouch(d, v) {
+  const held = d.vouched?.find((h) => h.id === v.id);
+  if (!held) d.vouched = [...d.vouched ?? [], { ...v }];
+  else if (v.is) held.is = v.is;
+}
 var KnownEntityTracker = class {
   name = "known-entity-tracker";
   _growthRate;
@@ -23318,6 +23449,8 @@ var KnownEntityTracker = class {
   _pendingConscious = [];
   /** How many facts the mind holds about each referent, as of this tick. */
   _facts = /* @__PURE__ */ new Map();
+  /** Whoever and whatever the mind is bound to, wants something of, or is acting toward, as of this tick. */
+  _heldTo = /* @__PURE__ */ new Set();
   // Buffered from action.outcome — the reliability track-record signal (Phase 4).
   _pendingOutcomes = [];
   /**
@@ -23372,13 +23505,17 @@ var KnownEntityTracker = class {
     }
     const p = e.payload;
     const keid = p?.sourceEntityId;
-    if (!keid || keid === "agent-self") return;
+    const about = aboutOf({ about: p?.about });
+    if (!keid || keid === "agent-self") {
+      if (about) this._pendingEncounters.push({ about });
+      return;
+    }
     const raw = p?.raw;
     const name = typeof raw?.speakerName === "string" ? raw.speakerName : void 0;
     const thread = typeof raw?.threadId === "string" ? raw.threadId : void 0;
     const direct = typeof raw?.direct === "boolean" ? raw.direct : void 0;
     const threadName = typeof raw?.threadName === "string" ? raw.threadName : void 0;
-    this._pendingEncounters.push({ keid, domain: p.domain, name, thread, direct, threadName });
+    this._pendingEncounters.push({ keid, domain: p.domain, name, thread, direct, threadName, ...about ? { about } : {} });
   }
   snapshot() {
     return { trackedEntities: this._dossiers.size };
@@ -23390,26 +23527,38 @@ var KnownEntityTracker = class {
       this._restoreFromState(state);
       this._restored = true;
     }
+    this._heldTo = this._readHeldTo(state);
     for (const d of this._dossiers.values())
-      if (d.familiarity > 0) {
-        const unresolved = !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION;
-        d.familiarity = Math.max(0, d.familiarity - (unresolved ? BLIP_DECAY_RATE : this._decayRate));
-      }
+      if (d.familiarity > 0)
+        d.familiarity = Math.max(0, d.familiarity - (this._fleeting(d, state) ? BLIP_DECAY_RATE : this._decayRate));
+    for (const e of state.entities.values()) {
+      if (e.type !== "percept" || e.metadata?.["tick"] !== tick - 1) continue;
+      if (e.metadata?.["changeType"] !== "appeared" && e.metadata?.["changeType"] !== "modified") continue;
+      const about = aboutOf({ about: e.metadata["about"] });
+      if (about) this._pendingEncounters.push({ about });
+    }
     let touched = false;
     for (const enc of this._pendingEncounters.splice(0)) {
+      const met = /* @__PURE__ */ new Set();
+      for (const a of enc.about ?? []) {
+        const d2 = this._vouchedFor(a, tick);
+        if (!d2 || met.has(d2.keid)) continue;
+        met.add(d2.keid);
+        if (enc.keid !== void 0 && canonicalOf(this._aliases, enc.keid) === d2.keid) continue;
+        this._meet(d2, tick);
+        touched = true;
+      }
+      if (enc.keid === void 0) continue;
       const d = this._getOrCreate(enc.keid, tick);
       const spoke = SPOKEN_DOMAINS.has(enc.domain);
       judge(d, spoke, spoke ? "voice" : "sense");
-      d.encounterCount += 1;
-      d.familiarity = Math.min(1, d.familiarity + this._growthRate * (1 - d.familiarity));
-      d.lastSeenTick = tick;
+      if (spoke) delete d.nameBy;
+      this._meet(d, tick);
       if (enc.thread) {
         const place = enc.direct === false ? this._getOrCreate(enc.thread, tick) : void 0;
         if (place) {
           judge(place, false, "sense");
-          place.encounterCount += 1;
-          place.familiarity = Math.min(1, place.familiarity + this._growthRate * (1 - place.familiarity));
-          place.lastSeenTick = tick;
+          if (!met.has(place.keid)) this._meet(place, tick);
           if (enc.threadName && !place.name) place.name = oneLine(enc.threadName);
           place.resolutionConfidence = this._resolution(place);
         }
@@ -23441,7 +23590,10 @@ var KnownEntityTracker = class {
         const other = this._known(u.sameAs);
         if (other && other.keid !== d.keid) this._fuse(d, other, commands);
       }
-      if (u.name) d.name = u.name;
+      if (u.name && !(d.nameBy === "host" && u.name.trim().toLowerCase() === d.name?.toLowerCase())) {
+        d.name = u.name;
+        delete d.nameBy;
+      }
       if (typeof u.minds === "boolean") judge(d, u.minds, "verdict");
       if (u.feeling != null)
         d.valence = Math.max(-1, Math.min(1, d.valence + 0.5 * (u.feeling - d.valence)));
@@ -23470,7 +23622,7 @@ var KnownEntityTracker = class {
       for (const id of meant)
         if (!held || id === held.concept) facts.set(id, (facts.get(id) ?? 0) + 1);
     }
-    const placedBy = (d) => `${this._facts.get(d.keid) ?? 0}|${d.is?.length ?? 0}|${d.minds}`;
+    const placedBy = (d) => `${this._facts.get(d.keid) ?? 0}|${kindsOf(d, this._aliases).length}|${d.minds}`;
     const before = new Map([...this._dossiers.values()].map((d) => [d.keid, placedBy(d)]));
     this._facts = facts;
     for (const d of this._dossiers.values()) {
@@ -23481,9 +23633,13 @@ var KnownEntityTracker = class {
       }
       d.is = [...of].map(([concept, confidence]) => ({ concept, confidence })).sort((a, b) => b.confidence - a.confidence || (a.concept < b.concept ? -1 : 1));
     }
-    for (const id of [...this._concepts.keys()]) {
+    const vouchedKinds = /* @__PURE__ */ new Set();
+    for (const d of this._dossiers.values())
+      for (const v of d.vouched ?? [])
+        if (v.is) vouchedKinds.add(v.is = canonicalOf(this._aliases, v.is));
+    for (const [id, kind] of [...this._concepts]) {
       const since = this._unsaid.get(id);
-      if (facts.has(id)) this._unsaid.delete(id);
+      if (facts.has(id) || vouchedKinds.has(id) || kind.minds !== void 0) this._unsaid.delete(id);
       else if (since === void 0) this._unsaid.set(id, tick);
       else if (tick - since >= KIND_KEPT_UNSAID) {
         this._concepts.delete(id);
@@ -23495,11 +23651,8 @@ var KnownEntityTracker = class {
     for (const d of this._dossiers.values())
       if (before.get(d.keid) !== placedBy(d)) d.resolutionConfidence = this._resolution(d);
     if (this._recognise(commands)) touched = true;
-    for (const d of [...this._dossiers.values()])
-      if (d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get(d.keid) && !d.is) {
-        this._dossiers.delete(d.keid);
-        commands.delete.push(`ke-${d.keid}`);
-      }
+    const gone = [...this._dossiers.values()].filter((d) => d.familiarity < FORGET_FLOOR && this._fleeting(d, state));
+    this._forget(gone, state, commands);
     for (const { alias, canonical: canonical2 } of this._mintedAliases.splice(0))
       commands.set.push({
         id: `kea-${alias}`,
@@ -23515,7 +23668,10 @@ var KnownEntityTracker = class {
           keid: d.keid,
           ...d.mindsBy ? { minds: d.minds, mindsBy: d.mindsBy } : {},
           ...d.is ? { is: d.is } : {},
+          ...d.vouched ? { vouched: d.vouched.map((v) => ({ ...v })) } : {},
+          ...this._unremarked(d) ? { unremarked: true } : {},
           name: d.name,
+          ...d.nameBy ? { nameBy: d.nameBy } : {},
           familiarity: d.familiarity,
           valence: d.valence,
           reliability: d.reliability,
@@ -23541,18 +23697,20 @@ var KnownEntityTracker = class {
     for (const d of this._dossiers.values()) {
       if (d.familiarity < CURIOUS_FAMILIARITY) continue;
       const skeid = d.keid.replace(/[^\w.]/g, "_");
-      commands.metrics.push([`known_entity.${skeid}.resolution`, d.resolutionConfidence]);
+      const metric3 = `known_entity.${skeid}.resolution`;
+      if (d.resolutionConfidence < CURIOUS_RESOLVED || state.metrics.has(metric3))
+        commands.metrics.push([metric3, d.resolutionConfidence]);
       if (d.resolutionConfidence < CURIOUS_RESOLUTION)
         commands.set.push({
           id: `curiosity-${d.keid}`,
           type: "attention.demand",
           metadata: {
             generatesGoal: true,
-            goalDescription: `Get to know ${d.name ?? `${beingWord(d.minds)} I keep encountering`}`,
+            goalDescription: `Get to know ${d.name ?? `${beingWord(d.minds)} I keep encountering`}${d.vouched ? ` (${d.vouched[0].id})` : ""}`,
             goalPriority: 0.45,
             goalTags: ["curiosity", "known-entity", `keid:${d.keid}`],
             goalCompletionType: "metric",
-            goalCompletionCondition: `known_entity.${skeid}.resolution >= ${CURIOUS_RESOLVED}`
+            goalCompletionCondition: `${metric3} >= ${CURIOUS_RESOLVED}`
           }
         });
       else if (state.entities.has(`curiosity-${d.keid}`))
@@ -23607,7 +23765,12 @@ var KnownEntityTracker = class {
     canon.lastSeenTick = Math.max(canon.lastSeenTick, alias.lastSeenTick);
     canon.valence = (canon.valence + alias.valence) / 2;
     canon.reliability = (canon.reliability + alias.reliability) / 2;
-    canon.name ??= alias.name;
+    if (alias.name && (!canon.name || canon.nameBy && !alias.nameBy)) {
+      canon.name = alias.name;
+      if (alias.nameBy) canon.nameBy = alias.nameBy;
+      else delete canon.nameBy;
+    }
+    for (const v of alias.vouched ?? []) vouch(canon, v);
     if (alias.mindsBy && weightOf(alias.mindsBy) > weightOf(canon.mindsBy)) judge(canon, alias.minds, alias.mindsBy);
     for (const h of alias.handles) canon.handles = withHandle(canon.handles, h);
     const settled = (held) => {
@@ -23630,12 +23793,13 @@ var KnownEntityTracker = class {
    * Resolution confidence: a learned name identifies a referent, and so does meeting them
    * again and knowing something about them. A fact says as much as two meetings.
    *
-   * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel.
-   * Someone is more than their kind, and for them it is a fact like any other.
+   * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel,
+   * and that holds from the moment its host says it is one. Someone is more than their
+   * kind, and for them it is a fact like any other.
    */
   _resolution(d) {
-    const kinds = d.is?.length ?? 0;
-    const placed = d.minds === false && kinds > 0;
+    const kinds = kindsOf(d, this._aliases).length;
+    const placed = kinds > 0 && (d.minds === false || d.minds === void 0 && !!d.vouched?.some((v) => v.is));
     const facts = (this._facts.get(d.keid) ?? 0) + (placed ? 0 : kinds);
     return Math.min(1, (d.name ? 0.4 : 0) + (placed ? 0.6 : 0) + Math.min(0.6, d.encounterCount * 0.05 + facts * 0.1));
   }
@@ -23665,7 +23829,8 @@ var KnownEntityTracker = class {
   }
   /**
    * Whether each referent nothing stronger has spoken for is someone or something, as the
-   * surest of its kinds that the mind has said it of.
+   * surest of its kinds that the mind has said it of. What it found this to be comes
+   * before what the host calls it.
    *
    * Only from the kind to the thing. That the one helper it has met is someone does not
    * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
@@ -23673,16 +23838,117 @@ var KnownEntityTracker = class {
   _settleMinds() {
     for (const d of this._dossiers.values()) {
       if (weightOf(d.mindsBy) > weightOf("kind")) continue;
-      const says = d.is?.map((k) => this._concepts.get(k.concept)?.minds).find((m) => m !== void 0);
+      const says = kindsOf(d, this._aliases).map((id) => this._concepts.get(id)?.minds).find((m) => m !== void 0);
       if (says !== void 0) {
         d.minds = says;
         d.mindsBy = "kind";
       } else if (d.mindsBy === "kind") {
         delete d.minds;
         delete d.mindsBy;
-        if (d.encounterCount > 0) judge(d, false, "sense");
+        if (d.encounterCount > 0 && !d.vouched) judge(d, false, "sense");
       }
     }
+  }
+  // ── Meeting, keeping and letting go ──────────────────────
+  /** One more time with it. */
+  _meet(d, tick) {
+    d.encounterCount += 1;
+    d.familiarity = Math.min(1, d.familiarity + this._growthRate * (1 - d.familiarity));
+    d.lastSeenTick = tick;
+    d.resolutionConfidence = this._resolution(d);
+  }
+  /**
+   * A thing a signal is about, by the id its host gave it. Whether it is someone or
+   * something is not settled by that: a customer is named in the same place as a parcel,
+   * and nobody asked the host which is which.
+   *
+   * An anchor is the mind's id and not the host's, so one handed back means who it means,
+   * and nobody when it is no longer held.
+   */
+  _vouchedFor(a, tick) {
+    if (isReferentId(a.id)) return this._dossiers.get(canonicalOf(this._aliases, a.id));
+    const d = this._getOrCreate(a.id, tick);
+    if (a.is) this._conceive(a.is);
+    vouch(d, { id: a.id, ...a.is ? { is: canonicalOf(this._aliases, conceptIdOf(a.is)) } : {} });
+    if (a.name && (!d.name || d.nameBy === "host")) {
+      d.name = a.name;
+      d.nameBy = "host";
+    }
+    return d;
+  }
+  /** Whoever and whatever has a claim on the mind that is not a belief: a bond, a goal or a plan still open, an act on its way. */
+  _readHeldTo(state) {
+    const refs = /* @__PURE__ */ new Set();
+    const hold = (ref) => {
+      if (typeof ref === "string" && ref) refs.add(ref);
+    };
+    for (const e of state.entities.values()) {
+      const m = e.metadata ?? {};
+      switch (e.type) {
+        case "attachment.bond":
+          hold(m["keid"]);
+          break;
+        case "goal": {
+          const tags = Array.isArray(m["tags"]) ? m["tags"] : [];
+          if (m["status"] === "completed" || m["status"] === "abandoned" || tags.includes("curiosity")) break;
+          hold(m["targetEntityId"]);
+          hold(m["requestingEntityId"]);
+          for (const t of tags)
+            if (typeof t === "string" && t.startsWith("keid:")) hold(t.slice("keid:".length));
+          break;
+        }
+        case "plan":
+          if (!TERMINAL_STATUSES.includes(m["status"]))
+            for (const s of Array.isArray(m["steps"]) ? m["steps"] : []) hold(s?.targetEntityId);
+          break;
+        case "agency.intent":
+        case "ideomotor.intent":
+        case "plan.prior":
+          hold(m["targetEntityId"]);
+      }
+    }
+    if (refs.size === 0) return refs;
+    const who = referentResolver(this._aliases, this._dossiers.values());
+    return new Set([...refs].flatMap((ref) => who(ref) ?? []));
+  }
+  /**
+   * Whether the mind has anything of its own about it: a fact, a kind, a feeling or a
+   * verdict it gave, a name that is not only the host's, or a claim on it (`_readHeldTo`).
+   */
+  _remarked(d) {
+    return !!this._facts.get(d.keid) || !!d.is || d.valence !== 0 || d.mindsBy === "verdict" || !!d.name && d.nameBy !== "host" || this._heldTo.has(d.keid);
+  }
+  /** A thing it knows only because signals were about it, and has nothing of its own about. Not one that has spoken. */
+  _unremarked(d) {
+    return !!d.vouched && d.mindsBy !== "voice" && !this._remarked(d);
+  }
+  /**
+   * Whether it fades as any blip does, and is let go of when it has. Not while the host
+   * still has it standing there: that it did not change is no reason to forget it.
+   */
+  _fleeting(d, state) {
+    if (d.vouched?.some((v) => state.entities.has(v.id))) return false;
+    if (d.vouched && d.mindsBy !== "voice") return this._unremarked(d);
+    return !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !this._facts.get(d.keid) && !d.is;
+  }
+  /**
+   * Let go of these, and of all that was kept only for them: their curiosity, and each
+   * address that would mint the same anchor if it came again. One that would not was
+   * joined to them by the mind, and is kept, or it would have to find that out twice.
+   */
+  _forget(gone, state, commands) {
+    if (gone.length === 0) return;
+    const ids = new Set(gone.map((d) => d.keid));
+    for (const keid of ids) {
+      this._dossiers.delete(keid);
+      commands.delete.push(`ke-${keid}`);
+      if (state.entities.has(`curiosity-${keid}`)) commands.delete.push(`curiosity-${keid}`);
+    }
+    for (const [alias, keid] of [...this._aliases])
+      if (ids.has(keid) && mintReferentId(alias) === keid) {
+        this._aliases.delete(alias);
+        commands.delete.push(`kea-${alias}`);
+      }
   }
   /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
   _known(ref) {
@@ -23712,6 +23978,9 @@ var KnownEntityTracker = class {
   /**
    * Fuse dossiers that have resolved to the same name into one canonical referent. Returns
    * true if any merge happened. Pure + deterministic.
+   *
+   * Two things vouched for are never one by their name, and a name that two of them bear
+   * says nothing about who else bears it (ONTOLOGY §4.4).
    */
   _recognise(commands) {
     const byName = /* @__PURE__ */ new Map();
@@ -23722,14 +23991,16 @@ var KnownEntityTracker = class {
         g ? g.push(d) : byName.set(n, [d]);
       }
     let merged2 = false;
-    for (const group of byName.values()) {
+    for (const bearers of byName.values()) {
+      const group = bearers.filter((d) => d.vouched).length > 1 ? bearers.filter((d) => !d.vouched) : bearers;
       if (group.length < 2) continue;
       group.sort((a, b) => b.familiarity - a.familiarity || (a.keid < b.keid ? -1 : 1));
       const canon = group[0];
       for (const alias of group.slice(1)) {
         const gap = Math.abs(canon.lastSeenTick - alias.lastSeenTick);
         if (gap < RECOGNITION_CONCURRENCY_WINDOW) continue;
-        if (alias.encounterCount >= RECOGNITION_MERGE_MAX_ENCOUNTERS) {
+        const vouchedApart = !!(canon.vouched || alias.vouched) && canon.encounterCount > 0 && alias.encounterCount > 0;
+        if (alias.encounterCount >= RECOGNITION_MERGE_MAX_ENCOUNTERS || vouchedApart) {
           for (const [a, b] of [[canon, alias], [alias, canon]]) {
             const held = a.suspectedSameAs ?? [];
             if (!held.includes(b.keid)) a.suspectedSameAs = [...held, b.keid].sort();
@@ -23761,6 +24032,8 @@ var KnownEntityTracker = class {
     let anchor = keid;
     if (!isReferentId(keid)) {
       anchor = mintReferentId(keid);
+      const taken = (a) => this._dossiers.has(a) && [...this._aliases].some(([alias, to]) => to === a && mintReferentId(alias) === a);
+      while (taken(anchor)) anchor = mintReferentId(`${anchor} ${keid}`);
       this._aliases.set(keid, anchor);
       this._mintedAliases.push({ alias: keid, canonical: anchor });
       const already = this._dossiers.get(anchor);
@@ -23807,6 +24080,8 @@ var KnownEntityTracker = class {
         reliability: m["reliability"] ?? 0.5,
         handles: readHandles(m),
         ...Array.isArray(m["suspectedSameAs"]) ? { suspectedSameAs: m["suspectedSameAs"] } : {},
+        ...readVouched(m).length > 0 ? { vouched: readVouched(m).map((v) => ({ ...v })) } : {},
+        ...m["nameBy"] === "host" ? { nameBy: "host" } : {},
         encounterCount: m["encounterCount"] ?? 0,
         lastSeenTick: m["lastSeenTick"] ?? 0,
         resolutionConfidence: m["resolutionConfidence"] ?? 0
@@ -23920,24 +24195,27 @@ var BaseSenseEngine = class {
    * here — instead of stashing the in-flight input on a field — is what keeps
    * the stamp correct while `_perceive()` is async and two ingests overlap.
    *
-   * The percept arrives as `Transduced`, i.e. WITHOUT the two fields, so a
+   * The percept arrives as `Transduced`, i.e. WITHOUT those fields, so a
    * sense engine cannot supply them at all. An earlier cut let one through: the
    * stamp overwrote `provenance` unconditionally but `sourceIntentId` only when
    * the host supplied one, so an engine could fabricate an intent id and it
    * survived — provenance the mind would later trust, laundered by the very
    * step that exists to establish it. The type now refuses it outright; the
-   * host's assertion is the only authority.
+   * host's assertion is the only authority. What the signal is `about` is the host's
+   * in the same way, and is read here, so every sense carries it and none reads it.
    *
    * Returns the stamped percept so a sense engine that needs it downstream (as
    * audition does, to route the turn) uses the SAME object the bus saw, rather
    * than a second one that could drift from it.
    */
   publishPercept(percept, from) {
-    const { provenance: _stale, sourceIntentId: _staleIntent, ...rest } = percept;
+    const { provenance: _stale, sourceIntentId: _staleIntent, about: _staleAbout, ...rest } = percept;
+    const about = asAbout(from.about);
     const stamped = {
       ...rest,
       provenance: from.provenance,
-      ...from.sourceIntentId ? { sourceIntentId: from.sourceIntentId } : {}
+      ...from.sourceIntentId ? { sourceIntentId: from.sourceIntentId } : {},
+      ...about ? { about } : {}
     };
     this._bus?.publish({
       type: `senses.${this.domain}.percept`,
@@ -23960,7 +24238,8 @@ var BaseSenseEngine = class {
    * tick collapse to one percept, which is the same coalescing audition already
    * applies to a burst of identical messages.
    *
-   * IDENTICAL means the same data, answering the same act — not the same label.
+   * IDENTICAL means the same data about the same things, answering the same act — not
+   * the same label.
    * The id hashed only the label, and a label may be a bounded glance: two calls
    * of one tool whose answers began alike, or two that each said "Done (no
    * output).", were one percept, and the second overwrote the first — its data,
@@ -23969,7 +24248,13 @@ var BaseSenseEngine = class {
   _writeTrace(p) {
     if (!this.tracesPercepts || !this._trace || !this._now) return;
     const tick = this._now();
-    const identity = [p.sourceEntityId, p.summary, p.sourceIntentId ?? "", dataKey(p.data)].join("\0");
+    const identity = [
+      p.sourceEntityId,
+      p.summary,
+      p.sourceIntentId ?? "",
+      dataKey(p.data),
+      ...p.about ? [dataKey(p.about)] : []
+    ].join("\0");
     this._trace(perceptEntity({
       id: `sense-${this.domain}-${tick}-${fnv1a(identity)}`,
       tick,
@@ -23979,7 +24264,8 @@ var BaseSenseEngine = class {
       provenance: p.provenance,
       entityId: p.sourceEntityId,
       ...p.sourceIntentId !== void 0 ? { sourceIntentId: p.sourceIntentId } : {},
-      ...p.data !== void 0 ? { data: p.data } : {}
+      ...p.data !== void 0 ? { data: p.data } : {},
+      ...p.about !== void 0 ? { about: p.about } : {}
     }));
   }
 };
@@ -24250,7 +24536,7 @@ var AuditionEngine = class extends BaseSenseEngine {
   _getAttachmentScore = null;
   /** Active-goal topic text accessor — for salience topic-overlap. */
   _getActiveGoalText = null;
-  /** In-flight inbound text per entity — paired with the reply into an exchange memory. */
+  /** In-flight inbound text per entity, and what it was about — paired with the reply into an exchange memory. */
   _inflightInbound = /* @__PURE__ */ new Map();
   /** In-flight thread per entity — stamps chunk envelopes with the current threadId. */
   _inflightThread = /* @__PURE__ */ new Map();
@@ -24358,7 +24644,8 @@ var AuditionEngine = class extends BaseSenseEngine {
     const entityId = msg.entityId;
     const open = this._coalesce.get(entityId);
     if (open && !open.started) {
-      open.base = msg;
+      const about = [...asAbout(open.base.about) ?? [], ...asAbout(msg.about) ?? []];
+      open.base = about.length > 0 ? { ...msg, about } : msg;
       open.parts.push(this._contentOf(msg));
       return open.done;
     }
@@ -24407,6 +24694,7 @@ var AuditionEngine = class extends BaseSenseEngine {
         provenance: text.provenance,
         entityId: text.entityId,
         ...text.sourceIntentId ? { sourceIntentId: text.sourceIntentId } : {},
+        about: asAbout(text.about),
         data: f.text
       }));
       return `[${who} shared ${label} \u2014 doc:${id}; a document I was handed, not something said to me]`;
@@ -24499,7 +24787,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     };
     const percept = this.publishPercept(transduced, msg);
     this._digests.append(threadId, "user", content);
-    this._inflightInbound.set(entityId, content);
+    this._inflightInbound.set(entityId, { content, ...percept.about ? { about: percept.about } : {} });
     this._inflightThread.set(entityId, threadId);
     this._writeReceived(entityId, speakerName, content, threadId);
     const turn = this._beginTurn(entityId);
@@ -24633,11 +24921,12 @@ var AuditionEngine = class extends BaseSenseEngine {
       content: [
         renderSpeakerLine(speakerName, percept.speakerEntityId),
         digestBlock,
+        percept.about ? `The current message is about: ${sayAbout(percept.about)}` : "",
         renderCurrentMessageLine(percept.content)
       ].filter(Boolean).join("\n"),
       // Drive the single "## Relevant Memories" recall with the live message (§5) —
       // one recall surface, message-relevant, instead of a separate per-focus block.
-      recallQuery: percept.content,
+      recallQuery: percept.about ? `${percept.content} (about ${sayAbout(percept.about)})` : percept.content,
       // Be precise about plans when asked: add the 'plans' awareness scope so the
       // conversation facet sees live plan/step state, scoped to THIS speaker so the
       // prompt carries only their plans, not the whole mind's.
@@ -24884,7 +25173,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     });
   }
   _persistExchangeMemory(entityId, threadId, reply, confidence, entityName) {
-    const inbound = this._inflightInbound.get(entityId) ?? "";
+    const { content: inbound, about } = this._inflightInbound.get(entityId) ?? { content: "" };
     this._inflightInbound.delete(entityId);
     if (!this._memorySink || !inbound && !reply) return;
     const conf = Number.isFinite(confidence) ? confidence : 0.6;
@@ -24892,6 +25181,7 @@ var AuditionEngine = class extends BaseSenseEngine {
       entityId,
       entityName,
       userMessage: inbound,
+      about,
       willReply: reply,
       threadId,
       activation: Math.min(1, Math.max(0.6, conf)),
@@ -25328,30 +25618,35 @@ var AffordanceSynthesizer = class {
         const target = str3(m?.["entityId"]) ?? str3(m?.["targetEntityId"]);
         candidates.push({
           salience: salience + (target ? goalTargets.get(target) ?? 0 : 0),
-          affordance: this._build(perceptSchema, tick, state, valence, energyLow, skills, {
+          build: () => this._build(perceptSchema, tick, state, valence, energyLow, skills, {
             evokedBy: id,
             targetEntityId: target,
             parameters: { focus: summary }
           })
         });
       }
-    const forSomeone = schemas.filter((s) => s.binds === "someone");
-    const forSomething = schemas.filter((s) => s.binds === "something");
+    const bound = schemas.filter((s) => bindsReferent(s.binds)).map((schema) => ({
+      schema,
+      minds: schema.binds === "someone",
+      of: schema.of?.length ? new Set(schema.of.map((w) => this._canon(conceptIdOf(w)))) : void 0
+    }));
     for (const [id, e] of state.entities) {
       if (e.type !== "known-entity") continue;
       const m = e.metadata;
       const minds = mindsOf(m);
-      const applicable = minds === void 0 ? [] : minds ? forSomeone : forSomething;
+      const vouched = readVouched(m);
+      const kinds = kindsOf({ is: m?.["is"], vouched }, aliases);
+      const applicable = bound.filter((b) => b.of ? minds !== !b.minds && kinds.some((k) => b.of.has(k)) : minds === b.minds);
       const keid = str3(m?.["keid"]) ?? id;
       const fam = num3(m?.["familiarity"], 0);
       const val = num3(m?.["valence"], 0);
       const res = num3(m?.["resolutionConfidence"], 0);
       const salience = fam * 0.6 + Math.max(0, val) * 0.3 + res * 0.1 + (goalTargets.get(keid) ?? 0);
-      const name = str3(m?.["name"]) ?? keid;
-      for (const schema of applicable)
+      const name = str3(m?.["name"]) ?? vouched[0]?.id ?? keid;
+      for (const { schema } of applicable)
         candidates.push({
           salience,
-          affordance: this._build(schema, tick, state, valence, energyLow, skills, {
+          build: () => this._build(schema, tick, state, valence, energyLow, skills, {
             evokedBy: id,
             targetEntityId: keid,
             parameters: { targetEntityName: name }
@@ -25362,7 +25657,7 @@ var AffordanceSynthesizer = class {
         if (wonder > 0)
           candidates.push({
             salience: wonder + (goalTargets.get(keid) ?? 0),
-            affordance: this._build(perceptSchema, tick, state, valence, energyLow, skills, {
+            build: () => this._build(perceptSchema, tick, state, valence, energyLow, skills, {
               evokedBy: id,
               targetEntityId: keid,
               parameters: { focus: name, targetEntityName: name }
@@ -25379,7 +25674,7 @@ var AffordanceSynthesizer = class {
       const willBias = clamp017(num3(m?.["priority"], 0.8));
       candidates.push({
         salience: IDEOMOTOR_BASE_SALIENCE + willBias,
-        affordance: this._build(schema, tick, state, valence, energyLow, skills, {
+        build: () => this._build(schema, tick, state, valence, energyLow, skills, {
           evokedBy: id,
           targetEntityId: str3(m?.["targetEntityId"]),
           parameters: m?.["parameters"] ?? {},
@@ -25397,7 +25692,7 @@ var AffordanceSynthesizer = class {
       const planBias = clamp017(num3(m?.["planBias"], 0.6));
       candidates.push({
         salience: IDEOMOTOR_BASE_SALIENCE + planBias,
-        affordance: this._build(schema, tick, state, valence, energyLow, skills, {
+        build: () => this._build(schema, tick, state, valence, energyLow, skills, {
           evokedBy: id,
           targetEntityId: str3(m?.["targetEntityId"]),
           parameters: m?.["parameters"] ?? {},
@@ -25411,7 +25706,7 @@ var AffordanceSynthesizer = class {
     const cap = this._attentionCap(state);
     candidates.sort((a, b) => b.salience - a.salience);
     for (const c of candidates.slice(0, cap))
-      set.push(this._toEntity(c.affordance));
+      set.push(this._toEntity(c.build()));
     const fieldSize = set.length;
     const availableCount = set.reduce((n, e) => n + (e.metadata?.["available"] ? 1 : 0), 0);
     this._lastFieldSize = fieldSize;
@@ -26285,6 +26580,7 @@ var DeliberationEngine = class {
   /** The deliberation focus body — the candidate actions the substrate surfaced. */
   _buildFocusContent(state, candidates, meta3) {
     const lines = [];
+    const calls = callsOf(state.entities);
     const preemptedFrom = str5(meta3["preemptedFrom"]);
     const revokedBy = str5(meta3["revokedBy"]);
     if (revokedBy)
@@ -26297,7 +26593,7 @@ var DeliberationEngine = class {
       const to = (() => {
         const id = c.targetEntityId;
         if (!id) return "";
-        const named = nameOf(state.entities, id);
+        const named = calls.get(id);
         if (named) return ` toward ${named}`;
         return opaqueToTheMind(id) ? "" : ` toward ${id}`;
       })();
@@ -27404,8 +27700,8 @@ var ReafferenceEngine = class {
         metadata: { ...existing.metadata ?? {}, ...patch }
       });
     };
-    for (const { turn, at, with: said } of answered) {
-      merge(turn.entityId, { answeredAt: at, ...said ? { answeredWith: said } : {} });
+    for (const { turn, at, with: said2 } of answered) {
+      merge(turn.entityId, { answeredAt: at, ...said2 ? { answeredWith: said2 } : {} });
       this._emitResponsiveness(turn.targetEntityId, true, at - turn.tick, tick);
     }
     for (const turn of unanswered) {
@@ -29572,6 +29868,7 @@ var PMADistiller = class {
         const m = entity.metadata ?? {};
         const keid = m["keid"];
         if (!keid) continue;
+        if (m["unremarked"] === true) continue;
         const stub = stubs.get(keid) ?? { keid };
         if (!stub.agentName && typeof m["name"] === "string") stub.agentName = m["name"];
         const minds = mindsOf(m);
@@ -29586,7 +29883,9 @@ var PMADistiller = class {
           resolutionConfidence: m["resolutionConfidence"] ?? 0,
           ...Array.isArray(m["handles"]) ? { handles: readHandles(m) } : {},
           ...Array.isArray(m["suspectedSameAs"]) ? { suspectedSameAs: m["suspectedSameAs"] } : {},
-          ...aliases.has(keid) ? { aliases: aliases.get(keid) } : {}
+          ...aliases.has(keid) ? { aliases: aliases.get(keid) } : {},
+          ...readVouched(m).length > 0 ? { vouched: readVouched(m) } : {},
+          ...m["nameBy"] === "host" ? { nameBy: "host" } : {}
         };
         stubs.set(keid, stub);
       } else if (entity.type === "episodic_memory" && entity.metadata?.["sourceType"] === "conversation.exchange") {
@@ -29924,7 +30223,9 @@ var PMALoader = class {
             lastSeenTick: 0,
             resolutionConfidence: rel.dossier.resolutionConfidence,
             ...rel.dossier.handles ? { handles: readHandles(rel.dossier).map(({ lastSeenTick: _, ...h }) => h) } : {},
-            ...rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {}
+            ...rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {},
+            ...rel.dossier.vouched ? { vouched: rel.dossier.vouched } : {},
+            ...rel.dossier.nameBy ? { nameBy: rel.dossier.nameBy } : {}
           }
         });
         alsoKnownAs(rel.keid, rel.dossier.aliases);
@@ -30823,7 +31124,8 @@ var TransportController = class {
     switch (env.channel) {
       case "inbound_message": {
         const provenance = asProvenance(env.provenance);
-        const input = env.kind === "voice" ? { kind: "voice", entityId: env.entityId, threadId: env.threadId, transcription: env.content, provenance } : {
+        const about = env.about ? { about: env.about } : {};
+        const input = env.kind === "voice" ? { kind: "voice", entityId: env.entityId, threadId: env.threadId, transcription: env.content, provenance, ...about } : {
           kind: "text",
           entityId: env.entityId,
           threadId: env.threadId,
@@ -30834,7 +31136,8 @@ var TransportController = class {
           // it: an unknown room is not known to be public, and a room with
           // no name stays unnamed rather than being labelled with its id.
           ...env.direct !== void 0 ? { direct: env.direct } : {},
-          ...env.threadName ? { threadName: env.threadName } : {}
+          ...env.threadName ? { threadName: env.threadName } : {},
+          ...about
         };
         void instance.cognition.auditionEngine.sense(input);
         break;
@@ -31473,7 +31776,8 @@ var effectorController = class {
           signal: sent.schema,
           provenance: "reafferent",
           sourceIntentId: invocationId,
-          data: result.observation
+          data: result.observation,
+          ...result.about ? { about: result.about } : {}
         });
         return;
       }
@@ -31500,7 +31804,8 @@ var effectorController = class {
         sourceIntentId: invocationId,
         // The observation itself, in whatever shape the host had it. The sense
         // renders it for reading; nothing reshapes or shortens it here.
-        data: result.observation
+        data: result.observation,
+        ...result.about ? { about: result.about } : {}
       });
     if (result.metrics)
       for (const [k, v] of Object.entries(result.metrics)) {
@@ -31577,13 +31882,14 @@ var SensoryController = class {
   }
   /**
    * Inject a percept or external event into the Will's world.
-   * The event is picked up by perceptual engines on the next tick.
+   * The event is picked up by perceptual engines on the next tick. What it is about goes
+   * in `payload.about`, as on any signal (ONTOLOGY §4.4); the event itself is no thing.
    */
   injectEvent(instance, event) {
     const seq = (this._eventSeq.get(instance) ?? 0) + 1;
     this._eventSeq.set(instance, seq);
     instance.simulation.stateManager.setEntity({
-      id: `external-event-${instance.tickCount}-${seq}`,
+      id: `${EXTERNAL_EVENT_PREFIX}${instance.tickCount}-${seq}`,
       type: event.type,
       metadata: event.payload
     });
@@ -33075,7 +33381,8 @@ var Will = class _Will {
       // this mind, which was the point of the epoch.
       provenance: stimulus.provenance,
       ...stimulus.sourceIntentId ? { sourceIntentId: stimulus.sourceIntentId } : {},
-      ...stimulus.attachments?.length ? { attachments: stimulus.attachments } : {}
+      ...stimulus.attachments?.length ? { attachments: stimulus.attachments } : {},
+      ...stimulus.about?.length ? { about: stimulus.about } : {}
     });
   }
   /**
@@ -33142,7 +33449,7 @@ var Will = class _Will {
       return;
     }
     this._effectors.set(name, entry.handler);
-    const hasMeta = entry.description !== void 0 || entry.cost !== void 0 || entry.valence !== void 0 || entry.preconditions !== void 0 || entry.binds !== void 0 || entry.tags !== void 0 || !!entry.requires?.length;
+    const hasMeta = entry.description !== void 0 || entry.cost !== void 0 || entry.valence !== void 0 || entry.preconditions !== void 0 || entry.binds !== void 0 || entry.tags !== void 0 || !!entry.requires?.length || !!entry.of?.length;
     this._effectorDecls.set(name, hasMeta ? {
       name,
       ...entry.description !== void 0 ? { description: entry.description } : {},
@@ -33151,7 +33458,8 @@ var Will = class _Will {
       ...entry.preconditions !== void 0 ? { preconditions: entry.preconditions } : {},
       ...entry.binds !== void 0 ? { binds: entry.binds } : {},
       ...entry.tags !== void 0 ? { tags: entry.tags } : {},
-      ...entry.requires?.length ? { requires: entry.requires } : {}
+      ...entry.requires?.length ? { requires: entry.requires } : {},
+      ...entry.of?.length ? { of: entry.of } : {}
     } : name);
   }
   // ── Introspection ──────────────────────────────────────────
@@ -33703,14 +34011,23 @@ function buildWillMcpServer(will, opts = {}) {
       speaker: z.string().optional().describe("Display name of the speaker."),
       provenance: z.enum(["exafferent", "reafferent", "unknown"]).optional().describe(
         `Whose doing this was. 'exafferent' (default) \u2014 the world did it, somebody spoke or something happened. 'reafferent' \u2014 this is ${will.name}'s OWN act coming back to it: the result of an ability it used, an echo of a message it sent. 'unknown' \u2014 you looked and cannot tell. It cannot work this out for itself; its own echo and a stranger saying the same words are identical from the inside.`
+      ),
+      about: z.array(z.object({
+        id: z.string().describe('A stable id for it in your own system, namespaced: "gh:bed-3".'),
+        is: z.string().optional().describe('What kind of thing it is: "bed".'),
+        name: z.string().optional().describe("What it is called."),
+        as: z.string().optional().describe('The part it plays here: "where".')
+      })).optional().describe(
+        `Which particular things this is about, when you know. ${will.name} comes to know each of them.`
       )
     }
-  }, async ({ text, from, speaker, provenance }) => {
+  }, async ({ text, from, speaker, provenance, about }) => {
     await will.sense({
       text,
       provenance: asProvenance(provenance),
       ...from ? { from } : {},
-      ...speaker ? { speaker } : {}
+      ...speaker ? { speaker } : {},
+      ...about?.length ? { about } : {}
     });
     return {
       content: [{
@@ -33824,6 +34141,7 @@ data: ${JSON.stringify(data)}
         const body = await readJsonBody(req);
         const text = typeof body.text === "string" ? body.text : "";
         if (!text) return json(res, 400, { error: "text is required" });
+        const about = asAbout(body.about);
         await will.sense({
           text,
           // Untyped ingress — a JSON body cannot be type-checked, and a client
@@ -33833,7 +34151,8 @@ data: ${JSON.stringify(data)}
           provenance: asProvenance(body.provenance),
           ...typeof body.from === "string" ? { from: body.from } : {},
           ...typeof body.speaker === "string" ? { speaker: body.speaker } : {},
-          ...typeof body.sourceIntentId === "string" ? { sourceIntentId: body.sourceIntentId } : {}
+          ...typeof body.sourceIntentId === "string" ? { sourceIntentId: body.sourceIntentId } : {},
+          ...about ? { about } : {}
         });
         return json(res, 202, { delivered: true, tick: will.state().tick });
       }
@@ -34013,8 +34332,8 @@ async function connectDiscord(will, opts) {
     const emoji = full.emoji?.name ?? (full.emoji?.id ? ":custom:" : "");
     if (!emoji) return;
     const who = user.displayName ?? user.username;
-    const said = (msg.cleanContent || msg.content || "").trim();
-    const text = said ? `[${who ?? "someone"} reacted ${emoji} to what I said: "${said}"]` : `[${who ?? "someone"} reacted ${emoji} to something I said]`;
+    const said2 = (msg.cleanContent || msg.content || "").trim();
+    const text = said2 ? `[${who ?? "someone"} reacted ${emoji} to what I said: "${said2}"]` : `[${who ?? "someone"} reacted ${emoji} to something I said]`;
     await will.sense({
       text,
       from: `discord:${user.id}`,
@@ -34047,12 +34366,12 @@ async function connectDiscord(will, opts) {
     if (!isDM) lastActiveChannelId = message.channelId;
     if (addressed) await message.channel.sendTyping?.().catch(() => {
     });
-    const said = (message.cleanContent || message.content).trim();
+    const said2 = (message.cleanContent || message.content).trim();
     const files = collectAttachments(message);
-    if (!said && files.length === 0) return;
+    if (!said2 && files.length === 0) return;
     const shared = await readAttachments(files, opts.readAttachments === false ? void 0 : readAttachment);
     await will.sense({
-      text: said,
+      text: said2,
       ...shared.length > 0 ? { attachments: shared } : {},
       from: entityId,
       thread: `discord:${message.channelId}`,
