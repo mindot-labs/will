@@ -263,7 +263,7 @@ describe('what was noticed stays about it', () => {
     const context = await buildExecutiveContext( state, deps )
     const [ back ] = await resolveRecall( [ { section: 'memories', query: 'erp:D-9', page: 1 } ], state, deps, context ) as Array<{ memories: { found: number } }>
     expect( back!.memories.found ).toBe( 1 )
-    expect( buildUserMessage( { context, state, qualityModulation: 1, epistemicUncertainty: 0.3, deps: { summarizer: null }, mode: 'master', view: callView( 203_000, 8_096, 'system') } as never ) )
+    expect( buildUserMessage( { context, state, qualityModulation: 1, epistemicUncertainty: 0.3, deps: { summarizer: null }, focus: { title: 'T', content: '' }, mode: 'master', view: callView( 203_000, 8_096, 'system') } as never ) )
       .toContain(`\n  about: ${ WORDS }`)
   } )
 

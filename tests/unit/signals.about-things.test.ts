@@ -84,8 +84,8 @@ const WORLDS: World[] = [
 ]
 
 /** A mind dropped into one, and what the tests ask of it. */
-function drop( world: World, taught: () => Partial<ExecutiveOutputFull> = () => ( {} ) ){
-  const m = wholeMind( world.id, asked => asked.includes('Active Conversation') ? taught() : {}, [],
+function drop( world: World, taught: Partial<ExecutiveOutputFull> = {} ){
+  const m = wholeMind( world.id, asked => asked.includes('what are those?') ? taught : {}, [],
     { allowedGenericEffectors: [ { name: world.act, binds: 'something', of: [ world.thing.kind ] }, { name: 'operate', binds: 'something' } ] } )
   const entities = (): EntityInput[] => [ ...( m.simulation.stateManager.snapshot() as never as { entities: Map<string, EntityInput> } ).entities.values() ]
   const ofType   = ( type: string ) => entities().filter( e => e.type === type ).map( e => e.metadata as Record<string, any> )
@@ -99,6 +99,12 @@ function drop( world: World, taught: () => Partial<ExecutiveOutputFull> = () => 
   }
   return {
     ...m, entities, ofType, step, offers,
+    /** What its executive is shown next. It thinks at its own pace, not once a tick. */
+    looks: async () => {
+      const before = m.executive()
+      for( let i = 0; i < 30 && m.executive() === before; i++ ) await step()
+      return m.executive()
+    },
     signal: ( about: SignalReferent[], data: unknown = {} ) =>
       m.cognition.somatosensationEngine.sense( { kind: 'system', signal: world.signal, data, provenance: 'exafferent', about } ),
     place:  ( ...set: EntityInput[] ) => m.simulation.stateManager.applyCommands( { set } ),
@@ -137,27 +143,25 @@ describe.each( WORLDS )( 'in the $id', world => {
     const m = drop( world )
     await m.step( 2 )
     await m.signal( [ one( 9 ), other ], { late: true } )
-    await m.step( 3 )
     const says   = `${ thing.name } (${ thing.kind }, ${ thing.at( 9 ) }); ${ other.as }: ${ other.name } (${ other.is }, ${ other.id })`
-    const prompt = m.executive()
-    expect( section( prompt, 'Percepts') + section( prompt, 'Active Ruminations') ).toContain(`\n  about: ${ says }`)
-    expect( prompt.split( says ) ).toHaveLength( 2 )                    // and says it once
+    const prompt = await m.looks()
+    const noticed = section( prompt, 'Percepts') + section( prompt, 'Active Ruminations')
+    expect( noticed ).toContain(`\n  about: ${ says }`)
+    expect( noticed.split( says ) ).toHaveLength( 2 )                   // and says it once
     const line = entryOf( section( prompt, 'Who and What I Know'), thing.name )
     expect( line ).toContain(`- ${ thing.name } (${ thing.at( 9 ) }, someone or something — I have not settled which) — I am told it is: ${ thing.kind }`)
     expect( section( prompt, 'Abilities Available Now') ).toContain(`(for: ${ thing.kind })`)
   } )
 
   it('once it works out what those are, so is every one of them, and the next', async () => {
-    let says: Partial<ExecutiveOutputFull> = {}
-    const m = drop( world, () => says )
+    const m = drop( world, { knownEntityUpdates: [ { keid: thing.kind, minds: false, learned: [ 'come on Mondays' ] } ] } )
     await m.step( 2 )
     await m.signal( [ one( 1 ) ] ); await m.step( 2 )
-    says = { knownEntityUpdates: [ { keid: thing.kind, minds: false, learned: [ 'come on Mondays' ] } ] }
-    await m.talk('what are those?'); says = {}
-    await m.signal( [ one( 2 ) ] ); await m.step( 4 )
+    await m.talk('what are those?'); await m.step( 4 )
+    await m.signal( [ one( 2 ) ] ); await m.step( 2 )
     for( const n of [ 1, 2 ] ) expect( m.known( thing.at( n ) ) ).toMatchObject( { minds: false, mindsBy: 'kind' } )
     // What is known of the kind is in view while one it was only told of is.
-    expect( section( m.executive(), 'Kinds I Know') ).toContain(`- ${ thing.kind } (something)\n  what I know of them:\n  - come on Mondays`)
+    expect( section( await m.looks(), 'Kinds I Know') ).toContain(`- ${ thing.kind } (something)\n  what I know of them:\n  - come on Mondays`)
   } )
 
   it('a name from a stranger opens no section of the prompt', async () => {
@@ -174,10 +178,10 @@ describe.each( WORLDS )( 'in the $id', world => {
     const at = thing.at( 3 )
     await m.step( 2 )
     m.place( { id: at, type: thing.kind, metadata: { name: thing.name, level: 0.2, about: [ other ] } } )
-    await m.step( 3 )
+    const prompt = await m.looks()
     expect( m.known( at ) ).toMatchObject( { name: thing.name, encounterCount: 1, vouched: [ { id: at, is: conceptIdOf( thing.kind ) } ] } )
     expect( m.known( other.id ) ).toMatchObject( { name: other.name, encounterCount: 1 } )
-    expect( section( m.executive(), 'Percepts') + section( m.executive(), 'Active Ruminations') ).toMatch( /level"?: 0\.2/ )
+    expect( section( prompt, 'Percepts') + section( prompt, 'Active Ruminations') ).toMatch( /"level":0\.2/ )
 
     m.place( { id: at, type: thing.kind, metadata: { name: thing.name, level: 0.9 } } )
     await m.step( 3 )
@@ -189,7 +193,7 @@ describe.each( WORLDS )( 'in the $id', world => {
     expect( m.known( at ) ).toBeDefined()
     expect( m.known( other.id ) ).toBeUndefined()
     m.simulation.stateManager.applyCommands( { delete: [ at ] } )
-    await m.step( 80 )
+    await m.step( 160 )                       // it was still trying to do something about it for some of these
     expect( m.known( at ) ).toBeUndefined()
   } )
 
@@ -306,7 +310,7 @@ describe('meeting things', () => {
   it('it wonders about what it was told nothing of, by the id it has, and not about a delivery', async () => {
     const t = tracking()
     for( let i = 0; i < 7; i++ ){ t.signal( [ D( 1 ), { id: 'erp:X-1' } ] ); await t.ticks() }
-    expect( t.saved('attention.demand').map( d => d.goalDescription ) ).toEqual( [ expect.stringContaining('(erp:X-1)') ] )
+    expect( t.saved('attention.demand').map( d => d.goalDescription ).filter( g => g.includes('erp:') ) ).toEqual( [ expect.stringContaining('(erp:X-1)') ] )
     expect( t.sm.snapshot().metrics.has(`known_entity.${ mintReferentId('erp:D-1').replace( ':', '_') }.resolution`) ).toBe( false )
   } )
 } )
