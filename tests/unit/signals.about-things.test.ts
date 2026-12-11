@@ -16,6 +16,7 @@ import { SocialPerception } from '#faculties/social.perception'
 import { asAbout, aboutOf, sayAbout, type SignalReferent } from '#senses/about'
 import { calledOf, conceptIdOf, mindsOf, mintReferentId, resolveKeid } from '#cognition/social.identity'
 import { rankKnownEntities } from '#faculties/executive.engine/context'
+import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
 import { isOfKind, IS } from '#faculties/semantic.engine/types'
 import { AffordanceSynthesizer } from '#agency/engines/affordance.synthesizer'
 import { externalSchemas, INNATE_SCHEMAS, SchemaRepertoire } from '#agency/index'
@@ -289,7 +290,13 @@ describe('meeting things', () => {
 
     t.tell( { keid: 'erp:D-1', is: [ 'courier' ] }, { keid: 'courier', minds: true } ); t.hold('erp:D-1', 'courier'); await t.ticks( 2 )
     expect( t.of('erp:D-1') ).toMatchObject( { minds: true, mindsBy: 'kind' } )
-    t.drop('erp:D-1', 'courier'); await t.ticks( 2 )                  // and not settled again, however often it was named
+  } )
+
+  it('and is not settled again once its kinds no longer say, however often it was named', async () => {
+    const t = tracking()
+    t.signal( [ D( 1 ) ] ); t.tell( { keid: 'erp:D-1', is: [ 'courier' ] }, { keid: 'courier', minds: true } ); t.hold('erp:D-1', 'courier'); await t.ticks( 2 )
+    expect( t.of('erp:D-1') ).toMatchObject( { minds: true, mindsBy: 'kind' } )
+    t.drop('erp:D-1', 'courier'); await t.ticks( 2 )
     expect( [ t.of('erp:D-1').minds, t.of('erp:D-1').mindsBy ] ).toEqual( [ undefined, undefined ] )
   } )
 
@@ -462,6 +469,14 @@ describe('what is kept, and what is let go', () => {
     sm.applyCommands( { set: ( [ [ 'ke:1', 90, true ], [ 'ke:2', 10, false ], [ 'ke:3', 20, false ], [ 'ke:4', 95, true ] ] as const ).map( ( [ keid, lastSeenTick, unremarked ] ) =>
       ( { id: `ke-${ keid }`, type: 'known-entity', metadata: { keid, lastSeenTick, ...( unremarked ? { unremarked } : {} ) } } ) ) } )
     expect( rankKnownEntities( { ...sm.snapshot(), tick: 100 } as never ).map( k => k.keid ) ).toEqual( [ 'ke:3', 'ke:2', 'ke:4', 'ke:1' ] )
+  } )
+
+  it('a fact says which of two it is about by its id, though it says their name', () => {
+    const fact  = { statement: 'Cement delivery came a week late', category: 'world_fact', about: [ 'ke:1' ], confidence: 0.7, lastUpdatedAt: 0, tags: [] }
+    const said  = ( ...names: string[] ) => viewBeliefs( { held: [ fact ] as never, kinds: [], inView: 0, withMe: new Set(), tick: 1, goals: [], resolve: r => r,
+      known: names.map( ( name, i ) => ( { keid: `ke:${ i + 1 }`, name, ids: [ `erp:D-${ i + 1 }` ] } ) ) as never } ).beliefs.map( b => b.subject )
+    expect( said('Cement delivery', 'cement Delivery') ).toEqual( [ 'Cement delivery (erp:D-1)' ] )
+    expect( said('Cement delivery', 'Sand delivery') ).toEqual( [ undefined ] )
   } )
 
   it('an address the mind joined to it is remembered past it, or it would have to find that out twice', async () => {
