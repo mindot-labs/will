@@ -17,7 +17,7 @@
 
 import { describe, it, expect, afterEach } from 'vitest'
 import { SemanticIntegrator, type Belief } from '#faculties/semantic.engine/integrator'
-import { buildStateCommands } from '#faculties/executive.engine/commands'
+import { buildStateCommands, publishLearned } from '#faculties/executive.engine/commands'
 import { buildExecutiveContext, resolveRecall, KNOWN_SHOWN } from '#faculties/executive.engine/context'
 import { FACTS_SHOWN, FACTS_SHOWN_WITH } from '#faculties/executive.engine/beliefs.view'
 import { buildUserMessage, PromptFactory, type FocusSection } from '#faculties/executive.engine/prompt.factory'
@@ -26,7 +26,7 @@ import { CONVERSATION_OUTPUT_FORMAT } from '#senses/audition.engine/engine'
 import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 import { AttachmentEvaluator } from '#faculties/attachment.evaluator'
 import { composeOutput } from '#cognition/cache/composition'
-import { mintReferentId, resolveKeid, resolverOf, resolveSubjects } from '#cognition/social.identity'
+import { conceptIdOf, mintReferentId, resolveKeid, resolverOf, resolveSubjects } from '#cognition/social.identity'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import type { ReadonlySimulationState, EntityInput } from '#core/types'
 import { DefaultStateManager } from '#core/state.manager'
@@ -533,7 +533,139 @@ describe('what is known of someone is part of knowing them', () => {
   } )
 } )
 
+describe('how one stands to another is a belief like any other', () => {
+
+  const GREENHOUSE = mintReferentId('the greenhouse'), GATE = mintReferentId('the north gate')
+  const place = ( keid: string, name: string ) => someone( keid, { name, minds: false } )
+  const WORLD = knowing( ...BOTH, place( GREENHOUSE, 'the greenhouse'), place( GATE, 'the north gate') )
+  const about = ( ...who: string[] ) => ( { about: who } )
+
+  /** What one cycle's output leaves held, through the integrator, after its next tick. */
+  async function held( outputs: Array<Partial<ExecutiveOutputFull>>, state = WORLD ){
+    const si = new SemanticIntegrator()
+    let tick = 100
+    await si.react( 1000 as never, tick as never, state, ctx )
+    for( const output of outputs ){
+      si.onCognitiveEvent( { type: 'executive.facet.progress', version: 1, sourceEngine: 'f', salience: 0.6, payload: { facetId: 'f1', tick: ++tick, ...output } } as never )
+      await si.react( 1000 as never, tick as never, state, ctx )
+    }
+    return si
+  }
+  const told = ( statement: string, over: object ) =>
+    ( { newBeliefs: [ { statement, category: 'world_fact', confidence: 0.6, evidence: 'single_observation', tags: [], ...over } ] } ) as Partial<ExecutiveOutputFull>
+  const placed = ( over: object ) => ( { knownEntityUpdates: [ { keid: 'Mara', ...over } ] } ) as Partial<ExecutiveOutputFull>
+
+  it('is kept with the belief, and only between two', async () => {
+    const si = await held( [
+      told('keeps it going', { ...about( 'Mara', 'the greenhouse'), relation: ' runs ' } ),
+      told('is up before anyone', { ...about('Mara'), relation: 'runs' } ),
+      told('gets on', { about: [ 'Mara', 'web:42' ], relation: 'works with' } ),         // one someone, under two names
+      told('is warm', { ...about( 'Mara', 'the greenhouse') } ),
+    ] )
+    expect( si.getBeliefs().map( b => [ b.relation, b.about ] ) ).toEqual( [ [ 'runs', [ MARA, GREENHOUSE ] ], [ undefined, [ MARA ] ], [ undefined, [ MARA ] ], [ undefined, [ MARA, GREENHOUSE ] ] ] )
+  } )
+
+  it('a repeat of it is one belief, and its reverse, another word for it, and none at all are three more', async () => {
+    const on = ( relation: string | undefined, ...who: string[] ) => told('since the spring', { ...about( ...who ), ...( relation ? { relation } : {} ) } )
+    const si = await held( [ on('manages', 'Mara', 'Tomas'), on(' Manages', 'web:42', 'Tomas'), on('manages', 'Tomas', 'Mara'), on('taught', 'Mara', 'Tomas'), on( undefined, 'Mara', 'Tomas') ] )
+    expect( si.getBeliefs().map( b => [ b.relation, b.about, b.supportingEpisodes ] ) )
+      .toEqual( [ [ 'manages', [ MARA, TOMAS ], 2 ], [ 'manages', [ TOMAS, MARA ], 1 ], [ 'taught', [ MARA, TOMAS ], 1 ], [ undefined, [ MARA, TOMAS ], 1 ] ] )
+  } )
+
+  it('goes when the two it joined turn out to be one', async () => {
+    const two = mintReferentId('chat:m')
+    const si  = await held( [ told('always has', { about: [ 'Mara', two ], relation: 'envies' } ) ], knowing( ...BOTH, someone( two, { name: 'M.' } ) ) )
+    expect( si.getBeliefs()[ 0 ]!.relation ).toBe('envies')
+    await si.react( 1000 as never, 150 as never, knowing( ...BOTH, alias( two, MARA ) ), ctx )
+    expect( si.getBeliefs().map( b => [ b.about, b.relation ] ) ).toEqual( [ [ [ MARA ], undefined ] ] )
+  } )
+
+  it('reads from where each of them stands, and whole where neither has a line', async () => {
+    const held = [ belief('opens it at six', { about: [ MARA, GATE ], relation: 'looks after' } ) ]
+    const { people } = await shown( WORLD, held )
+    expect( entryOf( people, 'Mara') ).toContain('\n  - looks after the north gate: opens it at six (')
+    expect( entryOf( people, 'the north gate') ).toContain('\n  - Mara: opens it at six (')
+    const crowd = Array.from( { length: KNOWN_SHOWN }, ( _, i ) => someone( mintReferentId(`web:${ 100 + i }`), { name: `Guest${ i }`, lastSeenTick: 50 + i } ) )
+    const away  = await shown( knowing( ...crowd, ...BOTH, place( GATE, 'the north gate') ), held )
+    expect( away.beliefs ).toContain('Mara looks after the north gate: opens it at six (')
+  } )
+
+  it('what something is, said again in other words, is the same belief: surer, and said once, on its line', async () => {
+    const si = await held( [ placed( { is: [ 'doctor' ] } ), placed( { is: 'Doctor' } ) ] )
+    expect( si.getBeliefs() ).toHaveLength( 1 )
+    expect( si.getBeliefs()[ 0 ] ).toMatchObject( { about: [ MARA, conceptIdOf('doctor') ], relation: 'is', statement: 'is of the kind "doctor"', supportingEpisodes: 2 } )
+    const state = knowing( someone( MARA, { name: 'Mara', is: [ { concept: conceptIdOf('doctor'), confidence: 0.65 } ] } ), { id: conceptIdOf('doctor'), type: 'concept', metadata: { name: 'doctor' } } )
+    const { prompt, people } = await shown( state, si.getBeliefs() as Belief[] )
+    expect( entryOf( people, 'Mara') ).toContain('- Mara (someone) — what they are: doctor (confidence: 65%)')
+    expect( prompt ).not.toContain('is of the kind')
+  } )
+
+  it('taken back, it is gone by the next tick, from state too; and taking back what was never held holds nothing', async () => {
+    const si = await held( [ placed( { is: [ 'doctor', 'neighbour' ] } ), placed( { isNot: [ 'Doctor', 'plumber' ] } ) ] )
+    expect( si.getBeliefs().map( b => b.about![ 1 ] ) ).toEqual( [ conceptIdOf('neighbour') ] )
+    const { commands } = await si.react( 1000 as never, 110 as never, WORLD, ctx )
+    expect( commands!.set!.filter( e => e.type === 'belief') ).toHaveLength( 1 )
+    // Any other belief said with no confidence is doubted, as before.
+    const doubted = await held( [ told('the gate sticks', {} ), told('the gate sticks', { confidence: 0 } ) ] )
+    expect( doubted.getBeliefs()[ 0 ]!.confidence ).toBeCloseTo( 0.3 )
+  } )
+
+  it('a sentence joined by `is` never says what something is: the words may say it is not', async () => {
+    const si = await held( [ told('is not a doctor, whatever they say', { about: [ 'Mara', 'Tomas' ], relation: 'is' } ) ] )
+    expect( si.getBeliefs().map( b => [ b.statement, b.relation ] ) ).toEqual( [ [ 'is not a doctor, whatever they say', undefined ] ] )
+  } )
+
+  it('nothing is of itself', async () => {
+    const state = knowing( { id: conceptIdOf('owl'), type: 'concept', metadata: { name: 'owl' } } )
+    const si = await held( [ { knownEntityUpdates: [ { keid: 'owl', is: [ 'owl' ], learned: [ 'hunt at night' ] } ] } ], state )
+    expect( si.getBeliefs().map( b => [ b.statement, b.about, b.relation ] ) ).toEqual( [ [ 'hunt at night', [ conceptIdOf('owl') ], undefined ] ] )
+  } )
+
+  it('either seat leaves the same of it, in state as in the store', async () => {
+    const output = { ...told('keeps it going', { about: [ 'Mara', 'the greenhouse' ], relation: 'runs' } ), ...placed( { is: [ 'doctor' ] } ) }
+    const facet  = await held( [ output ] )
+    const master = new SemanticIntegrator()
+    await master.react( 1000 as never, 100 as never, WORLD, ctx )
+    const { commands, effects } = buildStateCommands( { actions: [], reasoning: 'r', confidence: 0.6, ...output } as ExecutiveOutputFull,
+      { tickObserved: 101, entityIds: [] } as never, WORLD, { semanticIntegrator: master } as never, [] )
+    effects.forEach( fx => fx() )
+    const what = ( si: SemanticIntegrator ) => si.getBeliefs().map( b => [ b.statement, b.about, b.relation ] )
+    expect( what( master ) ).toEqual( what( facet ) )
+    expect( what( master ) ).toHaveLength( 2 )
+    expect( commands.set!.filter( e => e.type === 'belief').map( e => [ e.metadata!['statement'], e.metadata!['about'], e.metadata!['relation'] ] ) ).toEqual( what( master ) )
+  } )
+
+  it('both seats hand the tracker the whole of what it keeps', () => {
+    const update = { keid: 'Mara', name: 'Mara', is: [ 'doctor' ], isNot: [ 'nurse' ], minds: true, feeling: 0.2, sameAs: 'web:9' }
+    const sent: unknown[] = []
+    publishLearned( { publish: ( e: { payload: unknown } ) => { sent.push( e.payload ) } } as never, [ { ...update, learned: [ 'x' ] }, { keid: 'Tomas', learned: [ 'y' ] }, { keid: 'Tomas', minds: false }, { keid: 'agent-self', minds: true } ], 'x')
+    expect( sent ).toEqual( [ update, { keid: 'Tomas', minds: false } ] )
+  } )
+} )
+
+describe('where someone is reached, on their line', () => {
+  it('who else hears it, the place by its name, and when they last spoke there', async () => {
+    const shed = mintReferentId('web:shed')
+    const { people } = await shown( knowing(
+      someone( shed, { name: 'the potting shed', minds: false } ),
+      someone( MARA, { name: 'Mara', handles: [ { keid: 'web:shed', private: false, place: shed, lastSeenTick: 80 }, { keid: 'web:dm', private: true, lastSeenTick: 60 }, { keid: 'web:x' } ] } ) ), [] )
+    expect( entryOf( people, 'Mara') ).toContain('\n  reachable: where others can hear, in the potting shed (web:shed) — last spoke to me there 20 ticks ago; privately (web:dm) — last spoke to me there 40 ticks ago; somewhere (web:x)')
+  } )
+
+  it('by what was saved before: a chat\'s own words for it', async () => {
+    const { people } = await shown( knowing( someone( MARA, { name: 'Mara', handles: [ { keid: 'web:r', kind: 'room', lastSeenTick: 90 }, { keid: 'web:dm', kind: 'dm' } ] } ) ), [] )
+    expect( entryOf( people, 'Mara') ).toContain('\n  reachable: where others can hear (web:r) — last spoke to me there 10 ticks ago; privately (web:dm)')
+  } )
+} )
+
 describe('a cached thought keeps its subjects', () => {
+  it('and how they stand to each other', () => {
+    const b   = ( about: string[], relation?: string ) => ( { statement: 'since the spring', category: 'world_fact', confidence: 0.6, evidence: 'single_observation' as const, tags: [], about, ...( relation ? { relation } : {} ) } )
+    const out = composeOutput( [ 1, 2 ].map( () => ( { similarity: 0.9, pattern: { output: { actions: [], reasoning: 'r', confidence: 0.5,
+      newBeliefs: [ b( [ MARA, TOMAS ], 'manages'), b( [ TOMAS, MARA ], 'manages'), b( [ MARA, TOMAS ], 'taught') ] } } } ) ) as never, 0.1, [ 'beliefs' ] as never )
+    expect( out!.newBeliefs!.map( x => [ x.relation, x.about ] ) ).toEqual( [ [ 'manages', [ MARA, TOMAS ] ], [ 'manages', [ TOMAS, MARA ] ], [ 'taught', [ MARA, TOMAS ] ] ] )
+  } )
+
   it('the same words about two people stay two beliefs', () => {
     const b   = ( about: string[] | undefined ) => ( { statement: 'is allergic to nuts', category: 'social_belief', confidence: 0.6, evidence: 'single_observation' as const, tags: [], ...( about ? { about } : {} ) } )
     const out = composeOutput( [ 1, 2 ].map( () => ( { similarity: 0.9, pattern: { output: { actions: [], reasoning: 'r', confidence: 0.5, newBeliefs: [ b( [ MARA ] ), b( [ TOMAS ] ), b( undefined ) ] } } } ) ) as never, 0.1, [ 'beliefs' ] as never )

@@ -25,7 +25,8 @@ import { UtteranceTap } from '#surface/host/utterances'
 import { createContext } from '#core/utils'
 import type { SimulationEntity, SimulationState } from '#core/types'
 import type { MotorSchema } from '#agency/types'
-import type { Handle } from '#cognition/social.identity'
+import { conceptIdOf, mindsOf, mintReferentId, type Handle } from '#cognition/social.identity'
+import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 
 const ctx = createContext('sim', 'run', 42 )
 const ent = ( id: string, type: string, metadata: Record<string, unknown> ): SimulationEntity =>
@@ -151,6 +152,59 @@ describe('waking from the artifact alone restores it as it was', () => {
     const { sm } = wake( [], artifact( { relationships: [ { keid: 'alice', agentName: 'Alice',
       dossier: { minds: true, name: 'Alice', familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9, handles: [ handle ] } } ] } ) )
     expect( sm.getEntity('ke-alice')!.metadata!['handles'] ).toEqual( [ { keid: 'discord:1531', private: true } ] )
+  } )
+} )
+
+// ── what it knows of kinds, and of how things stand ──────────
+
+describe('what things are, and whether they are someone, comes with it', () => {
+  const ALICE = mintReferentId('web:a'), VALVE = mintReferentId('the main valve'), TAP = conceptIdOf('tap'), STOPCOCK = conceptIdOf('stopcock')
+  const live = [
+    ent(`ke-${ ALICE }`, 'known-entity', { keid: ALICE, name: 'Alice', minds: true, mindsBy: 'voice', familiarity: 0.8, encounterCount: 9, handles: [ handle ] } ),
+    ent(`ke-${ VALVE }`, 'known-entity', { keid: VALVE, name: 'the main valve', minds: false, mindsBy: 'kind', familiarity: 0.2, encounterCount: 0, is: [ { concept: TAP, confidence: 0.6 } ] } ),
+    ent('ke-ke:x', 'known-entity', { keid: 'ke:x', name: 'the caller', familiarity: 0.2, encounterCount: 0 } ),
+    ent( TAP, 'concept', { name: 'tap', minds: false } ), ent( conceptIdOf('guest'), 'concept', { name: 'guest' } ),
+    ent(`kea-${ STOPCOCK }`, 'known-entity-alias', { aliasKeid: STOPCOCK, canonicalKeid: TAP } ),
+    ent('b-1', 'belief', { statement: 'is of the kind "tap"', category: 'world_fact', confidence: 0.6, supportingEpisodes: 1, about: [ VALVE, TAP ], relation: 'is', lastUpdatedAt: 5, tags: [] } ),
+    ent('b-2', 'belief', { statement: 'oils it on Mondays', category: 'world_fact', confidence: 0.6, supportingEpisodes: 1, about: [ ALICE, VALVE ], relation: 'looks after', lastUpdatedAt: 5, tags: [] } ),
+    ent('b-3', 'belief', { statement: 'stick when it is cold', category: 'social_belief', confidence: 0.6, supportingEpisodes: 1, about: [ TAP ], lastUpdatedAt: 5, tags: [] } ),
+  ]
+  const pma = new PMADistiller().distill('w', 'W', stateOf( live ), 's')
+
+  it('into the artifact', () => {
+    expect( pma.kinds ).toEqual( [ { id: TAP, name: 'tap', minds: false, aliases: [ STOPCOCK ] }, { id: conceptIdOf('guest'), name: 'guest' } ].sort( ( a, b ) => a.id < b.id ? -1 : 1 ) )
+    expect( pma.beliefs.map( b => b.relation ).filter( Boolean ).sort() ).toEqual( [ 'is', 'looks after' ] )
+    expect( Object.fromEntries( pma.relationships.map( r => [ r.agentName, [ r.dossier!.minds, r.dossier!.mindsBy ] ] ) ) )
+      .toEqual( { Alice: [ true, 'voice' ], 'the main valve': [ false, 'kind' ], 'the caller': [ undefined, undefined ] } )
+    expect( new PMADistiller().distill('w', 'W', stateOf( [] ), 's') ).not.toHaveProperty('kinds')
+  } )
+
+  it('and out of it, into a mind that goes on from there', async () => {
+    const { sm, cognition } = wake( [], JSON.parse( JSON.stringify( pma ) ) )
+    const t = new KnownEntityTracker()
+    const beat = async ( tick: number ) => {
+      for( const e of [ t, cognition.semanticIntegrator ] ) sm.applyCommands( ( await e.react( 1000 as never, tick as never, sm.snapshot(), ctx ) ).commands! )
+    }
+    // Its beliefs reach state a tick after it wakes. Until then what they settled stands.
+    await beat( 1 )
+    expect( t.getDossier( VALVE ) ).toMatchObject( { minds: false, mindsBy: 'kind' } )
+    await beat( 2 )
+    expect( t.getDossier( VALVE ) ).toMatchObject( { minds: false, mindsBy: 'kind', is: [ { concept: TAP, confidence: 0.6 } ] } )
+    expect( t.getDossier( ALICE ) ).toMatchObject( { minds: true, mindsBy: 'voice' } )
+    expect( mindsOf( t.getDossier('ke:x') as never ) ).toBeUndefined()
+    // The mind's own word for them still settles them, and so does the other word for it.
+    t.onCognitiveEvent( { type: 'known.entity.learned', salience: 0.5, payload: { keid: 'stopcock', minds: true } } as never )
+    await beat( 3 )
+    expect( sm.getEntity( TAP )!.metadata ).toEqual( { name: 'tap', minds: true } )
+    expect( t.getDossier( VALVE )!.minds ).toBe( true )
+  } )
+
+  it('from an artifact saved before: someone met is someone, a thing is something, and one only heard of is not settled', () => {
+    const before = ( keid: string, kind: string, encounterCount: number ) => ( { keid, agentName: keid,
+      dossier: { kind, name: keid, familiarity: 0.5, valence: 0, reliability: 0.5, encounterCount, resolutionConfidence: 0.5, handles: [ { keid: 'web:1', kind: 'room', lastSeenTick: 4 } ] } } )
+    const { sm } = wake( [], artifact( { schemaVersion: 2, relationships: [ before( 'a', 'sentient', 3 ), before( 'b', 'thing', 3 ), before( 'c', 'sentient', 0 ) ] as never } ) )
+    expect( [ 'a', 'b', 'c' ].map( k => sm.getEntity(`ke-${ k }`)!.metadata!['minds'] ) ).toEqual( [ true, false, undefined ] )
+    expect( sm.getEntity('ke-a')!.metadata!['handles'] ).toEqual( [ { keid: 'web:1', private: false } ] )
   } )
 } )
 

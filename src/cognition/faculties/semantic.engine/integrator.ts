@@ -29,7 +29,7 @@ import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import { subjectResolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, readSubjects, subjectsOf, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
+import { DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, kindHeldIn, readSubjects, subjectsOf, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
 import { SemanticClustering } from '#faculties/semantic.engine/clustering'
 import { episodeContentToText } from '#memory/vector.content'
 
@@ -657,7 +657,10 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       const prev = existing.confidence
       existing.supportingEpisodes += newBelief.supportingEpisodes
       const supported = Math.max( prev, this._capConfidenceByEvidence( stated, existing.supportingEpisodes ) )
-      existing.confidence      = ( prev + Math.min( stated, supported ) ) / 2
+      // That it is not of a kind after all (`isNot`) is a verdict and not one more doubt:
+      // the mind would go on being shown, by halves, what it has said it was wrong about.
+      const takenBack          = stated === 0 && kindHeldIn( existing ) !== undefined
+      existing.confidence      = takenBack ? 0 : ( prev + Math.min( stated, supported ) ) / 2
       existing.lastUpdatedAt   = Math.max( existing.lastUpdatedAt, newBelief.lastUpdatedAt )
       existing.tags            = [ ...new Set( [ ...existing.tags, ...newBelief.tags ] ) ]
       SemanticIntegrator._recordHistory( existing, newBelief.lastUpdatedAt, prev, 'reinforced')

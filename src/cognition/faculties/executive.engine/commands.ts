@@ -408,7 +408,7 @@ export function learnedBeliefs(
     } )
 
     // What it IS is a belief too, joining it to the kind (ONTOLOGY §4.2). That it is not,
-    // after all, is the same belief, held with no confidence.
+    // after all, is the same belief held with no confidence, and so let go.
     const placed = ( words: unknown, confidence: number, n: string ): void =>
       listed( words ).forEach( ( word, ki ) => {
         if( typeof word !== 'string' || !word.trim() ) return
