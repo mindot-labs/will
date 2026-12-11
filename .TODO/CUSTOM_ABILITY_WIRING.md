@@ -57,6 +57,8 @@ feeds the agency learning loop like any other action.
   `'thing'` known-entities (already produced by perception). The synthesizer's
   target-binding pass matches schema binding to entity kind (person→sentient,
   object→thing), never crossing. `SchemaBinding` gained `'object'`.
+  *Since 2026-12-11 the words are `'someone'` and `'something'`, with the old two still
+  read ([[ONTOLOGY]] §4.2).*
 - **Per-effector metadata.** ✅ DONE (2026-07-05). `EffectorDeclaration` (types.ts)
   = a bare name OR `{ name, description?, cost?, valence?, preconditions? }`.
   `externalSchemas()` populates cost/baseValence/preconditions/description onto

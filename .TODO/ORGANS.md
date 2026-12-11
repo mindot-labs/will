@@ -83,7 +83,7 @@ object form is the one that matters, and it has **seven** fields:
 | `cost` | Intrinsic effort/energy demand, 0..1. Default `0.15`. |
 | `valence` | Intrinsic affective prior, −1..1, before any learning. Default `0`. |
 | `preconditions` | Body-state gates (`{ metric, op, value }`) evaluated against live metrics; the affordance is unavailable unless all pass. |
-| `binds` | `'none'` (default) · `'entity'` (each sentient known-entity) · `'object'` (each non-sentient one). The bound target reaches the host as `ctx.targetEntityId`. **`SchemaBinding` has a fourth kind, `'percept'`, which is internal — the synthesizer binds a single percept schema and a host cannot declare one.** |
+| `binds` | `'none'` (default) · `'someone'` (each known-entity with a mind) · `'something'` (each without one); on neither while the mind has not settled which it is ([[ONTOLOGY]] §4.2). Until 2026-12-11 the words were `'entity'` and `'object'`, which are still read. The bound target reaches the host as `ctx.targetEntityId`. **`SchemaBinding` has a fourth kind, `'percept'`, which is internal — the synthesizer binds a single percept schema and a host cannot declare one.** |
 | `tags` | Routing tags, merged with the mandatory `'external'`/`'host'`. A tag the drive system recognises lets a homeostatic drive lift the ability — but only three tag families are recognised, and the documented example is not one of them (§3 Rule 5). |
 
 `externalSchemas()` (`agency/schemas/external.ts`) turns each declaration into an
@@ -238,7 +238,7 @@ synthesizer, and the third is the one that bites:
   | :--- | :--- |
   | Objectless, needs nothing (`orient`, `rest`, a snapshot read) | `binds: 'none'`, no `requires` — the floor is right |
   | Objectless, needs arguments (most host tools) | `binds: 'none'` **+ `requires`** |
-  | Acts on a perceived target | `binds: 'entity' \| 'object'` |
+  | Acts on a perceived target | `binds: 'someone' \| 'something'` |
 
   The failure that produced it: *"Her GitHub tools sat on the always-offered
   floor and were picked with no arguments, refused, and learned as failures."*
@@ -414,9 +414,9 @@ Declarations are illustrative, in the object form of §2.
   // goal relevance, reward and novelty. Tagging them 'epistemic' would read as
   // drive-routed and silently contribute 0.
   { name: 'read_page',   description: 'Read what a page I have open says.',
-    cost: 0.10, valence: 0.10, binds: 'object' }
+    cost: 0.10, valence: 0.10, binds: 'something' }
   { name: 'act_on_page', description: 'Press, type into, or choose something on a page.',
-    cost: 0.25, binds: 'object',
+    cost: 0.25, binds: 'something',
     preconditions: [ { metric: 'energy.level', op: 'gt', value: 15 } ] }
   ```
 - **Objects:** **a tab is an entity**, and so is a *link* — see the hazard.
@@ -440,7 +440,7 @@ Declarations are illustrative, in the object form of §2.
 
 - **Senses:** a directory as a place; a file's existence, size and change; the
   result of a run as an outcome percept rather than a return value.
-- **Acts:** `read_file`, `write_file` (`binds: 'object'`, high `cost`,
+- **Acts:** `read_file`, `write_file` (`binds: 'something'`, high `cost`,
   negative-leaning `valence` for destructive variants), `run` — which should
   almost certainly **not** exist as a general ability in v1. No drive tag
   applies (Rule 5).
@@ -456,7 +456,7 @@ Declarations are illustrative, in the object form of §2.
 - **Acts:** one, narrow, and **never `binds: 'none'`**:
   ```typescript
   { name: 'pay_for', description: 'Pay for a specific thing I have decided on.',
-    cost: 0.60, valence: -0.10, binds: 'object',
+    cost: 0.60, valence: -0.10, binds: 'something',
     preconditions: [ { metric: 'energy.level', op: 'gt', value: 25 } ] }
   ```
   The gate one actually *wants* here is calibrated confidence, and it cannot be
@@ -488,7 +488,7 @@ Declarations are illustrative, in the object form of §2.
   machinery; memory `will-discord-sense-boundary` is the live lesson — her world
   contains only people who spoke to her, which is why moderation effectors
   presupposed a world she did not have.
-- **Acts:** reach out, introduce, hand off — `binds: 'entity'`, `tags:
+- **Acts:** reach out, introduce, hand off — `binds: 'someone'`, `tags:
   ['social']`. This is the **only** organ in the catalogue whose natural tag is
   one `driveUrgency()` actually recognises, which is itself the argument of
   Rule 5.
@@ -502,7 +502,7 @@ Declarations are illustrative, in the object form of §2.
 - **Senses:** [[LOSSLESS]] P5d/P5e are this organ's afferent half, **built**
   (§2a) — a handed-over file as its own exafferent percept, whole; every page
   embedded and recall naming the page that answered.
-- **Acts:** `search_knowledge`, `draft`, `file` — `binds: 'object'`, no drive
+- **Acts:** `search_knowledge`, `draft`, `file` — `binds: 'something'`, no drive
   tag (Rule 5).
 - **Objects:** documents and passages as entities.
 - **Hazard:** Rule 6. This is where clipping on the way in is most tempting and
@@ -614,7 +614,7 @@ would quietly undo the architecture:
 
 ## 7. Open questions
 
-1. **Is `binds: 'object'` enough, or do organs need their own binding kind?**
+1. **Is `binds: 'something'` enough, or do organs need their own binding kind?**
    A tab, a file and a line item are all "non-sentient known-entities" today.
    That may flatten distinctions the synthesizer should see. Note `SchemaBinding`
    already carries a fourth, internal kind (`'percept'`), so the enum is not

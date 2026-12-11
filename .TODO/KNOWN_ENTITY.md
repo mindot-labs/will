@@ -26,6 +26,11 @@
 > (§3.1). A fact is linked by its own `about`, not from the dossier, and no longer by a
 > `keid:` tag.
 >
+> **`kind` is now `minds`** (2026-12-11, [[ONTOLOGY]] P2, §4.2). Below, `kind: 'sentient' |
+> 'thing'` is `minds: true | false`, and absent where the mind has not settled it; what a
+> thing *is* (a valve, a guest) is held beside it, in the mind's own words. `## People I
+> Know` is `## Who and What I Know`.
+>
 > Design north star: **a mind, not a database.** "I know someone" must be expressible
 > before we know their name or have seen them; thin knowledge must *pull* for more.
 
@@ -34,7 +39,7 @@
 ## Vocabulary (proposed — confirm before Phase 1)
 
 - **`known-entity`** — the general category. The dossier: one node per thing Will knows.
-- **`kind: 'sentient' | 'thing'`** — internal, precise. The Will refers to them in its own
+- **`kind: 'sentient' | 'thing'`** (now `minds`, see above) — internal, precise. The Will refers to them in its own
   voice as **"someone / something"** (executive prompt). Precise in the machinery,
   mind-like in the experience. (Alternatives weighed: `sentient`/`thing`, `subject`/`object`.)
 - We **drop "agent"** as the user-facing/architectural noun. The identity field is **`keid`**
@@ -255,6 +260,8 @@ top-N relationships). Concretely:
 
 1. **Names ✅** — `kind: 'sentient' | 'thing'` internally; "someone / something" in the
    Will's own voice (executive prompt). "agent" is dropped; the id field is `keid`.
+   *Amended 2026-12-11: the field is `minds`, and one more state, not settled
+   ([[ONTOLOGY]] §4.2 has why). The voice is unchanged and now reaches every line.*
 2. **Resolution depth ✅** — *most human-mind-like*: no hard DB merge. Phase 5 is
    **recognition** — referents fuse provisionally as identifying evidence accumulates,
    carried with a revisable confidence (mis-recognition allowed, later corrected).
