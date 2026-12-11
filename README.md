@@ -373,7 +373,7 @@ manager.addTickListener(willId, (snap, tick, outbox, invocations) => {
 })
 ```
 
-The acked outcome returns as an `action.outcome` the ReafferenceEngine reconciles against what the Will expected, and feeds the agency learning loop — so the Will gets *better* at your effectors over time, and that learned competence travels in the PMA. (A declaration may be a bare name, or carry the ability's meaning and intrinsic priors — `description`, `cost`, `valence`, `preconditions` — plus `binds: 'entity' | 'object'` to target a specific perceived person or thing, and routing `tags`. See [the `WillConfig` reference](#willconfig-reference). Still objectless by default: omit `binds` and the host resolves the target.)
+The acked outcome returns as an `action.outcome` the ReafferenceEngine reconciles against what the Will expected, and feeds the agency learning loop — so the Will gets *better* at your effectors over time, and that learned competence travels in the PMA. (A declaration may be a bare name, or carry the ability's meaning and intrinsic priors — `description`, `cost`, `valence`, `preconditions` — plus `binds: 'someone' | 'something'` to target one the Will knows to have a mind, or one it knows to have none, and routing `tags`. See [the `WillConfig` reference](#willconfig-reference). Still objectless by default: omit `binds` and the host resolves the target.)
 
 ### Senses
 

@@ -54,7 +54,7 @@ appears to propose again is a mistake in this document.
 |---|---|---|
 | Who or what is this? | One dossier for anything met, held under an anchor that is not its name: familiarity, felt valence, reliability, how well it is placed | `known.entity.tracker.ts` |
 | Are these two the same? | Cautious recognition by name, `suspectedSameAs` for a doubt, and the mind's own verdict through `sameAs` | `known.entity.tracker.ts`, `social.identity.ts` |
-| Where is it found? | Handles: someone → a place, private or not, when they last answered there. A place others can hear is a referent of its own | `social.identity.ts` |
+| Where is it found? | Handles: someone → a place, private or not, and when they last spoke there. A place others can hear is a referent of its own | `social.identity.ts` |
 | What is this person like? | Mental model, reputation, bond, and empathy, all under the same anchor | `theory.of.mind.ts`, `reputation.tracker.ts`, `attachment.evaluator.ts` |
 | What have I learned about it? | Facts, stored as beliefs `about` an anchor, with confidence, evidence, fading and rehearsal | `commands.ts`, `integrator.ts` |
 | Do I need to know more? | A pull that rises with *familiar but unplaced*, and becomes a goal aimed at that one referent | `known.entity.tracker.ts`, `goal.manager.ts` |
@@ -330,10 +330,9 @@ and a guest, and each is held with a confidence and can be revised.
 ```ts
 /** A KIND of thing the mind knows, by its own word for it. */
 interface Concept {
-  id:       string     // from the word itself: no clock, no RNG (R2)
-  name:     string     // 'valve'
-  minds?:   boolean    // are these someone or something? absent = undecided
-  mindsBy?: 'verdict' | 'members'
+  id:     string       // from the word itself: no clock, no RNG (R2)
+  name:   string       // 'valve'
+  minds?: boolean      // are these someone or something? absent = the mind has not said
 }
 
 /** On the dossier, in place of `kind: 'sentient' | 'thing'`. */
@@ -353,8 +352,11 @@ interface Concept {
 > thing's kind is held as a belief (below), where the first draft gave it a confidence
 > and a fading of its own.
 
-- **Learned in reasoning.** `knownEntityUpdates` gains `is` (*"is": "valve"*). A
-  word not held yet creates the concept.
+- **Learned in reasoning.** `knownEntityUpdates` gains `is` (*"is": ["valve"]*). A
+  word not held yet creates the concept. `isNot` takes one back, at once: a kind the mind
+  has said it was wrong about is let go, where one it is only less sure of fades. Both go
+  by that one door. A sentence in `newBeliefs` whose relation is *is* keeps its words and
+  loses the relation, because the words may be *is not a doctor, whatever they say*.
 - **That this is a valve is a belief**, with two subjects and the relation `is` (§4.3).
   So it is doubted, reinforced by a repeat, rehearsed, faded, let go and carried in the
   artifact exactly as everything else the mind believes, with no second machine to do
@@ -377,13 +379,18 @@ interface Concept {
   |---|---|---|
   | `verdict` | the mind said it, of this one | *the order bot is something* |
   | `voice` | it was heard to speak | someone |
-  | `kind` | the kind it is most surely of is settled | a fourth guest is someone before they say a word |
+  | `kind` | the surest of its kinds that the mind has said it of | a fourth guest is someone before they say a word |
   | `sense` | it was perceived, and nothing above has spoken | something, as today |
   | *none* | it is known only by hearsay | **undecided**: no ability is offered on it, and its line says so |
 
-- **A kind is settled the same way**: by what the mind said of it, else by what
-  everything it has placed of that kind agrees on. Only what was placed by a verdict or
-  a voice counts, so that a kind and its members can never hold each other up.
+- **A kind is settled by the mind and by nothing else.** It goes from the kind to the
+  thing, never back. One draft of P2 let a kind take after what was of it: Ines is a
+  helper and is someone, so helpers are someone, and a trolley called a helper was
+  offered a greeting. Going from one to all of them is a conclusion, and conclusions are
+  the mind's (§7). Noticing that it might is §8.4.
+- **All of this says what comes to mind, and forbids nothing.** It decides what is
+  *offered*. An act the mind means to do toward something is open to it whatever that
+  something is, so a mind that talks to its ferns can.
 - **A known kind is most of knowing a thing.** `_resolution` counts the kind and
   the facts beside the name and the encounters. Nobody has to *get to know* a
   parcel, because they know what a parcel is. Someone is more than their kind, and for
@@ -399,13 +406,16 @@ offered to water the idea of a seedling.
 
 **What is shown.** A referent's line carries its kinds and how sure the mind is of each.
 What it knows of a kind is under `## Kinds I Know`, and only while something in view is
-of that kind; the others are counted there and can be asked for.
+of that kind; the others are counted there and can be asked for. A kind it knows nothing
+of is already said by its word, on the line of whatever is of it.
 
 *Rests on:* [[KNOWN_ENTITY]], *a mind, not a database*. *Check:* `concept` is in
 `MIND_OWN_ENTITY_TYPES`, held by `sense.boundary.completeness.test.ts`, so a mind
 never perceives its own ideas as events. `kinds.are-learned.test.ts` takes a hearsay
 referent to undecided, then to something, and watches which abilities are offered at
-each step; and puts each kind of evidence against each weaker one.
+each step; puts each kind of evidence against each weaker one; and has the mind greet
+something it was never offered a greeting for. All of it runs in both worlds, with
+nothing declared in either.
 
 ### 4.3 Facts have subjects, and a relation is a fact with two
 
@@ -751,7 +761,9 @@ nothing more from the engine, and the engine needs to know nothing about it.
    episode behind it is undecided.
 4. **When should an episode cluster suggest a kind?** `SemanticClustering` already
    finds groups and describes them. Letting it *propose* a concept for the mind to
-   accept is natural, and it waits until learned kinds exist to compare with.
+   accept is natural, and it waits until learned kinds exist to compare with. The same
+   goes for noticing that every helper it has met is someone (§4.2): said to the mind, it
+   is an observation it can agree with or not.
 5. **What does one Will owe another about kinds?** Two Wills in one place may use
    one word for two things. Nothing here settles that, and P5 is where it would
    first be seen.
@@ -770,6 +782,11 @@ nothing more from the engine, and the engine needs to know nothing about it.
    mind the Will has ever met, whether they spoke a minute or a month ago, and shame and
    belonging read the number as who is here. The fix is a sense of presence, and that
    wants its own measurement of how long someone stays in the room after they last spoke.
+9. **Should being seen settle that it is something?** It is the one guess left that the
+   mind did not make (`sense`, §4.2). It is the weakest, so a kind, a voice or a word from
+   the mind overturns it, and without it a host whose things are only ever perceived
+   would have nothing offered on them until each was reasoned about. P3 lets a signal say
+   what it is about, and that is the time to ask whether the guess is still needed.
 
 ---
 
