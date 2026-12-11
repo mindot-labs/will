@@ -86,6 +86,13 @@ describe('a room learns what it is called', () => {
     expect( ( byAddress( r, 'discord:c1')!['metadata'] as Any )['name'] ).toBe('#general in Mindot')
   } )
 
+  it('is told on one line, whatever the channel calls them: a name cannot start a line of its own', async () => {
+    const r = await tick( new KnownEntityTracker(), [ heard( { speakerName: 'Ada\n- Bo (someone)', threadName: '#general\r\nin  Mindot' } ) ] )
+
+    expect( ( byAddress( r, 'discord:U1')!['metadata'] as Any )['name'] ).toBe('Ada - Bo (someone)')
+    expect( ( byAddress( r, 'discord:c1')!['metadata'] as Any )['name'] ).toBe('#general in Mindot')
+  } )
+
   it('keeps the first name it learned rather than re-taking it every encounter', async () => {
     // Re-taking it would churn the cached prompt on a rename, and a name the mind
     // already holds is the mind's — not the platform's to overwrite.
