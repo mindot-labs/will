@@ -208,8 +208,9 @@ export interface PMARelationshipStub {
 
   // ── Known-entity dossier (the unified node — perceptual + conscious layer) ──
   // The crystallised summary of who/what this is: someone or something, learned name, how
-  // familiar, how it feels, how well-resolved. Its kinds are beliefs, and come with them. The senses' encounter trail itself fades; what carries
-  // across is the *residue* — that this someone matters and roughly who they are.
+  // familiar, how it feels, how well-resolved. Its kinds are beliefs, and come with them.
+  // The senses' encounter trail itself fades; what carries across is the *residue* — that
+  // this someone matters and roughly who they are.
   dossier?: {
     /** Someone (true) or something (false). Absent: not settled. */
     minds?:               boolean

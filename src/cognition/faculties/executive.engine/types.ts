@@ -79,7 +79,7 @@ export interface ExecutiveOutputFull {
     sameAs?:  string
     /** What it is, in the mind's own word for the kind. A word not held yet begins the kind. */
     is?:      string[]
-    /** A kind it was taken for, and is not. Doubted as any belief is, by what the mind now says of it. */
+    /** A kind it was taken for, and is not: that belief is let go at once, not doubted. */
     isNot?:   string[]
     /** Whether it is someone (true) or something (false): a verdict, over whatever was assumed. */
     minds?:   boolean
