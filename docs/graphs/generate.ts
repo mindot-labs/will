@@ -866,7 +866,7 @@ const graphs: Graph[] = [
       { id: 'rep2',    x: 610,  y: 270, w: 204, label: 'ReputationTracker', sub: 'trust · reliability',     cat: 'social' },
       { id: 'bond2',   x: 610,  y: 390, w: 204, label: 'AttachmentEvaluator', sub: 'bonds · closeness',     cat: 'affective' },
       { id: 'emp2',    x: 610,  y: 510, w: 204, label: 'EmpathySimulator', sub: 'their state, felt',        cat: 'social' },
-      { id: 'people',  x: 890,  y: 270, w: 200, label: 'People You Know', sub: 'joined per keid → the prompt', cat: 'llm', glow: true },
+      { id: 'people',  x: 890,  y: 270, w: 200, label: 'Who and What I Know', sub: 'joined per keid → the prompt', cat: 'llm', glow: true },
       { id: 'csal',    x: 890,  y: 430, w: 200, label: 'Conversation salience', sub: 'closeness weights attention', cat: 'perceptual' },
       { id: 'curio',   x: 890,  y: 580, w: 200, label: 'Curiosity goals', sub: 'the pull to resolve someone', cat: 'executive' },
       { id: 'reach4',  x: 1146, y: 430, w: 164, label: 'reach-out', sub: 'binds every known person',        cat: 'agency' },

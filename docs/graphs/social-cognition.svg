@@ -117,7 +117,7 @@
 <rect x="890" y="270" width="200" height="54" rx="12" fill="#10141d" stroke="#f9731699" stroke-width="1.4"/>
 <rect x="890" y="270" width="200" height="54" rx="12" fill="#f9731612"/>
 <rect x="891.2" y="279" width="3.2" height="36" rx="1.6" fill="#f97316"/>
-<text x="990" y="294" font-size="13" font-weight="600" fill="#f1f5f9" text-anchor="middle">People You Know</text>
+<text x="990" y="294" font-size="13" font-weight="600" fill="#f1f5f9" text-anchor="middle">Who and What I Know</text>
 <text x="990" y="310.5" font-size="10" fill="#8b93a7" text-anchor="middle">joined per keid → the prompt</text>
 </g>
 <g>

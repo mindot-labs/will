@@ -185,10 +185,7 @@ describe('what things are, and whether they are someone, comes with it', () => {
     const beat = async ( tick: number ) => {
       for( const e of [ t, cognition.semanticIntegrator ] ) sm.applyCommands( ( await e.react( 1000 as never, tick as never, sm.snapshot(), ctx ) ).commands! )
     }
-    // Its beliefs reach state a tick after it wakes. Until then what they settled stands.
     await beat( 1 )
-    expect( t.getDossier( VALVE ) ).toMatchObject( { minds: false, mindsBy: 'kind' } )
-    await beat( 2 )
     expect( t.getDossier( VALVE ) ).toMatchObject( { minds: false, mindsBy: 'kind', is: [ { concept: TAP, confidence: 0.6 } ] } )
     expect( t.getDossier( ALICE ) ).toMatchObject( { minds: true, mindsBy: 'voice' } )
     expect( mindsOf( t.getDossier('ke:x') as never ) ).toBeUndefined()
@@ -197,6 +194,21 @@ describe('what things are, and whether they are someone, comes with it', () => {
     await beat( 3 )
     expect( sm.getEntity( TAP )!.metadata ).toEqual( { name: 'tap', minds: true } )
     expect( t.getDossier( VALVE )!.minds ).toBe( true )
+  } )
+
+  it('and the first tick forgets nobody for want of what is believed of them, a snapshot beside it or not', async () => {
+    const met  = ent('ke-ke:u', 'known-entity', { keid: 'ke:u', minds: true, mindsBy: 'voice', familiarity: 0, encounterCount: 1, resolutionConfidence: 0.15 } )
+    const seen = ent('ke-ke:v', 'known-entity', { keid: 'ke:v', minds: true, mindsBy: 'kind', name: 'the post', familiarity: 0, encounterCount: 1 } )
+    const said = ( id: string, about: string[], over: object = {} ) => ent( id, 'belief', { statement: 'hums', category: 'social_belief', confidence: 0.6, supportingEpisodes: 1, about, lastUpdatedAt: 5, tags: [], ...over } )
+    const whole = new PMADistiller().distill('w', 'W', stateOf( [ met, seen, ent( conceptIdOf('owl'), 'concept', { name: 'owl', minds: true } ),
+      said('b-u', [ 'ke:u' ] ), said('b-v', [ 'ke:v', conceptIdOf('owl') ], { relation: 'is' } ) ] ), 's')
+    for( const snapshot of [ [], [ said('b-other', [ 'ke:w' ] ) ] ] ){
+      const { sm } = wake( snapshot, JSON.parse( JSON.stringify( whole ) ) )
+      const t = new KnownEntityTracker()
+      await t.react( 1000 as never, 1 as never, sm.snapshot(), ctx )
+      expect( t.getDossier('ke:u') ).toBeDefined()
+      expect( t.getDossier('ke:v') ).toMatchObject( { minds: true, mindsBy: 'kind' } )
+    }
   } )
 
   it('from an artifact saved before: someone met is someone, a thing is something, and one only heard of is not settled', () => {

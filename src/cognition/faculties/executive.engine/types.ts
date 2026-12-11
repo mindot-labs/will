@@ -420,7 +420,7 @@ export interface ExecutiveContext {
    * Will knows no one and nothing.
    */
   knownEntities?: Array<{
-    /** Where this referent is reachable, and how each place has gone. */
+    /** Where this referent is reachable: whether others hear it there, what the place is called, and how many ticks ago they last spoke there. */
     handles?: Array<{ keid: string; private?: boolean; place?: string; metAgo?: number }>
     /** Names of referents this one may be the same as — an unsettled identity. */
     mayBeSameAs?: string[]

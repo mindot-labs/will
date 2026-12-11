@@ -14,7 +14,7 @@ import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { logger } from '#core/logger'
-import { conceptIdOf, resolveKeid, resolveSubjects, subjectResolverOf, type Resolver } from '#cognition/social.identity'
+import { conceptIdOf, oneLine, resolveKeid, resolveSubjects, subjectResolverOf, type Resolver } from '#cognition/social.identity'
 
 /** Maps the LLM's evidence enum to a numeric supportingEpisodes value for the belief store. */
 export const EVIDENCE_TO_COUNT: Record<string, number> = {
@@ -336,14 +336,31 @@ const ADDRESS_ARG_KEYS = new Set([ 'to', 'recipient', 'target', 'targetEntityId'
 const listed = <T>( v: T[] | T | undefined | null ): T[] => Array.isArray( v ) ? v : v === undefined || v === null ? [] : [ v ]
 
 /**
+ * What was learned of anyone, as far as it can be read. A model writes this, so a list may
+ * stand where one name belongs, a number for an id, anything at all for a name. A list here
+ * says it of each; one such slip threw, and took all the rest of that answer with it.
+ */
+const told = ( updates: KnownEntityUpdate[] | undefined ): KnownEntityUpdate[] =>
+  listed( updates ).flatMap( u => listed( u?.keid as unknown ).flatMap( ref => {
+    const keid = typeof ref === 'number' ? String( ref ) : ref
+    if( typeof keid !== 'string' || !keid.trim() || keid.trim() === 'agent-self') return []
+    const { name, sameAs, feeling, ...rest } = u
+    const same = listed( sameAs as unknown ).find( s => typeof s === 'string' && s.trim() ) as string | undefined
+    const felt = typeof feeling === 'string' ? parseFloat( feeling ) : feeling
+    return [ { ...rest, keid,
+      ...( typeof name === 'string' && name.trim() ? { name: oneLine( name ) } : {} ),
+      ...( Number.isFinite( felt ) ? { feeling: felt } : {} ),
+      ...( same ? { sameAs: same } : {} ) } ]
+  } ) )
+
+/**
  * Hand known.entity.tracker what it keeps of what was learned: a name, a feeling, what
  * something is, whether it is someone, and who is the same as whom. The same from the
  * executive and from a facet, and the tracker stays the one writer of the dossier. Each
  * seat had its own copy of this and its own list of the fields.
  */
 export function publishLearned( bus: CognitiveBus, updates: KnownEntityUpdate[] | undefined, seat: string ): void {
-  for( const u of listed( updates ) ){
-    if( !u?.keid || u.keid === 'agent-self') continue
+  for( const u of told( updates ) ){
     const { learned: _facts, ...rest } = u
     if( !rest.name && rest.feeling == null && !rest.sameAs && rest.is == null && rest.minds == null ) continue
     bus.publish({
@@ -375,15 +392,15 @@ export function learnedBeliefs(
     const about  = resolveSubjects( subjects, resolve )
     // How one stands to another takes two. A belief of the mind's own ("I tend the
     // ferns") names one, and its words say the rest.
-    const stands = about && about.length > 1 && typeof relation === 'string' ? relation.trim() : ''
+    const stands = about && about.length > 1 && typeof relation === 'string' ? oneLine( relation ) : ''
     out.push({ ...b, lastUpdatedAt: tick, ...subjectsOf({ about, relation: stands }) })
   }
 
   listed( learned.newBeliefs ).forEach( ( nb, i ) => {
-    if( !nb?.statement ) return
+    if( typeof nb?.statement !== 'string' || !nb.statement.trim() ) return
     add({
       id:                 id( 'belief', `${ i }` ),
-      statement:          nb.statement,
+      statement:          oneLine( nb.statement ),
       category:           nb.category as Belief['category'],
       confidence:         nb.confidence,
       supportingEpisodes: EVIDENCE_TO_COUNT[ nb.evidence ] ?? 1,
@@ -393,13 +410,12 @@ export function learnedBeliefs(
     }, nb.about, typeof nb.relation === 'string' && wordingOf( nb.relation ) !== IS ? nb.relation : undefined )
   } )
 
-  listed( learned.knownEntityUpdates ).forEach( ( u, ui ) => {
-    if( !u?.keid || u.keid === 'agent-self') return
+  told( learned.knownEntityUpdates ).forEach( ( u, ui ) => {
     listed( u.learned ).forEach( ( fact, fi ) => {
-      if( !fact ) return
+      if( typeof fact !== 'string' || !fact.trim() ) return
       add({
         id:                 id( 'fact', `${ ui }-${ fi }` ),
-        statement:          fact,
+        statement:          oneLine( fact ),
         category:           'social_belief',
         confidence:         0.7,
         supportingEpisodes: 1,
@@ -413,10 +429,10 @@ export function learnedBeliefs(
       listed( words ).forEach( ( word, ki ) => {
         if( typeof word !== 'string' || !word.trim() ) return
         const kind = resolve( conceptIdOf( word ) ) ?? conceptIdOf( word )
-        if( resolve( u.keid ) === kind ) return
+        if( ( resolve( u.keid ) ?? conceptIdOf( u.keid ) ) === kind ) return   // a valve is a valve
         add({
           id:                 id( 'fact', `${ ui }-${ n }-${ ki }` ),
-          statement:          isOfKind( word.trim() ),
+          statement:          isOfKind( oneLine( word ) ),
           category:           'world_fact',
           confidence,
           supportingEpisodes: 1,

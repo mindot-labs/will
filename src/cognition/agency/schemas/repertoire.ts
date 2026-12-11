@@ -234,7 +234,7 @@ export class SchemaRepertoire {
   }
 
   import( data: { composites?: MotorSchema[]; skills?: LearnedSkill[] } ): void {
-    for( const c of data.composites ?? [] ){ this._templates.set( c.id, c ); this._learned.add( c.id ) }
+    for( const c of data.composites ?? [] ){ this._templates.set( c.id, { ...c, binds: readBinding( c.binds ) } ); this._learned.add( c.id ) }
     for( const s of data.skills ?? [] ) this._skills.set( s.schema, s )
   }
 

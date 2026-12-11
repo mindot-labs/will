@@ -2,7 +2,7 @@
 // src/cognition/faculties/semantic.engine/types.ts
 // ─────────────────────────────────────────────────────────────
 
-import type { Tick } from '#core/types'
+import type { EntityInput, Tick } from '#core/types'
 import type { CognitiveBus } from '#cognition/bus'
 import { isConceptId } from '#cognition/social.identity'
 
@@ -103,6 +103,27 @@ export function subjectsOf( b: Pick<Belief, 'about' | 'relation'> ): Pick<Belief
   return { ...( b.about ? { about: [ ...b.about ] } : {} ), ...( b.relation ? { relation: b.relation } : {} ) }
 }
 
+/** A belief as state holds it. The integrator writes each one every tick, and a loader before the first. */
+export function beliefEntity( b: Belief ): EntityInput {
+  return {
+    id:   b.id,
+    type: 'belief',
+    metadata: {
+      statement:          b.statement,
+      category:           b.category,
+      confidence:         b.confidence,
+      supportingEpisodes: b.supportingEpisodes,
+      lastUpdatedAt:      b.lastUpdatedAt,
+      // Copy the arrays into state. Applied state is deep-frozen, so handing over the
+      // live reference would freeze the integrator's own working array and crash the
+      // next in-place mutation (_recordHistory push/shift on a reinforced belief).
+      tags:               [ ...b.tags ],
+      ...subjectsOf( b ),
+      history:            [ ...( b.history ?? [] ) ],
+    },
+  }
+}
+
 /**
  * A stored belief's subjects and tags. Before `about`, a fact carried its subject
  * as a tag — `keid:` and whatever the model had typed — beside `social` and
@@ -150,6 +171,6 @@ export function wordingOf( statement: string ): string {
  */
 export function identityOf( b: Pick<Belief, 'category' | 'statement' | 'about' | 'relation'>, says = wordingOf( b.statement ) ): string {
   const about = b.about ?? []
-  if( kindHeldIn( b ) ) return [ b.category, IS, ...about ].join('\n')
+  if( b.relation === IS ) return [ b.category, IS, ...about ].join('\n')
   return [ b.category, ...( b.relation ? [ wordingOf( b.relation ), ...about ] : [ ...about ].sort() ), says ].join('\n')
 }

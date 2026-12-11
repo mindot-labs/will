@@ -70,7 +70,18 @@
   holds the place's own id, and `lastUsedTick` and `lastAnsweredTick`, which were never
   written, are gone. `## People I Know` is `## Who and What I Know`, and its recall
   section `known` (`people` is still understood). `PMA_SCHEMA_VERSION` is 3: the artifact
-  has `kinds`, and `relation` on a belief. Snapshots and artifacts from before load.
+  has `kinds`, and `relation` on a belief. Snapshots and artifacts from before load; an
+  artifact of version 3 is not for an earlier release, which would take every place and
+  thing in it for a person. In state there is a new entity type, `concept` (`co:valve`),
+  and it is the mind's own: a host's own entity of that type is no longer perceived. A
+  `known-entity` also has `is` and `mindsBy`, and a belief's `about` can hold a `co:` id,
+  which has no dossier.
+- **One slip in an answer no longer costs the rest of it.** A list or a number where one
+  name belongs threw, and everything else that answer had learned went with it. A list
+  now says it of each.
+- **Someone known only by what is believed of them survives waking from the artifact.**
+  Its beliefs reached state a tick after the mind woke, and in that tick anyone without a
+  name whom it had met once was forgotten.
 - **A fact says whom it is about, and is found under them.** The prompt listed *is
   allergic to nuts* among the mind's beliefs and nobody was named. What is known about
   someone now stands on their own line, the strongest first, with

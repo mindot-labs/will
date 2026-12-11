@@ -13,6 +13,7 @@ import { describe, it, expect } from 'vitest'
 import { externalSchemas, INNATE_SCHEMAS, SchemaRepertoire } from '#agency/index'
 import { AffordanceSynthesizer } from '#agency/engines/affordance.synthesizer'
 import { modeOf } from '#agency/execution.primitives'
+import { actMatters } from '#faculties/executive.engine/action.record'
 
 const CTX = {} as any
 const emptyState = () => ( { tick: 1, time: 0, entities: new Map(), metrics: new Map() } as any )
@@ -151,6 +152,10 @@ describe('agency — what an ability binds + routing tags', () => {
     const repertoire = new SchemaRepertoire( INNATE_SCHEMAS )
     repertoire.restoreComposites( new Map( [ [ 'x', { type: 'agency.schema', metadata: { id: 'greet-then-give', kind: 'composite', binds: 'entity' } } ] ] ) as never )
     expect( repertoire.getSchema('greet-then-give')?.binds ).toBe('someone')
+    // From an artifact as from a snapshot, and remembered as an act that mattered.
+    repertoire.import( { composites: [ { id: 'fill-then-close', kind: 'composite', binds: 'object' } as never ] } )
+    expect( repertoire.getSchema('fill-then-close')?.binds ).toBe('something')
+    expect( [ 'entity', 'object' ].map( binds => actMatters( { status: 'completed' } as never, { source: 'innate', binds } ) ) ).toEqual( [ true, false ] )
   } )
 
   it('binds one toward something to a thing and one toward someone to a person — never crossed', async () => {

@@ -46,7 +46,7 @@ import { kindHeldIn } from '#faculties/semantic.engine/types'
 import type { KnownEntityUpdate } from '#faculties/executive.engine/types'
 import {
   isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, mindsOf,
-  beingWord, conceptIdOf, CONCEPT_TYPE, MINDS_EVIDENCE, type Concept, type Handle, type MindsBy,
+  beingWord, conceptIdOf, oneLine, CONCEPT_TYPE, MINDS_EVIDENCE, type Concept, type Handle, type MindsBy,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
 
@@ -152,6 +152,12 @@ const BLIP_DECAY_RATE  = 0.005
 const RECOGNITION_MERGE_MAX_ENCOUNTERS = 8
 const RECOGNITION_CONCURRENCY_WINDOW   = 20
 
+/**
+ * Ticks a kind is kept with no belief about it. Its first is on its way for two of them,
+ * through the integrator and into state; one said and taken back in a breath never comes.
+ */
+const KIND_KEPT_UNSAID = 5
+
 const weightOf = ( by: MindsBy | undefined ): number => by ? MINDS_EVIDENCE.indexOf( by ) : -1
 
 /** Whether this is someone or something, unless what already says so is stronger. */
@@ -175,10 +181,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _aliases = new Map<string, string>()
   /** The kinds the mind knows, by id. */
   private _concepts = new Map<string, Concept>()
-  /** Kinds some belief has been about, this session: one that no longer is, is let go. */
-  private _spokenOf = new Set<string>()
-  /** True once a belief has been seen in state. Before that the kinds held are the restored ones. */
-  private _indexed = false
+  /** Since when no belief has been about a kind. One nothing is about is let go. */
+  private _unsaid = new Map<string, Tick>()
   /** True after dossiers have been rehydrated from persisted state on first tick. */
   private _restored = false
 
@@ -350,7 +354,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
           // offers, and only while it has none. Re-taken every encounter it would
           // churn the cached prompt on a rename; more to the point, a name the mind
           // already holds is the mind's, not the platform's.
-          if( enc.threadName && !place.name ) place.name = enc.threadName
+          if( enc.threadName && !place.name ) place.name = oneLine( enc.threadName )
           place.resolutionConfidence = this._resolution( place )
         }
 
@@ -360,7 +364,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
           ...( place ? { place: place.keid } : {} ),
         } )
       }
-      if( enc.name && !d.name ) d.name = enc.name   // learn a name the channel offers
+      if( enc.name && !d.name ) d.name = oneLine( enc.name )   // learn a name the channel offers
       d.resolutionConfidence = this._resolution( d )
       touched = true
     }
@@ -428,14 +432,13 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     const is    = new Map<string, Map<string, number>>()
     for( const e of state.entities.values() ){
       if( e.type !== 'belief' || e.metadata?.['lastUpdatedAt'] === undefined ) continue
-      this._indexed = true
       const about = e.metadata['about']
       if( !Array.isArray( about ) ) continue
       const meant = ( about as string[] ).map( id => canonicalOf( this._aliases, id ) )
       const held  = kindHeldIn({ about: meant, relation: e.metadata['relation'] })
       if( held ){
         const of = is.get( held.keid ) ?? new Map<string, number>()
-        of.set( held.concept, Math.max( of.get( held.concept ) ?? 0, ( e.metadata['confidence'] as number ) ?? 0 ) )
+        of.set( held.concept, ( e.metadata['confidence'] as number ) ?? 0 )
         is.set( held.keid, of )
       }
       for( const id of meant )
@@ -446,23 +449,24 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     const before   = new Map( [ ...this._dossiers.values() ].map( d => [ d.keid, placedBy( d ) ] ) )
     this._facts    = facts
 
-    if( this._indexed ){
-      for( const d of this._dossiers.values() ){
-        const of = [ ...( is.get( d.keid ) ?? [] ) ].filter( ( [ id ] ) => this._concepts.has( id ) )
-        if( of.length === 0 ){ delete d.is; continue }
-        d.is = of.map( ( [ concept, confidence ] ) => ( { concept, confidence } ) )
-                 .sort( ( a, b ) => b.confidence - a.confidence || ( a.concept < b.concept ? -1 : 1 ) )
-      }
-      // A kind is let go with the last belief about it. One nobody has spoken of YET
-      // is kept: its first belief is on its way to state.
-      for( const id of [ ...this._concepts.keys() ] )
-        if( facts.has( id ) ) this._spokenOf.add( id )
-        else if( this._spokenOf.delete( id ) ){
-          this._concepts.delete( id )
-          commands.delete!.push( id )
-        }
-      this._settleMinds()
+    for( const d of this._dossiers.values() ){
+      const of = is.get( d.keid )
+      if( !of ){ delete d.is; continue }
+      d.is = [ ...of ].map( ( [ concept, confidence ] ) => ( { concept, confidence } ) )
+               .sort( ( a, b ) => b.confidence - a.confidence || ( a.concept < b.concept ? -1 : 1 ) )
     }
+    // A kind goes with the last belief about it.
+    for( const id of [ ...this._concepts.keys() ] ){
+      const since = this._unsaid.get( id )
+      if( facts.has( id ) ) this._unsaid.delete( id )
+      else if( since === undefined ) this._unsaid.set( id, tick )
+      else if( tick - since >= KIND_KEPT_UNSAID ){
+        this._concepts.delete( id )
+        this._unsaid.delete( id )
+        commands.delete!.push( id )
+      }
+    }
+    this._settleMinds()
     for( const d of this._dossiers.values() )
       if( before.get( d.keid ) !== placedBy( d ) ) d.resolutionConfidence = this._resolution( d )
 
@@ -662,8 +666,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   /** Begin a kind, the first time something is said to be of it. */
   private _conceive( word: string ): void {
     const id = canonicalOf( this._aliases, conceptIdOf( word ) )
-    if( !this._concepts.has( id ) ) this._concepts.set( id, { id, name: word.trim().replace( /\s+/g, ' ') } )
-    this._spokenOf.delete( id )   // its belief is on its way, even if the last one has just gone
+    if( !this._concepts.has( id ) ) this._concepts.set( id, { id, name: oneLine( word ) } )
+    this._unsaid.delete( id )   // its belief is on its way, even if the last one has just gone
   }
 
   /** Another word for a kind the mind holds, whether or not it held that word as a kind too. */
@@ -843,7 +847,6 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       this._dossiers.set( keid, {
         keid,
         ...( minds === undefined ? {} : { minds, mindsBy: ( m['mindsBy'] as MindsBy | undefined ) ?? ( minds ? 'voice' : 'sense') } ),
-        ...( Array.isArray( m['is'] ) ? { is: m['is'] as KnownEntity['is'] } : {} ),
         name:                 ( m['name']                 as string | undefined ),
         familiarity:          ( m['familiarity']          as number ) ?? 0,
         valence:              ( m['valence']              as number ) ?? 0,

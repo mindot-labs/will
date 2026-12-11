@@ -359,19 +359,39 @@ describe('a kind, and what is of it', () => {
     }
   } )
 
-  it('is let go with the last belief about it, and not while its first is on the way', async () => {
+  it('is let go soon after the last belief about it, and not while its first is on the way', async () => {
     const t = tracking()
     t.meet('audition', 'web:ines', 'Ines'); t.hold( INES, 'gardener'); t.tell( { keid: 'Ines', is: [ 'gardener' ] } ); await t.ticks( 2 )
-    t.tell( { keid: 'the main valve', is: [ 'valve' ] } ); await t.ticks( 3 )
+    t.tell( { keid: 'the main valve', is: 'valve' as never } ); await t.ticks( 3 )
     expect( t.kind('valve') ).toEqual( { name: 'valve' } )          // said, and its belief not here yet
     t.hold( VALVE, 'valve'); await t.ticks()
-    // Its last belief goes as it is said again: the new one is on the way.
-    t.drop( VALVE, 'valve'); t.tell( { keid: 'the main valve', is: [ 'valve' ] } ); await t.ticks( 2 )
+    // Its last belief went a while ago, and it is said again: the new one is on the way.
+    t.drop( VALVE, 'valve'); await t.ticks( 5 )
+    t.tell( { keid: 'the main valve', is: [ 'valve' ] } ); await t.ticks( 3 )
     expect( t.kind('valve') ).toEqual( { name: 'valve' } )
-    t.hold( VALVE, 'valve'); await t.ticks()
-    t.drop( VALVE, 'valve'); await t.ticks()
+    t.hold( VALVE, 'valve'); await t.ticks( 9 )
+    expect( t.kind('valve') ).toBeDefined()
+    t.drop( VALVE, 'valve'); await t.ticks( 6 )
     expect( t.kind('valve') ).toBeUndefined()
     expect( t.kind('gardener') ).toBeDefined()
+  } )
+
+  it('is let go when nothing ever comes of it: taken back in the same breath, or saved with nothing left about it', async () => {
+    const t = tracking( [ { id: conceptIdOf('ferry'), type: 'concept', metadata: { name: 'ferry' } } ] )
+    t.tell( { keid: 'the main valve', is: [ 'rose' ], isNot: [ 'rose' ] } ); await t.ticks( 6 )
+    expect( [ t.kind('rose'), t.kind('ferry') ] ).toEqual( [ undefined, undefined ] )
+  } )
+
+  it('is never the same as somebody', async () => {
+    const t = tracking()
+    t.meet('audition', 'web:ines', 'Ines'); t.tell( { keid: 'the caller', is: [ 'gardener' ] } ); await t.ticks()
+    t.tell( { keid: 'gardener', sameAs: 'Ines' } ); await t.ticks()
+    expect( t.sm.getEntity(`kea-${ conceptIdOf('Ines') }`) ).toBeUndefined()
+  } )
+
+  it('is known by its word and by no other\'s', () => {
+    expect( conceptIdOf(' Guest  Chamber ') ).toBe('co:guest chamber')
+    expect( conceptIdOf('liquid') ).not.toBe( conceptIdOf('costarring') )      // one, while the id was a hash of the word
   } )
 
   it('a word that is somebody\'s name means them', async () => {
@@ -380,6 +400,27 @@ describe('a kind, and what is of it', () => {
     t.tell( { keid: 'Robin', minds: false } ); await t.ticks()
     expect( t.of('web:r').minds ).toBe( false )
     expect( t.kind('robin') ).toEqual( { name: 'robin' } )
+  } )
+} )
+
+describe('what was saved before a kind was learned', () => {
+  it('is read as it was meant, and the evidence for it ranked as ever', async () => {
+    const old = ( keid: string, kind: string, over: object = {} ): EntityInput =>
+      ( { id: `ke-${ keid }`, type: 'known-entity', metadata: { keid, name: keid, kind, encounterCount: 2, familiarity: 0.5, handles: [ { keid: 'web:r', kind: 'room' } ], ...over } } )
+    const t = tracking( [ old('Ines', 'sentient'), old('the post', 'thing'), old('Bram', 'sentient', { encounterCount: 0 } ) ] )
+    // A room's id never meant who was met in it, so this is about nobody.
+    t.tell( { keid: 'web:r', minds: false } ); await t.ticks()
+    expect( [ 'Ines', 'the post', 'Bram' ].map( k => [ t.of( k ).minds, t.of( k ).mindsBy ] ) ).toEqual( [ [ true, 'voice' ], [ false, 'sense' ], [ undefined, undefined ] ] )
+    expect( t.sm.getEntity('ke-Ines')!.metadata!['handles'] ).toEqual( [ { keid: 'web:r', private: false } ] )
+  } )
+} )
+
+describe('something it keeps meeting and cannot place', () => {
+  it('is something to get to know, and not someone', async () => {
+    const t = tracking()
+    for( let i = 0; i < 5; i++ ){ t.meet('vision', 'cam:1'); t.meet('audition', 'web:x'); await t.ticks() }
+    const wants = [ 'cam:1', 'web:x' ].map( at => t.sm.getEntity(`curiosity-${ mintReferentId( at ) }`)?.metadata!['goalDescription'] )
+    expect( wants ).toEqual( [ 'Get to know something I keep encountering', 'Get to know someone I keep encountering' ] )
   } )
 } )
 

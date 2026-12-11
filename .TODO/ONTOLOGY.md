@@ -330,7 +330,7 @@ and a guest, and each is held with a confidence and can be revised.
 ```ts
 /** A KIND of thing the mind knows, by its own word for it. */
 interface Concept {
-  id:     string       // from the word itself: no clock, no RNG (R2)
+  id:     string       // the word itself, `co:valve`: no clock, no RNG (R2), no two alike
   name:   string       // 'valve'
   minds?: boolean      // are these someone or something? absent = the mind has not said
 }
@@ -366,7 +366,8 @@ interface Concept {
 - **What is known of a kind is beliefs about the kind.** *They stick when it is cold* is
   a belief whose subject is `valve`. So a concept carries no description in P2: a
   description is something a host *declares*, and comes with declaring (§4.7), as does
-  `source`. A kind with nothing known of it and nothing that is one is let go.
+  `source`. A kind with nothing known of it and nothing that is one is let go, and what
+  the mind had said all of them were goes with it.
 - **A kind is named as anyone is.** `keid` takes its word, as `about` does, and the
   fields mean what they mean for a referent: `learned` is what is known of all of them,
   `minds` whether they are someone or something, and `sameAs` another word for the same
@@ -787,6 +788,15 @@ nothing more from the engine, and the engine needs to know nothing about it.
    the mind overturns it, and without it a host whose things are only ever perceived
    would have nothing offered on them until each was reasoned about. P3 lets a signal say
    what it is about, and that is the time to ask whether the guess is still needed.
+10. **How does a mind speak of a kind before it has met one?** *Valves stick in the cold*,
+   said before anything is a valve, is kept well in `newBeliefs` about `valve`: it waits
+   under the word and finds the kind when there is one. Recorded under `knownEntityUpdates`
+   it reads as a name the mind has heard, so *valve* gets a record as something, and that
+   name then comes before the kind. Nothing is lost, and what is said of all valves no
+   longer reaches them. Turning such a record into the kind by itself is the wrong repair:
+   the same rule would make an idea of a Robin nobody has met, the day a bird is called a
+   robin. The mind knows which it meant. Letting it say so is the likely answer, once a
+   live mind has been seen to need it.
 
 ---
 

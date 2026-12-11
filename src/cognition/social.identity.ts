@@ -94,14 +94,21 @@ export function isConceptId( id: string ): boolean {
   return id.startsWith( CONCEPT_PREFIX )
 }
 
+/** What a model or a channel wrote for one line, on one line: a break inside it would start a line of the prompt's own. */
+export const oneLine = ( said: string ): string => said.trim().replace( /\s+/g, ' ')
+
 /** A kind's word, without what never makes it another one: capitals and spacing. */
 export function kindWord( word: string ): string {
-  return word.normalize('NFKC').trim().replace( /\s+/g, ' ').toLowerCase()
+  return oneLine( word.normalize('NFKC') ).toLowerCase()
 }
 
-/** The id of the kind a word names, or an id as it is. From the word alone, so every run mints the same (R2). */
+/**
+ * The id of the kind a word names, or an id as it is. It IS the word, so every run mints the
+ * same (R2) and no two words share one. A hash of it, as an anchor is of an address, made
+ * *liquid* and *costarring* one kind; and there is nothing in a word to keep from being read.
+ */
 export function conceptIdOf( word: string ): string {
-  return isConceptId( word.trim() ) ? word.trim() : `${ CONCEPT_PREFIX }${ fnv1a( kindWord( word ) ).toString( 36 ) }`
+  return isConceptId( word.trim() ) ? word.trim() : `${ CONCEPT_PREFIX }${ kindWord( word ) }`
 }
 
 /** The word for a referent whose name is not known. */
@@ -331,14 +338,15 @@ function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ ke
  * named by its word or by its id.
  *
  * The referent comes first, so a word that is both somebody's name and a kind means the
- * somebody. Kept apart from `resolverOf`, which is what an act goes through: an act is
- * toward something in the world, and a kind is not in it.
+ * somebody. An id is never a name: one who calls themself `co:valve` would otherwise be
+ * given all that is known of valves. Kept apart from `resolverOf`, which is what an act
+ * goes through: an act is toward something in the world, and a kind is not in it.
  */
 export function subjectResolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolver {
   const who = resolverOf( entities )
   let aliases: ReadonlyMap<string, string> | undefined
   return ref => {
-    const referent = who( ref )
+    const referent = isConceptId( ref.trim() ) ? undefined : who( ref )
     if( referent ) return referent
     const kind = canonicalOf( aliases ??= readAliases( entities ), conceptIdOf( ref ) )
     return entities.get( kind )?.type === CONCEPT_TYPE ? kind : undefined
@@ -373,6 +381,11 @@ export function nameOf( entities: ReadonlyMap<string, EntityLike>, referentId: s
     return str( meta( e )['name'] )?.trim() || undefined
   }
   return undefined
+}
+
+/** Every name the mind has learned, by whose it is. To ask of many, where `nameOf` reads all of state for one. */
+export function namesOf( entities: ReadonlyMap<string, EntityLike> ): Map<string, string> {
+  return new Map( [ ...dossiersOf( entities ) ].flatMap( d => d.name?.trim() ? [ [ d.keid, d.name.trim() ] as const ] : [] ) )
 }
 
 /** Every route the mind holds for this referent, where they last spoke first. */

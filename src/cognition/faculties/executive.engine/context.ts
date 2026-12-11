@@ -13,7 +13,7 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
-import { canonicalOf, CONCEPT_TYPE, mindsOf, nameOf as referentName, readAliases, readHandles, resolveSubjects, subjectResolverOf } from '#cognition/social.identity'
+import { canonicalOf, CONCEPT_TYPE, mindsOf, namesOf, readAliases, readHandles, resolverOf, resolveSubjects } from '#cognition/social.identity'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
@@ -170,7 +170,7 @@ export async function buildExecutiveContext(
 
   // Who and what it knows, those this call is with first, and what is known about each
   // on their own line; every other belief under its own heading, naming its subject.
-  const who    = subjectResolverOf( state.entities )
+  const who    = resolverOf( state.entities )
   const withMe = new Set( resolveSubjects( attending, who ) )
   const ranked = rankKnownEntities( state )
   const inOrder = [ ...ranked.filter( p => withMe.has( p.keid ) ), ...ranked.filter( p => !withMe.has( p.keid ) ) ]
@@ -224,14 +224,7 @@ export async function buildExecutiveContext(
 
   // Current best name for a person, from the known-entity roster — read once:
   // every spoken turn is named now, not six.
-  const names = new Map<string, string>()
-  for( const e of state.entities.values() ){
-    if( e.type !== 'known-entity') continue
-    const m = e.metadata ?? {}
-    const n = m['name']
-    if( typeof m['keid'] === 'string' && !names.has( m['keid'] ) && typeof n === 'string' && n.trim() ) names.set( m['keid'], n )
-  }
-  const nameOf = ( keid: string ): string | undefined => names.get( keid )
+  const names = namesOf( state.entities )
 
   // What the mind has said to people lately, and who answered. Newest first,
   // capped — this is a reminder, not a transcript; the conversation itself lives
@@ -244,7 +237,7 @@ export async function buildExecutiveContext(
       // time, so records written before the mind knew it keep the raw id — and
       // the same person rendered as both `FKEM` and `discord:15255…` in one list,
       // which reads as two people. The roster holds the current best name.
-      target:   nameOf( t.targetEntityId ) ?? t.targetEntityName ?? t.targetEntityId,
+      target:   names.get( t.targetEntityId ) ?? t.targetEntityName ?? t.targetEntityId,
       text:     t.text,
       age:      Math.max( 0, state.tick - t.tick ),
       answered: t.answeredAt !== undefined,
@@ -446,6 +439,7 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
   // triple / dossier / beliefs under the old keid all aggregate under the one someone.
   const alias = readAliases( state.entities )
   const kinds = new Map( kindsHeld( state ).map( k => [ k.keid, k.name ] ) )
+  const named = namesOf( state.entities )
   const get = ( id: string ): Acc => {
     id = canonicalOf( alias, id )
     let a = byKeid.get( id )
@@ -493,7 +487,7 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
       const handles = readHandles( m )
       if( handles.length > 0 )
         a.handles = handles.map( h => {
-          const place = h.place && referentName( state.entities, canonicalOf( alias, h.place ) )
+          const place = h.place && named.get( canonicalOf( alias, h.place ) )
           return {
             keid: h.keid,
             ...( h.private === undefined ? {} : { private: h.private } ),
@@ -506,7 +500,7 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
       // them, because a raw keid in a prompt is noise it cannot act on.
       if( Array.isArray( m.suspectedSameAs ) )
         a.mayBeSameAs = ( m.suspectedSameAs as string[] )
-          .map( k => referentName( state.entities, k ) )
+          .map( k => named.get( k ) )
           .filter( ( n ): n is string => !!n )
       a._recency = Math.max( a._recency, ( m.lastSeenTick as number ) ?? 0 )
     }
