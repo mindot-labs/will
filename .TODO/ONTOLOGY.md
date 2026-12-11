@@ -742,6 +742,58 @@ the first week. It must never become the price of entry.
 describes a world it has never seen, reading only this contract and one example.
 And a mind resumed under a different description speaks of the new place (§3.7).
 
+#### How P4 does it
+
+**One record of what was said.** `src/cognition/declared.world.ts` is the one writer
+of `world.declared`, a single entity that holds the description as merged so far. It
+writes no belief, kind or dossier, and nothing else writes it. Its context is also put
+into the identity prompt, through that entity's own writer.
+
+| When | What the declaration becomes |
+|---|---|
+| Creation | the profile's description with `WillConfig.world` merged over it |
+| A resume or a wake | the same, from the host there now. What the old one declared is gone, as what it called the mind is |
+| While running | merged, at the next tick, through the inbound door every other input uses. So it is recorded, chained and replayed |
+
+In a merge a kind is found by its word, as a learned one is (`conceptIdOf`), and only
+the fields given change. Withdrawing is written: `null` for the context or the position,
+`withdrawn: true` on a kind. Every word passes the identity guard first, because all of
+it reaches the prompt.
+
+**A declared kind is not a learned one.** It makes no `concept`. The two share an id, so
+each is shown beside the other on one line: *I was told: opens at six. What I know of
+them: …*. What a kind is told to be (`minds`) settles a thing of that kind only while
+the mind has said nothing itself, and goes when it is withdrawn. Once the mind holds
+something of its own about a kind it was only told of, it holds the kind.
+
+**What I answer for, given or found.** The declared half is the position. The learned
+half is a belief like any other, joining me to it by one relation the engine reads,
+`answer for`, as it reads `is`: *I answer for the north beds*. So it is doubted,
+repeated and faded, and needs no second store. `agent-self` may therefore be one end of
+a belief, beside another subject, and still never has a dossier.
+
+**Leaning.** One function (`leaning`) raises a percept's weight when it is about
+something I answer for: the thing itself, or anything of that kind. It is read where the
+mind chooses what to notice: the allocator, working memory's contest for a slot, and the
+order of `## Percepts`. The salience its host sent stays as sent, so a position never
+decides what may *interrupt* (the rupture gate and the executive's wake-up read the
+host's number). `s + lean · s · (1 − s)`: nothing that weighed nothing begins to
+weigh, and nothing passes 1. `positionLean` is an option of the attention config.
+
+**Duties and goals.** Nothing in the engine turns a duty into a goal. The mind has them
+in view, and the cycle that already wakes a goalless mind is where it draws on them.
+
+**Leaving a place.** When `where` changes, or `as` where no place is named, the old
+position is written as an episode: *I used to be the caretaker at the north house. I
+answered for …*. What I had found I answer for was found *there*: those beliefs stay
+exactly as they are, and stop counting until they are found again here. A wake does the
+same, since the artifact carries the position it was distilled under and never hands it
+on as one.
+
+*Checks.* No file but the writer names the entity type in a write, and the writer cannot
+name a belief, a kind or a dossier. A position that says it may spend money changes no
+verdict and no grant, and no module of the policy or the grants reads one.
+
 ---
 
 ## 5. How it meets the world, in both directions
@@ -760,6 +812,21 @@ lets it ask whether it is still true.
 **Back to the host**, read-only: the kinds it holds, the relations it has found,
 how sure it is, and where it disagrees with what it was told. A host can look at
 that. It can never write to it.
+
+#### How P5 does it
+
+`viewWorld( state )`, as `will.world()`, `GET /world` and the `will://world` resource. It
+is computed from state on request, holds no reference into it, and gives: what was told;
+each kind, with what was told of it beside what was found; each thing, with the same; the
+relations found; what the mind has found it answers for; and `differs`, where the two can
+be compared exactly:
+
+- told it is one kind, and found to be others and not that one;
+- told that a kind, or a thing of it, is someone, and found to be something, or the reverse.
+
+**A sentence is never judged against a sentence.** No measure of text tells a paraphrase
+from a contradiction (§8.6). *Opens at six* and *found it shut at six three times* are
+handed back side by side with how sure the mind is, and whoever reads them sees it.
 
 ---
 
