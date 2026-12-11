@@ -27,8 +27,6 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { learnedBeliefs } from '#faculties/executive.engine/commands'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import { subjectResolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
-import { foundHere } from '#cognition/my.place'
-import { readDeclared } from '#cognition/world.description'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { beliefEntity, DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, IS, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
@@ -80,7 +78,6 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    * again on the next react() (_followSubjects).
    */
   private _who: Resolver = () => undefined
-  private _here: string[] = []
 
   private _bus: CognitiveBus | null = null
 
@@ -206,6 +203,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
           newBeliefs?: ExecutiveOutputFull['newBeliefs']
           knownEntityUpdates?: ExecutiveOutputFull['knownEntityUpdates']
           tick?: Tick
+          here?: string[]
         }
 
         // When the facet reasoned, in sim ticks (R2), never wall-clock. This was the
@@ -215,7 +213,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
 
         // Through the same function as the executive's own cycle (learnedBeliefs).
         for( const belief of learnedBeliefs( payload, learnedAt, this._who,
-          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`, this._here ) )
+          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`, payload.here ?? [] ) )
           this.integrateExecutiveBelief( belief, undefined, 'facet')
 
         break
@@ -257,8 +255,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
-    this._who  = subjectResolverOf( state.entities as never )
-    this._here = foundHere( readDeclared( state.entities ).positions )
+    this._who = subjectResolverOf( state.entities as never )
     this._followSubjects( tick )
 
     const commands: StateCommands = { set: [], delete: [], metrics: [] }

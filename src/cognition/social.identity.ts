@@ -43,7 +43,7 @@
 
 import type { Tick } from '#core/types'
 import { fnv1a } from '#agency/consequence'
-import { readDeclared } from '#cognition/world.description'
+import { readDeclared, type DeclaredKind } from '#cognition/world.description'
 
 /**
  * Marks an id as a referent rather than an address.
@@ -271,6 +271,27 @@ export function canonicalOf( aliases: ReadonlyMap<string, string>, keid: string 
   }
 }
 
+/**
+ * What its host says of each kind, under the kind the mind holds it as. Where the mind came
+ * to hold two of them as one, everything said of either is still said of it: what it finds
+ * never takes away what it was told (ONTOLOGY §4.5).
+ */
+export function toldKinds( entities: ReadonlyMap<string, { type: string; metadata?: unknown }>, aliases?: ReadonlyMap<string, string> ): Map<string, DeclaredKind> {
+  const out = new Map<string, DeclaredKind>()
+  const { kinds } = readDeclared( entities )
+  if( kinds.length === 0 ) return out
+
+  aliases ??= readAliases( entities as never )
+  for( const kind of kinds ){
+    const id  = canonicalOf( aliases, kind.id ), was = out.get( id )
+    if( !was ){ out.set( id, { ...kind, id } ); continue }
+    const description = [ was.description, kind.description ].filter( Boolean ).join('; ')
+    const relations   = [ ...( was.relations ?? [] ), ...( kind.relations ?? [] ) ]
+    out.set( id, { ...kind, ...was, ...( description ? { description } : {} ), ...( relations.length > 0 ? { relations } : {} ) } )
+  }
+  return out
+}
+
 /** A reference, resolved to the anchor it means — or undefined when it means nobody known. */
 export type Resolver = ( ref: string ) => string | undefined
 
@@ -394,14 +415,13 @@ function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ ke
 export function subjectResolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolver {
   const who = resolverOf( entities )
   let aliases: ReadonlyMap<string, string> | undefined
-  let told:    ReadonlySet<string> | undefined
+  let told:    ReadonlyMap<string, DeclaredKind> | undefined
   return ref => {
     const referent = isConceptId( ref.trim() ) ? undefined : who( ref )
     if( referent ) return referent
     const kind = canonicalOf( aliases ??= readAliases( entities ), conceptIdOf( ref ) )
     if( entities.get( kind )?.type === CONCEPT_TYPE ) return kind
-    told ??= new Set( readDeclared( entities ).kinds.map( k => canonicalOf( aliases!, k.id ) ) )
-    return told.has( kind ) ? kind : undefined
+    return ( told ??= toldKinds( entities, aliases ) ).has( kind ) ? kind : undefined
   }
 }
 

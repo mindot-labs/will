@@ -35,9 +35,13 @@ export const POSITION_LEAN = 0.4
 
 const FOUND_AT = 'found-at:'
 
-/** The mark a belief that I answer for something carries: where I was when I found it. None where I hold no position. */
+/**
+ * The mark a belief that I answer for something carries: where I was when I
+ * found it. Found while I held no position, it was found nowhere in particular, and that is a
+ * mark too: it counts wherever I am, and still does once I find it again somewhere.
+ */
 export const foundHere = ( positions: readonly Position[] ): string[] =>
-  [ ...new Set( positions.map( p => `${ FOUND_AT }${ placeOf( p ) }` ) ) ]
+  positions.length === 0 ? [ FOUND_AT ] : [ ...new Set( positions.map( p => `${ FOUND_AT }${ placeOf( p ) }` ) ) ]
 
 /** One thing I answer for. */
 export interface Mine {
@@ -80,7 +84,7 @@ function answersFor( belief: Record<string, unknown> | undefined, here: Readonly
   const about = belief['about']
   if( !Array.isArray( about ) || about.length < 2 || about[ 0 ] !== SELF_ID ) return false
   const at = ( Array.isArray( belief['tags'] ) ? belief['tags'] as string[] : [] ).filter( t => t.startsWith( FOUND_AT ) )
-  return at.length === 0 || at.some( t => here.has( t ) )
+  return at.length === 0 || at.includes( FOUND_AT ) || at.some( t => here.has( t ) )
 }
 
 /**

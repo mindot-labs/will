@@ -794,9 +794,11 @@ in view, and the cycle that already wakes a goalless mind is where it draws on t
 as an episode: *I used to be the caretaker at the north house. I answered for …*. A change
 in what I answer for alone is not a departure. What I had found I answer for was found
 *there*: each such belief carries a mark of the place, stays exactly as it is, and counts
-only while I hold a position at that place. Going back, it counts again. A wake does the
+only while I hold a position at that place. Going back, it counts again. One found while I
+held no position was found nowhere in particular, and counts wherever I am. A wake does the
 same, since the artifact carries the position it was distilled under and never hands it on
-as one.
+as one. Only that one: the positions held before it are episodes, and an artifact carries
+no episodes, so what is left of them after a wake is what the mind came to believe there.
 
 **A host that says nothing has nothing declared.** On a resume and a wake the record is
 what that host gives then, so one that gives no world leaves none, and one that added to it

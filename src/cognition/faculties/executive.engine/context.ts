@@ -13,10 +13,9 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
-import { callsOf, canonicalOf, CONCEPT_TYPE, kindsOf, mindsOf, namesOf, readAliases, readHandles, readVouched, resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { callsOf, canonicalOf, CONCEPT_TYPE, kindsOf, mindsOf, namesOf, readAliases, readHandles, readVouched, resolverOf, resolveSubjects, toldKinds, type Resolver } from '#cognition/social.identity'
 import { aboutOf, sayAbout, type SignalReferent } from '#senses/about'
 import { leaning, placeHeld } from '#cognition/my.place'
-import { readDeclared } from '#cognition/world.description'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
@@ -436,10 +435,7 @@ function kindsHeld( state: ReadonlySimulationState ): NonNullable<ExecutiveConte
       if( name ) kinds.set( e.id, { keid: e.id, name, ...( minds === undefined ? {} : { minds } ) } )
     }
 
-  const declared = readDeclared( state.entities ).kinds
-  const aliases  = declared.length > 0 ? readAliases( state.entities ) : new Map<string, string>()
-  for( const { id, name, description, minds, relations } of declared ){
-    const keid  = canonicalOf( aliases, id )
+  for( const [ keid, { name, description, minds, relations } ] of toldKinds( state.entities ) ){
     const found = kinds.get( keid )
     const told  = { ...( description ? { description } : {} ), ...( relations?.length ? { relations } : {} ),
                     ...( minds !== undefined && found?.minds !== undefined && found.minds !== minds ? { minds } : {} ) }

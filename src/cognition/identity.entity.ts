@@ -261,9 +261,10 @@ export function readPersona( metadata: Record<string, unknown> | undefined ): st
   //
   // And never the environment beneath it, which is the place's and is composed anew:
   // left in, it would be there twice, and be carried to the next place as the mind's own.
-  const alone  = ( text: string ): string => text.split( /^## My Environment\s*$/m )[ 0 ]!.trim()
-  const header = prompt.indexOf('## Who I Am')
-  if( header !== -1 ) return alone( prompt.slice( header + '## Who I Am'.length ) )
+  const alone  = ( text: string ): string => text.split( /^## (?:My|Your) Environment\s*$/m )[ 0 ]!.trim()
+  // Either form of both headers: the earliest minds were composed in the second person.
+  const header = /## Who (?:I Am|You Are)/.exec( prompt )
+  if( header ) return alone( prompt.slice( header.index + header[ 0 ].length ) )
 
   if( prompt.startsWith( WILL_CORE_PREAMBLE ) )
     return alone( prompt.slice( WILL_CORE_PREAMBLE.length ).replace( /^\s*##\s*Who I Am\s*/, '') )

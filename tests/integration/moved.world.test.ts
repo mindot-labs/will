@@ -8,6 +8,7 @@
 // thing the mind remembers, and never what it thinks it still is.
 
 import { describe, it, expect, afterEach } from 'vitest'
+import { composeIdentityPrompt } from '#cognition/identity.entity'
 import { WillStem, type WillConfig } from '#stem/index'
 import { resetLogger, setLogger } from '#core/logger'
 import { clearInboundRecorder, clearInboundSource, RecordedInboundSource, setInboundRecorder, setInboundSource, type InboundRecord } from '#core/inbound.recorder'
@@ -128,6 +129,24 @@ describe('woken from its artifact', () => {
     await back.stop()
   }, 60_000 )
 
+  it('one written when where it was and who it is were one text brings only who it is', async () => {
+    const pma = await distilled()
+    pma.identity.prompt = composeIdentityPrompt('I am Mover.', NORTH.context! )
+    const m = await live( INN, {}, pma )
+    expect( m.identity()['persona'] ).toBe('I am Mover.')
+    expect( m.identity()['prompt'] ).not.toContain('hillside')
+    await m.stop()
+  }, 60_000 )
+
+  it('loaded twice into one mind, it left only once', async () => {
+    const pma = await distilled(), m = await live( INN, {}, pma )
+    await m.run( 3 )
+    m.stem.pauseWill( m.id ); m.stem.loadPMA( m.id, pma ); m.stem.resumeWill( m.id )
+    await m.run( 3 )
+    expect( m.memories() ).toEqual( [ WAS ] )
+    await m.stop()
+  }, 60_000 )
+
   it('one that may not be held is left out, and the mind wakes all the same', async () => {
     const pma = { ...await distilled(), positions: [ { as: 'x'.repeat( 500 ) } ] }
     const m = await live( INN, {}, pma )
@@ -139,6 +158,13 @@ describe('woken from its artifact', () => {
 } )
 
 describe('described while it runs', () => {
+  it('leaving the same place twice is two things to remember', async () => {
+    const m = await live( NORTH )
+    for( const next of [ INN, NORTH, INN ] ){ m.stem.describeWorld( m.id, next ); await m.run( 2 ) }
+    expect( m.memories().filter( w => w === WAS ) ).toHaveLength( 2 )
+    await m.stop()
+  }, 60_000 )
+
   it('at the next tick, merged, recorded, and the same when the record is replayed', async () => {
     const recorded: InboundRecord[] = []
     const after = async ( m: Awaited<ReturnType<typeof live>> ) => { await m.run( 4 ); const out = [ m.told(), m.identity()['prompt'], m.memories() ]; await m.stop(); return out }

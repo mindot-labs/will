@@ -92,6 +92,13 @@ describe('what is mine', () => {
     expect( mine( KEEPER, found('b', [ BED ] ) ) ).toEqual( [ 'b' ] )                                              // found before I had any place
   } )
 
+  it('what I found while I was nothing in particular counts wherever I am, and still does once found again somewhere', () => {
+    const nowhere = foundHere( [] )
+    for( const tags of [ nowhere, [ ...nowhere, ...here ] ] )
+      for( const position of [ KEEPER, { as: 'porter', where: 'the inn' }, null ] )
+        expect( mine( position, found('b', [ BED ], { tags } ) ), JSON.stringify( { tags, position } ) ).toEqual( [ 'b' ] )
+  } )
+
   it('is only what I hold, of me, for something', () => {
     for( const over of [ { relation: 'feeds' }, { lastUpdatedAt: undefined }, { about: [ 'agent-self' ] }, { about: [ INES, BED ] }, { about: undefined } ] )
       expect( mine( KEEPER, found('b', [ BED ], over ) ), JSON.stringify( over ) ).toEqual( [] )

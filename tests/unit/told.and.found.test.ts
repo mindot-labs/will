@@ -98,6 +98,8 @@ describe('a description is merged', () => {
   it('where it is, is never read as who it is', () => {
     for( const persona of [ undefined, 'I am Fern.' ] )
       expect( readPersona( { persona, prompt: composeIdentityPrompt('I am Fern.', 'A hill.') } ) ).toBe('I am Fern.')
+    // As the earliest minds were composed, in the second person.
+    expect( readPersona( { prompt: 'You are a mind.\n\n## Who You Are\nI am Fern.\n\n## Your Environment\nA hill.' } ) ).toBe('I am Fern.')
   } )
 
   it('a kind it was told of can be meant by its word before anything is known of it', () => {
@@ -233,7 +235,7 @@ describe.each( WORLDS )( 'described: the $id', world => {
     expect( m.view().differs ).toContainEqual( expect.objectContaining( { of: expect.objectContaining( { name: wrong.kind } ), on: 'minds', told: false, found: true } ) )
   } )
 
-  it('its place changes while it runs, and what it was is remembered, once', async () => {
+  it('its place changes while it runs, and what it was is remembered', async () => {
     const m = drop( world )
     await m.step( 2 )
     m.says( world.next )
@@ -246,7 +248,7 @@ describe.each( WORLDS )( 'described: the $id', world => {
     expect( episodes() ).toEqual( [ world.memory ] )
     expect( m.held().filter( b => /used to be/.test( b.statement ) ) ).toEqual( [] )
 
-    m.cognition.episodicConsolidator.remember( world.memory ); await m.step( 2 )
+    m.cognition.episodicConsolidator.remember( world.memory, { once: true } ); await m.step( 2 )
     expect( episodes() ).toEqual( [ world.memory ] )
   } )
 

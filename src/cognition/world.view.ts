@@ -17,7 +17,7 @@
 
 import type { ReadonlySimulationState } from '#core/types'
 import { whatIsMine } from '#cognition/my.place'
-import { canonicalOf, CONCEPT_TYPE, DOSSIER_TYPE, isConceptId, isReferentId, readAliases, readHandles, readVouched, type Vouched } from '#cognition/social.identity'
+import { canonicalOf, CONCEPT_TYPE, DOSSIER_TYPE, isConceptId, isReferentId, readAliases, readHandles, readVouched, toldKinds, type Vouched } from '#cognition/social.identity'
 import { readDeclared, type DeclaredKind, type DeclaredWorld } from '#cognition/world.description'
 import { kindHeldIn } from '#faculties/semantic.engine/types'
 
@@ -77,6 +77,9 @@ export interface WorldView {
   differs:    Difference[]
 }
 
+/** A host reads this of a mind that may have been written by an older build: what is not a list is an empty one. */
+const listed = <T>( v: unknown ): T[] => Array.isArray( v ) ? v as T[] : []
+
 /** What the mind was told of its world, what it found, and where they differ. */
 export function viewWorld( { entities }: Pick<ReadonlySimulationState, 'entities'> ): WorldView {
   const told    = readDeclared( entities )
@@ -86,8 +89,8 @@ export function viewWorld( { entities }: Pick<ReadonlySimulationState, 'entities
 
   // ── By name ───────────────────────────────────────────────────
   const concepts = new Map( of( CONCEPT_TYPE ).map( c => [ c.id, c as { name?: string; minds?: boolean } ] ) )
-  const declared = new Map( told.kinds.map( k => [ canonicalOf( aliases, k.id ), k ] ) )
-  const dossiers = new Map( of( DOSSIER_TYPE ).map( d => [ d['keid'] as string, d ] ) )
+  const declared = toldKinds( entities, aliases )
+  const dossiers = new Map( of( DOSSIER_TYPE ).filter( d => typeof d['keid'] === 'string').map( d => [ d['keid'] as string, d ] ) )
 
   // Every id the world knows each by (`addressesOf`, for all of them at once).
   const addresses = new Map<string, string[]>()
@@ -109,7 +112,7 @@ export function viewWorld( { entities }: Pick<ReadonlySimulationState, 'entities
   // Without `lastUpdatedAt` it is a copy on its way to being held (semantic.engine/integrator).
   const beliefs = of('belief').filter( b => b['lastUpdatedAt'] !== undefined )
     .map( b => ( { belief: b.id, statement: b['statement'] as string, confidence: b['confidence'] as number,
-                   about: ( b['about'] as string[] | undefined ) ?? [], relation: b['relation'] as string | undefined } ) )
+                   about: listed<string>( b['about'] ), relation: b['relation'] as string | undefined } ) )
     .sort( ( a, b ) => b.confidence - a.confidence || ( a.belief < b.belief ? -1 : 1 ) )
 
   const found     = new Map<string, Found[]>()
@@ -133,7 +136,7 @@ export function viewWorld( { entities }: Pick<ReadonlySimulationState, 'entities
 
   const things = [ ...dossiers ].map( ( [ keid, d ] ): ThingView => {
     const toldIs = [ ...new Set( readVouched( d ).flatMap( ( v: Vouched ) => v.is ? [ canonicalOf( aliases, v.is ) ] : [] ) ) ]
-    const is     = ( ( d['is'] as Array<{ concept: string; confidence: number }> | undefined ) ?? [] )
+    const is     = listed<{ concept: string; confidence: number }>( d['is'] )
       .map( k => ( { ...named( k.concept ), confidence: k.confidence } ) )
     if( toldIs.length > 0 && is.length > 0 && !is.some( k => toldIs.includes( k.id ) ) )
       differs.push( { of: named( keid ), on: 'kind', told: toldIs.map( named ), found: is } )

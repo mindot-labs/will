@@ -941,7 +941,8 @@ export class PMALoader {
 
     // ── 1a. Where it was ──────────────────────────────────────
     // The host here has already said what the mind is now, or said nothing (assembleMind).
-    leave( pma.positions ?? [], readDeclared( held ).positions, words => cognition.episodicConsolidator.remember( words ) )
+    // Once: the same artifact may be loaded into the same mind twice, and it left only once.
+    leave( pma.positions ?? [], readDeclared( held ).positions, words => cognition.episodicConsolidator.remember( words, { once: true } ) )
 
     // ── 1b. Persona (learned self-tuning from the metacognition cycle) ──
     // Restored as entities — the wired path — so the accreted persona-prior +

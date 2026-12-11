@@ -170,7 +170,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
   private          _ticksSinceSync = 0
 
   /** What is to be remembered outright at the next tick (`remember`). */
-  private _outright: string[] = []
+  private _outright: Array<{ words: string; once: boolean }> = []
 
   private _affectValence: number = 0
   private _affectArousal: number = 0.3
@@ -218,9 +218,9 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
   /**
    * Remember something that never passed through working memory, in the mind's own words:
    * that it is no longer what it was somewhere (ONTOLOGY §4.6). Kept at the next tick, and
-   * once, however often it is said.
+   * every time it is said, unless `once`: then not where it is already remembered.
    */
-  remember( words: string ): void { this._outright.push( words ) }
+  remember( words: string, o: { once?: boolean } = {} ): void { this._outright.push( { words, once: o.once ?? false } ) }
 
   // ── Engine interface ─────────────────────────────────────
 
@@ -317,8 +317,8 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
       consolidated++
     }
 
-    for( const words of this._outright.splice( 0 ) )
-      if( !this._store.some( ep => ep.content === words ) )
+    for( const { words, once } of this._outright.splice( 0 ) )
+      if( !once || !this._store.some( ep => ep.content === words ) )
         keep( {
           id: `episodic-${tick}-${consolidated}`, timestamp: tick, content: words,
           emotionalTags: { ...currentEmotions }, affectiveContext: { ...affectiveContext },

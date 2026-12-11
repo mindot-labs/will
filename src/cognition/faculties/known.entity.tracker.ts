@@ -53,12 +53,12 @@ import { kindHeldIn } from '#faculties/semantic.engine/types'
 import type { KnownEntityUpdate } from '#faculties/executive.engine/types'
 import { TERMINAL_STATUSES } from '#faculties/planning.engine/types'
 import {
-  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, readVouched, kindsOf, mindsOf,
+  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, readVouched, kindsOf, mindsOf, toldKinds,
   beingWord, conceptIdOf, oneLine, CONCEPT_TYPE, MINDS_EVIDENCE,
   type Concept, type Handle, type MindsBy, type Vouched,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
-import { readDeclared, type DeclaredKind } from '#cognition/world.description'
+import type { DeclaredKind } from '#cognition/world.description'
 
 export interface KnownEntityTrackerConfig {
   /** How fast familiarity rises per encounter (saturating toward 1). Channel A: openness. */
@@ -352,7 +352,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     }
 
     this._heldTo    = this._readHeldTo( state )
-    this._toldKinds = new Map( readDeclared( state.entities ).kinds.map( k => [ canonicalOf( this._aliases, k.id ), k ] ) )
+    this._toldKinds = toldKinds( state.entities, this._aliases )
 
     // Familiarity fades a little each tick — absence dims the sense of an entity.
     for( const d of this._dossiers.values() )

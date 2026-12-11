@@ -16,6 +16,7 @@ import { PMADistiller, PMALoader, type PMASnapshot } from '../../pma'
 import { PMAEvalHarness, type ReconstructionFidelityReport } from '../../pma/eval'
 import { validateWillIdentity } from '../guards/identity.guard'
 import { validateWorld } from '../guards/world.guard'
+import { readPersona } from '#cognition/identity.entity'
 import { positionsIn } from '#cognition/world.description'
 import { logger } from '#core/logger'
 import type { WillInstance } from '#stem/index'
@@ -38,7 +39,8 @@ export class PMAController {
     // or tampered PMA must not inject a collapsed / colliding / injected self on
     // reload, the same way creation guards the operator-supplied identity.
     const guard = validateWillIdentity({ source: 'artifact', identity: {
-      prompt: pma.identity.prompt,
+      // The persona alone, first: the guard strips the headers that tell it from the place.
+      prompt: readPersona( { prompt: pma.identity.prompt } ),
       values: pma.identity.values,
       traits: pma.identity.traits,
       style:  pma.identity.style,

@@ -19,6 +19,8 @@
  * Part of Shard 3 (Executive Layer) — runs asynchronously outside tick cycle.
  */
 
+import { foundHere } from '#cognition/my.place'
+import { readDeclared } from '#cognition/world.description'
 import { logger } from '#core/logger'
 import type { ReadonlySimulationState } from '#core/types'
 import { wallClock } from '#core/wall.clock'
@@ -705,6 +707,8 @@ export class ExecutiveFacet {
         newBeliefs,
         // promoted for SemanticIntegrator (facts learned about others → beliefs about them)
         knownEntityUpdates,
+        // Where it was when it looked, which is where it found whatever it found.
+        here:             foundHere( readDeclared( currentState.entities ).positions ),
         contextId:        report.contextId,
         tick:             currentState.tick
       }

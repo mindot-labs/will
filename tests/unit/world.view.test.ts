@@ -9,7 +9,7 @@
 import { describe, it, expect } from 'vitest'
 import { DefaultStateManager } from '#core/state.manager'
 import { declareWorld } from '#cognition/declared.world'
-import { conceptIdOf, type Concept } from '#cognition/social.identity'
+import { conceptIdOf, toldKinds, type Concept } from '#cognition/social.identity'
 import { viewWorld } from '#cognition/world.view'
 import type { WorldDescription } from '#cognition/world.description'
 import type { EntityInput } from '#core/types'
@@ -81,6 +81,19 @@ describe('what the mind makes of its world', () => {
     expect( held( { kinds: [ { name: 'valve', minds: false } ] }, both ).view().differs ).toEqual( [] )
     expect( held( { kinds: [ { name: 'valve', minds: false } ] }, kind('valve'), valve( { minds: true, mindsBy: 'kind' } ) ).view().differs ).toEqual( [] )
     expect( held( { kinds: [ { name: 'valve', description: 'opens at six' } ] }, belief('b', 'never opens at six', [ co('valve') ] ) ).view().differs ).toEqual( [] )
+  } )
+
+  it('two kinds it holds as one are still both as they were told', () => {
+    const { sm, view } = held( { kinds: [ { name: 'valve', minds: false, description: 'opens at six', relations: [ { name: 'feeds', to: 'bed' } ] }, { name: 'tap', description: 'in the kitchen', relations: [ { name: 'drips on', to: 'floor' } ] } ] },
+      kind('valve'), alias( co('tap'), co('valve') ) )
+    const both = { minds: false, description: 'opens at six; in the kitchen', relations: [ { name: 'feeds', to: 'bed' }, { name: 'drips on', to: 'floor' } ] }
+    expect( view().kinds ).toEqual( [ { id: co('valve'), name: 'valve', told: both, found: [] } ] )
+    expect( [ ...toldKinds( sm.snapshot().entities as never ).values() ] ).toEqual( [ { id: co('valve'), name: 'valve', ...both } ] )
+  } )
+
+  it('is read of a mind an older build wrote, whatever it left there', () => {
+    const { view } = held( {}, { id: 'ke-x', type: 'known-entity', metadata: {} }, valve( { is: 'valve' } ), belief('b1', 'drips', VALVE as never ) )
+    expect( view().things.map( t => [ t.id, t.is ] ) ).toEqual( [ [ VALVE, [] ] ] )
   } )
 
   it('is a copy: nothing done to it reaches the mind', () => {
