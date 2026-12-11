@@ -26,7 +26,7 @@ import { CONVERSATION_OUTPUT_FORMAT } from '#senses/audition.engine/engine'
 import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 import { AttachmentEvaluator } from '#faculties/attachment.evaluator'
 import { composeOutput } from '#cognition/cache/composition'
-import { conceptIdOf, mintReferentId, resolveKeid, resolverOf, resolveSubjects } from '#cognition/social.identity'
+import { conceptIdOf, mintReferentId, resolveKeid, resolverOf, subjectResolverOf, resolveSubjects } from '#cognition/social.identity'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import type { ReadonlySimulationState, EntityInput } from '#core/types'
 import { DefaultStateManager } from '#core/state.manager'
@@ -394,6 +394,15 @@ describe('who a reference means', () => {
     expect( resolveKeid( state().entities, ref ) ).toBe( who )
   } )
 
+  it('a word that is somebody\'s name and a kind means them; any other word for a kind means the kind, and nobody to act on', () => {
+    const TAP = conceptIdOf('tap'), COCK = conceptIdOf('stopcock')
+    const kind = ( id: string, name: string ) => ( { id, type: 'concept', metadata: { name } } )
+    const { entities } = knowing( ...BOTH, kind( conceptIdOf('mara'), 'mara'), kind( COCK, 'stopcock'), alias( TAP, COCK ) )
+    const words = [ 'Mara', 'Stopcock', 'tap', TAP, 'plumber' ]
+    expect( words.map( subjectResolverOf( entities ) ) ).toEqual( [ MARA, COCK, COCK, COCK, undefined ] )
+    expect( words.map( resolverOf( entities ) ) ).toEqual( [ MARA, undefined, undefined, undefined, undefined ] )
+  } )
+
   it('the two ways to ask agree, and a list keeps each someone once', () => {
     const who = resolverOf( state().entities )
     expect( resolveSubjects( [ 'Mara', 'web:42', 'Wren', 'agent-self', 7, '' ], who ) ).toEqual( [ MARA, 'Wren' ] )
@@ -613,6 +622,17 @@ describe('how one stands to another is a belief like any other', () => {
   it('a sentence joined by `is` never says what something is: the words may say it is not', async () => {
     const si = await held( [ told('is not a doctor, whatever they say', { about: [ 'Mara', 'Tomas' ], relation: 'is' } ) ] )
     expect( si.getBeliefs().map( b => [ b.statement, b.relation ] ) ).toEqual( [ [ 'is not a doctor, whatever they say', undefined ] ] )
+  } )
+
+  it('two words found to be one kind are one, and so is what was known under both', async () => {
+    const TAP = conceptIdOf('tap'), COCK = conceptIdOf('stopcock')
+    const kind = ( id: string, name: string ) => ( { id, type: 'concept', metadata: { name } } )
+    const si = await held( [ { knownEntityUpdates: [ { keid: 'Mara', is: [ 'tap', 'stopcock' ] }, { keid: 'tap', learned: [ 'stick' ] }, { keid: 'stopcock', learned: [ 'stick' ] } ] } ],
+      knowing( ...BOTH, kind( TAP, 'tap'), kind( COCK, 'stopcock') ) )
+    expect( si.getBeliefs() ).toHaveLength( 4 )
+    await si.react( 1000 as never, 150 as never, knowing( ...BOTH, kind( COCK, 'stopcock'), alias( TAP, COCK ) ), ctx )
+    expect( si.getBeliefs().map( b => [ b.relation, b.about ] ) ).toEqual( expect.arrayContaining( [ [ 'is', [ MARA, COCK ] ], [ undefined, [ COCK ] ] ] ) )
+    expect( si.getBeliefs() ).toHaveLength( 2 )
   } )
 
   it('nothing is of itself', async () => {
