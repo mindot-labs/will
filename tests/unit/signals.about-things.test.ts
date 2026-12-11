@@ -15,6 +15,7 @@ import { KnownEntityTracker, type KnownEntity } from '#faculties/known.entity.tr
 import { SocialPerception } from '#faculties/social.perception'
 import { asAbout, aboutOf, sayAbout, type SignalReferent } from '#senses/about'
 import { calledOf, conceptIdOf, mindsOf, mintReferentId, resolveKeid } from '#cognition/social.identity'
+import { rankKnownEntities } from '#faculties/executive.engine/context'
 import { isOfKind, IS } from '#faculties/semantic.engine/types'
 import { AffordanceSynthesizer } from '#agency/engines/affordance.synthesizer'
 import { externalSchemas, INNATE_SCHEMAS, SchemaRepertoire } from '#agency/index'
@@ -229,6 +230,7 @@ function tracking( saved: EntityInput[] = [] ){
       payload: { domain: 'audition', sourceEntityId: from, raw: { ...( name ? { speakerName: name } : {} ), ...raw }, ...( about ? { about } : {} ) } } as never ),
     hold:   ( ref: string, kind: string ) => sm.applyCommands( { set: [ { id: `is-${ ref }-${ kind }`, type: 'belief',
       metadata: { statement: isOfKind( kind ), category: 'world_fact', about: [ mintReferentId( ref ), conceptIdOf( kind ) ], relation: IS, confidence: 0.7, lastUpdatedAt: at } } ] } ),
+    drop:   ( ref: string, kind: string ) => sm.applyCommands( { delete: [ `is-${ ref }-${ kind }` ] } ),
     know:   ( ref: string, statement: string ) => sm.applyCommands( { set: [ { id: `b-${ ref }-${ statement }`, type: 'belief',
       metadata: { statement, category: 'world_fact', about: [ mintReferentId( ref ) ], confidence: 0.7, lastUpdatedAt: at } } ] } ),
     ticks:  async ( n = 1 ) => {
@@ -287,6 +289,8 @@ describe('meeting things', () => {
 
     t.tell( { keid: 'erp:D-1', is: [ 'courier' ] }, { keid: 'courier', minds: true } ); t.hold('erp:D-1', 'courier'); await t.ticks( 2 )
     expect( t.of('erp:D-1') ).toMatchObject( { minds: true, mindsBy: 'kind' } )
+    t.drop('erp:D-1', 'courier'); await t.ticks( 2 )                  // and not settled again, however often it was named
+    expect( [ t.of('erp:D-1').minds, t.of('erp:D-1').mindsBy ] ).toEqual( [ undefined, undefined ] )
   } )
 
   it('what it has said of a kind outlives the last thing of it', async () => {
@@ -439,6 +443,27 @@ describe('what is kept, and what is let go', () => {
     expect( t.of('erp:D-1') ).toBeUndefined()
   } )
 
+  it('one that stands in the world is kept while it does, with nothing of the mind\'s own about it', async () => {
+    const t = tracking( [ { id: 'erp:D-1', type: 'delivery', metadata: {} } ] )
+    t.signal( [ D( 1 ), D( 2 ) ] ); await t.ticks( 200 )
+    expect( [ 'erp:D-1', 'erp:D-2' ].map( r => !!t.of( r ) ) ).toEqual( [ true, false ] )
+    t.sm.applyCommands( { delete: [ 'erp:D-1' ] } ); await t.ticks( PASSED )
+    expect( t.of('erp:D-1') ).toBeUndefined()
+  } )
+
+  it('one that has spoken is not one that only passed, though it has no name', async () => {
+    const t = tracking()
+    t.signal( [ { id: 'erp:X-1' }, { id: 'erp:X-2' } ] ); t.hear('erp:X-1'); await t.ticks( 2 )
+    expect( t.saved('known-entity').filter( d => d.vouched ).map( d => [ d.vouched[ 0 ].id, d.unremarked ] ) ).toEqual( [ [ 'erp:X-1', undefined ], [ 'erp:X-2', true ] ] )
+  } )
+
+  it('what only passed comes after everyone else, however lately it did', () => {
+    const sm = new DefaultStateManager()
+    sm.applyCommands( { set: ( [ [ 'ke:1', 90, true ], [ 'ke:2', 10, false ], [ 'ke:3', 20, false ], [ 'ke:4', 95, true ] ] as const ).map( ( [ keid, lastSeenTick, unremarked ] ) =>
+      ( { id: `ke-${ keid }`, type: 'known-entity', metadata: { keid, lastSeenTick, ...( unremarked ? { unremarked } : {} ) } } ) ) } )
+    expect( rankKnownEntities( { ...sm.snapshot(), tick: 100 } as never ).map( k => k.keid ) ).toEqual( [ 'ke:3', 'ke:2', 'ke:4', 'ke:1' ] )
+  } )
+
   it('an address the mind joined to it is remembered past it, or it would have to find that out twice', async () => {
     const t = tracking()
     t.signal( [ D( 1 ), D( 2 ) ] ); await t.ticks()
@@ -514,7 +539,7 @@ describe('an ability made for kinds of thing', () => {
     expect( ( await offered( [ told('ke:1', 'delivery', { vouched: [ { id: 'erp:D-9', is: 'co:delivery' } ] } ) ], [ 'delivery' ] ) )[ 0 ]!.parameters ).toEqual( { targetEntityName: 'erp:D-9' } )
   } )
 
-  it('keeps its kinds through a restart, and says when they can do nothing', () => {
+  it('has each kind once and on one line, and says when they can do nothing', () => {
     const [ schema ] = externalSchemas( [ { name: 'expedite', binds: 'something', of: [ 'delivery', ' delivery ', '', 'seed\ntray' ] } ] )
     expect( schema!.of ).toEqual( [ 'delivery', 'seed tray' ] )
     const warned: string[] = []

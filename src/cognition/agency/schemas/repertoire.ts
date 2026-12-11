@@ -398,6 +398,5 @@ function readSchema( m: Record<string, unknown> | undefined ): MotorSchema | und
     description:   typeof meta['description'] === 'string' ? meta['description'] as string : undefined,
     tags:          Array.isArray( meta['tags'] ) ? meta['tags'] as string[] : undefined,
     ...( Array.isArray( meta['requires'] ) && meta['requires'].length ? { requires: meta['requires'] as string[] } : {} ),
-    ...( Array.isArray( meta['of'] ) && meta['of'].length ? { of: meta['of'] as string[] } : {} ),
   }
 }
