@@ -521,10 +521,10 @@ export class PMADistiller {
     const kinds: PMAKind[] = []
     for( const entity of state.entities.values() ){
       if( entity.type !== CONCEPT_TYPE ) continue
-      const { name, minds, mindsBy } = ( entity.metadata ?? {} ) as Partial<Concept>
+      const { name, minds } = ( entity.metadata ?? {} ) as Partial<Concept>
       if( !name ) continue
       const aliases = [ ...table.keys() ].filter( a => canonicalOf( table, a ) === entity.id ).sort()
-      kinds.push({ id: entity.id, name, ...( mindsBy ? { minds, mindsBy } : {} ), ...( aliases.length > 0 ? { aliases } : {} ) })
+      kinds.push({ id: entity.id, name, ...( minds === undefined ? {} : { minds } ), ...( aliases.length > 0 ? { aliases } : {} ) })
     }
     return kinds.sort( ( a, b ) => a.id < b.id ? -1 : 1 )
   }

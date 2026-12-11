@@ -31,20 +31,13 @@ import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import type { ReadonlySimulationState, EntityInput } from '#core/types'
 import { DefaultStateManager } from '#core/state.manager'
 import { createContext } from '#core/utils'
-import { setCompletionSource, clearCompletionSource, type LLMCompletionRecord } from '#core/completion.recorder'
-import { assembleMind } from '#stem/mind'
+import { clearCompletionSource } from '#core/completion.recorder'
+import { alias, entryOf, section, someone, wholeMind as wholeMindOf } from './helpers/whole.mind'
 
 const ctx  = createContext('sim', 'run', 42 )
 const MARA = mintReferentId('web:42'), TOMAS = mintReferentId('web:77')
 
 // ── A mind that knows people ──────────────────────────────────
-
-const someone = ( keid: string, over: Record<string, unknown> = {} ): EntityInput => ( {
-  id: `ke-${ keid }`, type: 'known-entity',
-  metadata: { keid, minds: true, familiarity: 0.6, encounterCount: 4, firstSeenTick: 0, lastSeenTick: 1, resolutionConfidence: 0.6, valence: 0, reliability: 0.5, ...over },
-} )
-const alias = ( address: string, keid: string ): EntityInput =>
-  ( { id: `kea-${ address }`, type: 'known-entity-alias', metadata: { aliasKeid: address, canonicalKeid: keid } } )
 
 const BOTH = [
   someone( MARA,  { name: 'Mara',  lastSeenTick: 2, handles: [ { keid: 'web:dm:42', private: true, lastSeenTick: 1 } ] } ), alias('web:42', MARA ),
@@ -75,43 +68,8 @@ async function shown( state: ReadonlySimulationState, beliefs: Belief[], o: { at
   return { context, prompt, people: section( prompt, 'Who and What I Know'), beliefs: section( prompt, 'My Beliefs'), back: section( prompt, 'Brought Back') }
 }
 
-const section = ( prompt: string, name: string ): string => {
-  const at = prompt.search( new RegExp( `^## ${ name }\\b`, 'm') )
-  return at < 0 ? '' : prompt.slice( at ).split( /\n\n(?=## )/ )[0]!
-}
-/** One person's entry: their line and what is under it. */
-const entryOf = ( people: string, name: string ): string =>
-  people.split( /\n(?=- )/ ).find( e => e.startsWith(`- ${ name }`) ) ?? ''
-
-/** A whole assembled mind, its model answering as `answers` says; `seen` is every prompt it was given. */
-function wholeMind( id: string, answers: ( asked: string ) => Partial<ExecutiveOutputFull>, entities: EntityInput[] = BOTH ){
-  const seen: string[] = []
-  setCompletionSource( id, { nextCompletion: ( tick, systemPrompt, userMessage ) => {
-    seen.push( userMessage )
-    const { newBeliefs, knownEntityUpdates } = answers( userMessage )
-    const reasoning = [ 'I take stock of what I know.',
-      newBeliefs         ? `[BELIEFS]\n${ JSON.stringify( { newBeliefs } ) }\n[/BELIEFS]` : '',
-      knownEntityUpdates ? `[KNOWN_ENTITIES]\n${ JSON.stringify( { knownEntityUpdates } ) }\n[/KNOWN_ENTITIES]` : '' ].join('\n')
-    return { tick, systemPrompt, userMessage, inputTok: 0, outputTok: 0,
-      text: JSON.stringify( { actions: [ { type: 'wait', reasoning: 'r', expectedOutcome: 'o' } ], reasoning, confidence: 0.6 } ) } as LLMCompletionRecord
-  } } )
-  const mind = assembleMind( id, {
-    id, name: 'M', profile: null, identity: { prompt: 'probe', values: [ 'x' ], traits: {}, style: 'x' },
-    anatomy: 'mind', persistentMemory: false, snapshotInterval: 999_999, tickIntervalMs: 0,
-    randomSeed: 1, executiveInterval: 2, testMode: true, clock: { fixedDeltaMs: 1000, startTime: 0 },
-  } )
-  mind.simulation.stateManager.applyCommands( { set: entities } )
-  const talk = async ( content: string, over: Partial<FocusSection> = {} ) => {
-    const { handle } = mind.cognition.executiveEngine.spawnFacet('conversation')
-    handle!.setFocus( { title: 'Active Conversation', function: 'conversation', content, ...over } )
-    await handle!.report( { type: 'message', payload: { content } } as never )
-    return handle!
-  }
-  /** The executive's latest view. A whole mind asks its model for smaller things too. */
-  const executive = () => seen.findLast( p => p.includes('## My Beliefs') && !/^## Current Focus — (Active Conversation|Deliberation)/m.test( p ) )!
-  const facet     = ( content: string ) => seen.find( p => p.includes('## My Beliefs') && p.includes( content ) )!
-  return { ...mind, seen, talk, executive, facet, held: () => mind.cognition.semanticIntegrator.getBeliefs() }
-}
+/** The same, knowing them both. */
+const wholeMind = ( id: string, answers: Parameters<typeof wholeMindOf>[1], entities = BOTH ) => wholeMindOf( id, answers, entities )
 const MINDS = [ 'subj-facet', 'subj-master', 'subj-both', 'subj-outreach' ]
 afterEach( () => MINDS.forEach( clearCompletionSource ) )
 
@@ -298,6 +256,14 @@ describe('what is shown, and what is only counted', () => {
     expect( beliefs ).toContain('Wren: grows orchids')
     expect( beliefs ).toContain('someone or something: is left-handed')
     expect( beliefs ).toContain('someone or something (web:5): hums')
+  } )
+
+  it('names a thing whose name begins with a word any sentence may hold', async () => {
+    const thing = ( address: string, name: string ) => someone( mintReferentId( address ), { name, minds: false } )
+    const held  = [ belief('jams the pump', { about: [ mintReferentId('t:1'), mintReferentId('t:2') ] } ), belief('is by the main valve', { about: [ mintReferentId('t:1'), mintReferentId('t:2') ] } ) ]
+    const { people } = await shown( knowing( thing('t:1', 'the main valve'), thing('t:2', 'the pump house') ), held )
+    expect( entryOf( people, 'the pump house') ).toContain('- the main valve: jams the pump (')
+    expect( entryOf( people, 'the pump house') ).toContain('- is by the main valve (')
   } )
 
   it('a focus that is not aware of beliefs sees the people without what I believe of them', async () => {

@@ -71,12 +71,10 @@ export const CONCEPT_TYPE   = 'concept'
 
 /** A KIND of thing the mind knows, by its own word for it (ONTOLOGY §4.2). Its id is its entity's id. */
 export interface Concept {
-  id:       string
-  name:     string
-  /** Whether those of this kind are someone (true) or something (false). Absent: not settled. */
-  minds?:   boolean
-  /** The mind said so, or everything it has placed of this kind agrees. */
-  mindsBy?: 'verdict' | 'members'
+  id:     string
+  name:   string
+  /** Whether those of this kind are someone (true) or something (false), as the mind said. Absent: it has not. */
+  minds?: boolean
 }
 
 /**

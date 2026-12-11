@@ -165,7 +165,7 @@ function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, of?: string
     const p = known.get( id )
     if( !p && isConceptId( id ) ) return undefined   // a kind on its way; the words say which
     const name = p?.name ?? ( p || /^\S*:\S+$/.test( id ) ? undefined : id )
-    if( name ) return names( b.statement, name ) ? undefined : name
+    if( name ) return names( b.statement, calledBy( p ?? { name } ) ) ? undefined : name
     const at = p ? p.handles?.[ 0 ]?.keid : id.startsWith('ke:') ? undefined : id
     return `${ beingWord( p?.minds ) }${ at ? ` (${ at })` : '' }`
   }
@@ -185,11 +185,21 @@ function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, of?: string
 const words = ( s: string ): string[] =>
   ( s.normalize('NFKC').toLowerCase().match( /[\p{L}\p{N}]+(?:['’.:-][\p{L}\p{N}]+)*/gu ) ?? [] ).map( w => w.replaceAll( '’', "'" ) )
 
-/** Whether a sentence names someone, by all of their name or the first word of it. */
-function names( statement: string, name: string ): boolean {
+/**
+ * What one goes by in a sentence: all of their name, and for someone the first word of it
+ * where it is written as a name. Of *the main valve* that word is *the*, and every sentence
+ * with a *the* in it was taken to have named the valve already.
+ */
+function calledBy( p: Pick<Named, 'name' | 'minds'> | undefined ): string[] {
+  const [ first, ...rest ] = p?.name?.trim().split( /\s+/ ) ?? []
+  if( !first ) return []
+  return [ [ first, ...rest ].join(' '), ...( rest.length > 0 && p!.minds && /^\p{Lu}/u.test( first ) ? [ first ] : [] ) ]
+}
+
+/** Whether a sentence names someone or something, by any of what they go by. */
+function names( statement: string, called: string[] ): boolean {
   const said = ` ${ words( statement ).map( w => w.replace( /'s$/, '') ).join(' ') } `
-  const full = words( name )
-  return full.length > 0 && ( said.includes(` ${ full.join(' ') } `) || said.includes(` ${ full[ 0 ] } `) )
+  return called.some( c => { const full = words( c ).join(' '); return full.length > 0 && said.includes(` ${ full } `) } )
 }
 
 /**
@@ -202,7 +212,8 @@ function names( statement: string, name: string ): boolean {
  */
 function saysOf( b: Shown, known: ReadonlyMap<string, Named> ): string {
   const said = wordingOf( b.statement )
-  const name = wordingOf( ( b.about?.length === 1 && known.get( b.about[ 0 ]! )?.name ) || '')
-  const lead = [ name, name.split(' ')[ 0 ]! ].find( n => n && said.startsWith(`${ n } `) )
+  const lead = b.about?.length === 1
+    ? calledBy( known.get( b.about[ 0 ]! ) ).map( wordingOf ).find( n => n && said.startsWith(`${ n } `) )
+    : undefined
   return identityOf( b as Belief, lead ? said.slice( lead.length + 1 ) : said )
 }

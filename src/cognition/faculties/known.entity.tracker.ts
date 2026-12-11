@@ -379,7 +379,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       // About a kind, and not about anything of it. Somebody who goes by the word comes first.
       const kind = this._known( u.keid ) ? undefined : this._kindCalled( u.keid )
       if( kind ){
-        if( typeof u.minds === 'boolean'){ kind.minds = u.minds; kind.mindsBy = 'verdict' }
+        if( typeof u.minds === 'boolean') kind.minds = u.minds
         if( typeof u.sameAs === 'string' && !this._known( u.sameAs ) ) this._fuseKinds( kind, u.sameAs, commands )
         continue
       }
@@ -521,7 +521,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
     for( const c of this._concepts.values() )
       commands.set!.push({ id: c.id, type: CONCEPT_TYPE,
-        metadata: { name: c.name, ...( c.mindsBy ? { minds: c.minds, mindsBy: c.mindsBy } : {} ) } })
+        metadata: { name: c.name, ...( c.minds === undefined ? {} : { minds: c.minds } ) } })
 
     commands.metrics!.push([ 'known_entity.tracked', this._dossiers.size ])
 
@@ -672,7 +672,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     if( !word.trim() || id === canon.id ) return
     const alias = this._concepts.get( id )
     if( alias ){
-      if( alias.mindsBy === 'verdict' && canon.mindsBy !== 'verdict'){ canon.minds = alias.minds; canon.mindsBy = 'verdict' }
+      canon.minds ??= alias.minds
       this._concepts.delete( id )
       commands.delete!.push( id )
     }
@@ -681,27 +681,13 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   }
 
   /**
-   * Whether each kind, and then each referent nothing stronger has spoken for, is
-   * someone or something.
+   * Whether each referent nothing stronger has spoken for is someone or something, as the
+   * surest of its kinds that the mind has said it of.
    *
-   * A kind is what the mind said it is, else what everything it has placed of that kind
-   * agrees on — by a verdict or a voice only. What was itself placed by its kind has no
-   * say in it, or a kind and its members would hold each other up.
+   * Only from the kind to the thing. That the one helper it has met is someone does not
+   * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
    */
   private _settleMinds(): void {
-    const placed = new Map<string, Set<boolean>>()
-    for( const d of this._dossiers.values() )
-      if( weightOf( d.mindsBy ) > weightOf('kind') )
-        for( const { concept } of d.is ?? [] )
-          placed.set( concept, ( placed.get( concept ) ?? new Set() ).add( d.minds! ) )
-
-    for( const c of this._concepts.values() ){
-      if( c.mindsBy === 'verdict') continue
-      const says = placed.get( c.id )
-      if( says?.size === 1 ){ c.minds = [ ...says ][ 0 ]; c.mindsBy = 'members' }
-      else { delete c.minds; delete c.mindsBy }
-    }
-
     for( const d of this._dossiers.values() ){
       if( weightOf( d.mindsBy ) > weightOf('kind') ) continue
       const says = d.is?.map( k => this._concepts.get( k.concept )?.minds ).find( m => m !== undefined )
@@ -843,8 +829,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
     for( const entity of state.entities.values() ){
       if( entity.type === CONCEPT_TYPE ){
-        const { name, minds, mindsBy } = ( entity.metadata ?? {} ) as Partial<Concept>
-        if( name ) this._concepts.set( entity.id, { id: entity.id, name, ...( mindsBy ? { minds, mindsBy } : {} ) })
+        const { name, minds } = ( entity.metadata ?? {} ) as Partial<Concept>
+        if( name ) this._concepts.set( entity.id, { id: entity.id, name, ...( minds === undefined ? {} : { minds } ) })
         continue
       }
       if( entity.type !== 'known-entity') continue
