@@ -17,6 +17,7 @@
 
 import { describe, it, expect, afterEach } from 'vitest'
 import { SemanticIntegrator, type Belief } from '#faculties/semantic.engine/integrator'
+import { beliefEntity } from '#faculties/semantic.engine/types'
 import { buildStateCommands, publishLearned } from '#faculties/executive.engine/commands'
 import { buildExecutiveContext, resolveRecall, KNOWN_SHOWN } from '#faculties/executive.engine/context'
 import { FACTS_SHOWN, FACTS_SHOWN_WITH } from '#faculties/executive.engine/beliefs.view'
@@ -674,6 +675,9 @@ describe('how one stands to another is a belief like any other', () => {
       await si.react( 1000 as never, 150 as never, knowing( OWL ), ctx )
       expect( si.getBeliefs().map( b => [ b.statement, b.about, b.relation ] ) ).toEqual( [ [ 'hunt at night', [ OWL.id ], undefined ] ] )
     }
+    // Nor by another word for it.
+    const twice = await held( [ { knownEntityUpdates: [ { keid: 'owl', is: [ 'barn owl' ] } ] } ], knowing( OWL, alias( conceptIdOf('barn owl'), OWL.id ) ) )
+    expect( twice.getBeliefs() ).toEqual( [] )
   } )
 
   it('what is so of a kind, said before anything is of it, waits under the word and finds it', async () => {
@@ -697,6 +701,16 @@ describe('how one stands to another is a belief like any other', () => {
     expect( what( master ) ).toEqual( what( facet ) )
     expect( what( master ).map( b => b[ 1 ] ) ).toEqual( [ [ MARA, GREENHOUSE ], [ MARA, conceptIdOf('doctor') ], [ conceptIdOf('doctor') ] ] )
     expect( commands.set!.filter( e => e.type === 'belief').map( e => [ e.metadata!['statement'], e.metadata!['about'], e.metadata!['relation'] ] ) ).toEqual( what( master ) )
+  } )
+
+  it('what is written of it into state is a copy: state freezes what it is given, and the store still changes its own', () => {
+    const b = { id: 'b', statement: 'manages', category: 'world_fact', confidence: 0.6, supportingEpisodes: 1, lastUpdatedAt: 0,
+      tags: [ 'work' ], about: [ MARA, TOMAS ], relation: 'manages', history: [ { tick: 1 } ] } as unknown as Belief
+    const written = beliefEntity( b ).metadata!
+    for( const list of [ 'tags', 'about', 'history' ] as const ){
+      expect( written[ list ] ).toEqual( b[ list ] )
+      expect( written[ list ], list ).not.toBe( b[ list ] )
+    }
   } )
 
   it('both seats hand the tracker the whole of what it keeps', () => {

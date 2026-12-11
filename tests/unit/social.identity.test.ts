@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   REFERENT_PREFIX, isReferentId, mintReferentId, readAliases, canonicalOf,
-  resolveKeid, nameOf, handlesOf, defaultHandle, withHandle, type Handle,
+  resolveKeid, nameOf, namesOf, handlesOf, defaultHandle, withHandle, type Handle,
 } from '#cognition/social.identity'
 import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 
@@ -124,6 +124,8 @@ describe('resolving anything the mind might name', () => {
     // by name; a default would have it addressing the wrong person by the wrong one.
     expect( nameOf( world( dossier('p:1') ), 'p:1') ).toBeUndefined()
     expect( nameOf( world( dossier('p:1', { name: '  ' }) ), 'p:1') ).toBeUndefined()
+    // Asked of everyone at once, it is the same answer.
+    expect( [ ...namesOf( world( dossier('p:1', { name: '  ' }), dossier('p:2'), dossier('p:3', { name: ' Ines ' }) ) ) ] ).toEqual( [ [ 'p:3', 'Ines' ] ] )
   } )
 } )
 

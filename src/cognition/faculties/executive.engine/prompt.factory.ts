@@ -261,7 +261,7 @@ function recalledSection(
       // A search reaches what is on a line too. Asked for by someone's own name or id, or
       // the word for a kind, it is everything about them, then whatever else names them.
       const inView = [ ...( context.knownEntities ?? [] ), ...( context.kinds ?? [] ) ]
-      const named: Array<{ keid: string; name?: string; handles?: Array<{ keid: string }> }> = [ ...inView, ...( out?.known ?? [] ), ...( out?.kinds ?? [] ) ]
+      const named: Array<{ keid: string; name?: string; handles?: Array<{ keid: string }> }> = [ ...inView, ...( out?.known ?? [] ) ]
       const asked  = r.query?.trim().toLowerCase()
       const meant  = asked ? named.find( k => [ k.name, k.keid, ...( k.handles ?? [] ).map( h => h.keid ) ].some( n => n?.toLowerCase() === asked ) )?.keid : undefined
       const called = new Map( named.map( k => [ k.keid, k.name ?? '' ] ) )
