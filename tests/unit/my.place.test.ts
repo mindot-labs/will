@@ -12,6 +12,7 @@ import { createContext } from '#core/utils'
 import { declareWorld } from '#cognition/declared.world'
 import { foundHere, leaning, placeHeld, POSITION_LEAN, whatIsMine } from '#cognition/my.place'
 import { conceptIdOf } from '#cognition/social.identity'
+import { AttentionAllocator } from '#faculties/attention.allocator'
 import { WorkingMemory } from '#faculties/working.memory'
 import type { EntityInput } from '#core/types'
 import type { Position } from '#cognition/world.description'
@@ -115,4 +116,15 @@ it('what is mine is what stays in mind, and what may interrupt me is as it was s
   }
   expect( await kept( false ) ).toBe( false )
   expect( await kept( true ) ).toBe( true )
+} )
+
+it('what is mine is what I attend to first', async () => {
+  const percepts = [ [ 'else', 0.5 ], [ 'mine', 0.49 ] ].map( ( [ id, salience ] ): EntityInput => ( { id: id as string, type: 'percept', metadata: { salience, entityId: id === 'mine' ? 'gh:gate' : 'gh:other' } } ) )
+  const first = async ( position: Position | null ) => {
+    const { commands } = await new AttentionAllocator().react( 1000 as never, 1 as never, held( position, ...percepts ) as never, createContext('sim', 'run', 42 ) )
+    const foci = ( commands!.set ?? [] ).filter( e => e.type === 'attention.focus').map( e => e.metadata as { entityId: string; salienceAtCapture: number } )
+    return foci.sort( ( a, b ) => b.salienceAtCapture - a.salienceAtCapture )[ 0 ]?.entityId
+  }
+  expect( await first( null ) ).toBe('else')
+  expect( await first( KEEPER ) ).toBe('mine')
 } )

@@ -19,9 +19,12 @@ import { describe, it, expect, afterEach } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { clearCompletionSource } from '#core/completion.recorder'
-import { declareWorld, mergeWorld } from '#cognition/declared.world'
-import { NOTHING_DECLARED, readDeclared, type WorldDescription } from '#cognition/world.description'
-import { conceptIdOf, resolveKeid } from '#cognition/social.identity'
+import { declareWorld, leave, mergeWorld } from '#cognition/declared.world'
+import { NOTHING_DECLARED, readDeclared, type Position, type WorldDescription } from '#cognition/world.description'
+import { composeIdentityPrompt, readPersona } from '#cognition/identity.entity'
+import { placeHeld } from '#cognition/my.place'
+import { DefaultStateManager } from '#core/state.manager'
+import { conceptIdOf, resolveKeid, subjectResolverOf } from '#cognition/social.identity'
 import type { SignalReferent } from '#senses/about'
 import { viewWorld } from '#cognition/world.view'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
@@ -76,6 +79,32 @@ describe('a description is merged', () => {
     expect( mergeWorld( said, { context: null } ) ).not.toHaveProperty('context')
     expect( mergeWorld( said, { position: null } ).positions ).toEqual( [] )
     expect( mergeWorld( said, { position: [ { as: 'a' }, { as: 'b' } ] } ).positions ).toEqual( [ { as: 'a' }, { as: 'b' } ] )
+  } )
+
+  it('it has left where what it is or where it is that has changed, and not where only the words have', () => {
+    const left = ( ...now: Position[] ): string[] => { const out: string[] = []; leave( [ { as: 'keeper', where: 'the north house' } ], now, w => out.push( w ) ); return out }
+    for( const gone of [ [], [ { as: 'keeper', where: 'the inn' } ], [ { as: 'porter', where: 'the north house' } ], [ { as: 'keeper', where: 'the inn' }, { as: 'porter', where: 'the north house' } ] ] )
+      expect( left( ...gone ), JSON.stringify( gone ) ).toEqual( [ 'I used to be the keeper at the north house.' ] )
+    expect( left( { as: 'Keeper', where: ' The north  house', answersFor: [ { what: 'the gate' } ] } ) ).toEqual( [] )
+  } )
+
+  it('what is held is a copy, and the host keeps its own', () => {
+    const sm = new DefaultStateManager(), mine = { position: { as: 'keeper', answersFor: [ { what: 'the gate' } ] } }
+    declareWorld( sm, mine )
+    mine.position.answersFor.push( { what: 'everything' } )
+    expect( readDeclared( sm.snapshot().entities as never ).positions[ 0 ]!.answersFor ).toEqual( [ { what: 'the gate' } ] )
+  } )
+
+  it('where it is, is never read as who it is', () => {
+    for( const persona of [ undefined, 'I am Fern.' ] )
+      expect( readPersona( { persona, prompt: composeIdentityPrompt('I am Fern.', 'A hill.') } ) ).toBe('I am Fern.')
+  } )
+
+  it('a kind it was told of can be meant by its word before anything is known of it', () => {
+    const sm = new DefaultStateManager()
+    declareWorld( sm, { kinds: [ { name: 'Valve' } ] } )
+    const who = subjectResolverOf( sm.snapshot().entities as never )
+    expect( [ who('valve'), who('gate') ] ).toEqual( [ conceptIdOf('valve'), undefined ] )
   } )
 } )
 
@@ -240,6 +269,26 @@ describe.each( WORLDS )( 'described: the $id', world => {
     expect( prompt.split('nobody else looks in on it') ).toHaveLength( 2 )        // said once, there
     expect( place ).toContain('nobody else looks in on it')
     expect( m.view().answersFor.map( a => a.statement ) ).toEqual( [ expect.stringContaining('nobody else looks in on it') ] )
+  } )
+
+  it('what it learns of a kind it was only told of is its own, and outlasts being told', async () => {
+    const m = drop( world, { knownEntityUpdates: [ { keid: kind, learned: [ 'are never where the plan says' ] } ] } )
+    await m.step( 2 )
+    expect( m.ofType('concept') ).toEqual( [] )                       // told is not found
+    await m.asked()
+    m.says( { kinds: [ { name: kind, withdrawn: true } ] } ); await m.step( 2 )
+    expect( m.ofType('concept') ).toMatchObject( [ { id: conceptIdOf( kind ), name: kind } ] )
+  } )
+
+  it('what it finds is its own to look after counts where it was found, and not after it has gone elsewhere', async () => {
+    const m = drop( world, { newBeliefs: [ believes('nobody else looks in on it', { about: [ 'me', kind ], relation: 'answer for' } ) ] } )
+    await m.step( 2 ); await m.asked()
+    const found = () => placeHeld( m.state().entities as never )?.found ?? []
+    expect( found() ).toHaveLength( 1 )
+    m.says( { position: { as: 'visitor', where: 'the far side of the hill' } } ); await m.step( 2 )
+    expect( found() ).toEqual( [] )
+    m.says( { position: told.position! } ); await m.step( 2 )
+    expect( found() ).toHaveLength( 1 )                               // it is back, and it still knows
   } )
 
   it('what is so of it is in no line of the engine', () => {
