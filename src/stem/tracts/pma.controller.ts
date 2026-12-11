@@ -15,6 +15,9 @@
 import { PMADistiller, PMALoader, type PMASnapshot } from '../../pma'
 import { PMAEvalHarness, type ReconstructionFidelityReport } from '../../pma/eval'
 import { validateWillIdentity } from '../guards/identity.guard'
+import { validateWorld } from '../guards/world.guard'
+import { readPersona } from '#cognition/identity.entity'
+import { positionsIn } from '#cognition/world.description'
 import { logger } from '#core/logger'
 import type { WillInstance } from '#stem/index'
 
@@ -36,7 +39,8 @@ export class PMAController {
     // or tampered PMA must not inject a collapsed / colliding / injected self on
     // reload, the same way creation guards the operator-supplied identity.
     const guard = validateWillIdentity({ source: 'artifact', identity: {
-      prompt: pma.identity.prompt,
+      // The persona alone, first: the guard strips the headers that tell it from the place.
+      prompt: readPersona( { prompt: pma.identity.prompt } ),
       values: pma.identity.values,
       traits: pma.identity.traits,
       style:  pma.identity.style,
@@ -46,7 +50,16 @@ export class PMAController {
     for( const w of guard.warnings )
       logger.warn(`[identity-guard] PMA ${id}: ${w}`)
 
-    const safePma: PMASnapshot = { ...pma, identity: { ...pma.identity, ...guard.sanitized.identity } }
+    // What it was elsewhere becomes a memory, and a memory is read in a prompt. One that
+    // may not be held is left out and said so: no reason for a mind not to wake.
+    const was = validateWorld({ position: pma.positions ?? null })
+    if( !was.ok ) logger.warn(`[world-guard] PMA ${id}: what it was elsewhere is left out: ${ was.errors.join('; ') }`)
+
+    const safePma: PMASnapshot = {
+      ...pma,
+      identity:  { ...pma.identity, ...guard.sanitized.identity },
+      positions: was.ok ? positionsIn( was.world.position ) : [],
+    }
 
     this._loader.load(
       safePma,

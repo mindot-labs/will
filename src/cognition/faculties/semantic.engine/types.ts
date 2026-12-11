@@ -88,6 +88,13 @@ export interface Belief {
  */
 export const IS = 'is'
 
+/**
+ * The relation that joins the mind to what it found is its own to look after (ONTOLOGY
+ * §4.6), read by `my.place.ts`. It and `IS` are the only two the engine reads; every other
+ * is the mind's own word for how two things stand.
+ */
+export const ANSWERS_FOR = 'answer for'
+
 /** What a belief that this is a valve says. */
 export const isOfKind = ( word: string ): string => `is of the kind "${ word }"`
 

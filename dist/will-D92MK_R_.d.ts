@@ -2577,6 +2577,8 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
      *  snapshot contains up-to-date episode values. */
     private readonly _syncInterval;
     private _ticksSinceSync;
+    /** What is to be remembered outright at the next tick (`remember`). */
+    private _outright;
     private _affectValence;
     private _affectArousal;
     private _affectDominance;
@@ -2603,6 +2605,14 @@ declare class EpisodicConsolidator implements SimulationEngine, CognitiveEngine 
     private readonly _model;
     constructor(config?: EpisodicConsolidatorConfig);
     attachBus(bus: CognitiveBus): void;
+    /**
+     * Remember something that never passed through working memory, in the mind's own words:
+     * that it is no longer what it was somewhere (ONTOLOGY §4.6). Kept at the next tick, and
+     * every time it is said, unless `once`: then not where it is already remembered.
+     */
+    remember(words: string, o?: {
+        once?: boolean;
+    }): void;
     private _readConfigFromState;
     subscribes(): string[];
     publishes(): CognitiveEventSchema[];
@@ -3076,7 +3086,8 @@ declare class AttentionAllocator implements SimulationEngine, CognitiveEngine {
     private _arousalFactor;
     /**
      * Extract salience signals from perceptual entities.
-     * Entities with higher salience demand more attention.
+     * Entities with higher salience demand more attention, and what is mine to look after
+     * demands somewhat more than it was sent with (my.place).
      */
     private _extractSalienceSignals;
     /**
@@ -5105,6 +5116,69 @@ interface SignalReferent {
     as?: string;
 }
 
+/** Something that is the mind's to look after, while it holds the position. */
+interface Duty {
+    /** In words: *the north beds*, *whoever comes to the desk at night*. */
+    what: string;
+    /** The things and the kinds that is, by the host's ids or by their word. Absent: `what` is the word itself. */
+    about?: string[];
+}
+/**
+ * What the mind is HERE (ONTOLOGY §4.6). It is neither who the mind is, which is its
+ * persona, nor what it is after, which is its goals. It ends when the mind leaves.
+ *
+ * Never a permission: what a Will may do is decided by its grants and the policy
+ * arbiter, and neither reads this.
+ */
+interface Position {
+    /** *caretaker*, *friend*, *innkeeper*. */
+    as: string;
+    where?: string;
+    answersFor?: Duty[];
+    /** Who it answers to, by the host's ids or by name. */
+    answersTo?: string[];
+}
+/** A kind of thing in the host's world. */
+interface KindDescription {
+    name: string;
+    description?: string;
+    /** Whether those of this kind are someone (true) or something (false). */
+    minds?: boolean;
+    /** How it stands to other kinds: `{ name: 'grows in', to: 'bed' }`. */
+    relations?: Array<{
+        name: string;
+        to: string;
+        description?: string;
+    }>;
+    /** True: there is no such kind here, or there no longer is. */
+    withdrawn?: boolean;
+}
+/**
+ * How a host describes its world, at creation or at any time after. Every field is
+ * optional and an empty description is a good one: a mind told nothing learns its
+ * world from scratch.
+ *
+ * What is given is merged over what was: a kind not mentioned is a kind not changed,
+ * and so is each of its fields. Withdrawing is said outright, as `null` for the context
+ * or the position and as `withdrawn` for a kind.
+ */
+interface WorldDescription {
+    /** Prose about the place. The mind reads it as `## My Environment`. */
+    context?: string | null;
+    kinds?: KindDescription[];
+    /** What the mind is there. A mind may hold several, or none, and none is not a fault. */
+    position?: Position | Position[] | null;
+}
+/** A kind the mind was told of. `id` is the kind's own, the same one a learned kind of that word has. */
+type DeclaredKind = Omit<KindDescription, 'withdrawn'> & {
+    id: string;
+};
+interface DeclaredWorld {
+    context?: string;
+    kinds: DeclaredKind[];
+    positions: Position[];
+}
+
 interface ExecutiveOutputFull {
     actions: Array<{
         type: string;
@@ -7078,6 +7152,8 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     private _concepts;
     /** Since when no belief has been about a kind. One nothing is about is let go. */
     private _unsaid;
+    /** The kinds its host says there are, as of this tick, under the kind each is held as. Read and never kept. */
+    private _toldKinds;
     /** True after dossiers have been rehydrated from persisted state on first tick. */
     private _restored;
     private _pendingEncounters;
@@ -7144,16 +7220,22 @@ declare class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
      * kind, and for them it is a fact like any other.
      */
     private _resolution;
-    /** The kind a word names, when the mind holds one. */
+    /** The kind a word names, when the mind holds one, or was told of one and now says something of it itself. */
     private _kindCalled;
+    /**
+     * Hold a kind the mind was only told of, now that it knows something of it itself: what
+     * it found is its own, and outlasts the place that told it. Only the word is taken. What
+     * was SAID of the kind stays the host's (ONTOLOGY §4.5).
+     */
+    private _takeUp;
     /** Begin a kind, the first time something is said to be of it. */
     private _conceive;
     /** Another word for a kind the mind holds, whether or not it held that word as a kind too. */
     private _fuseKinds;
     /**
      * Whether each referent nothing stronger has spoken for is someone or something, as the
-     * surest of its kinds that the mind has said it of. What it found this to be comes
-     * before what the host calls it.
+     * surest of its kinds that says. What it found this to be comes before what the host
+     * calls it, and what it found of a kind before what it was told of one.
      *
      * Only from the kind to the thing. That the one helper it has met is someone does not
      * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
@@ -7669,18 +7751,6 @@ interface effectorInvocation {
     tick: number;
     timestamp: number;
 }
-interface WorldEntity {
-    id: string;
-    type: string;
-    name: string;
-    description: string;
-    /** What effectors can be used on this entity */
-    affordances: string[];
-    /** Current state */
-    state: Record<string, unknown>;
-    /** Is this entity currently reachable/interactable */
-    reachable: boolean;
-}
 interface ActionRequest {
     /** The effector being invoked */
     effector: string;
@@ -7702,24 +7772,12 @@ interface ActionResult {
     description: string;
     /** State changes that occurred as a result */
     commands: StateCommands;
-    /** New entities created by this action */
-    createdEntities?: WorldEntity[];
     /** Feedback for the Will to learn from */
     feedback: {
         outcomeQuality: number;
         surprise: number;
         lessons: string[];
     };
-}
-interface WorldInterface {
-    /** Get all entities the Will can perceive right now */
-    getPerceptibleEntities(state: ReadonlySimulationState): WorldEntity[];
-    /** Get entities the Will can interact with */
-    getInteractableEntities(state: ReadonlySimulationState): WorldEntity[];
-    /** Returns true if this world can handle the given effector name. */
-    canHandle(effectorName: string): boolean;
-    /** Execute a Will's action in the world */
-    executeAction(request: ActionRequest, state: ReadonlySimulationState): Promise<ActionResult>;
 }
 interface OutboxMessage {
     id: string;
@@ -9349,7 +9407,12 @@ interface EscalationEnvelope extends BaseEnvelope {
     approved: boolean;
     finality?: DenialFinality;
 }
-type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope;
+/** What the host says of its world now, merged over what it said before (ONTOLOGY §4.7). */
+interface WorldEnvelope extends BaseEnvelope {
+    channel: 'world';
+    world: WorldDescription;
+}
+type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope | WorldEnvelope;
 type Envelope = OutboundEnvelope | InboundEnvelope;
 type TransportStatus = 'connected' | 'disconnected' | 'reconnecting';
 interface AckResult {
@@ -9613,6 +9676,16 @@ interface WillConfig {
      * null or omitted = no profile (Will has no environmental context by default).
      */
     profile?: string | null;
+    /**
+     * What this host's world is (ONTOLOGY §4.7): the place, the kinds of thing in it, and
+     * what the Will is there. Every field is optional, and a Will told nothing learns its
+     * world from scratch. Merged over the profile's, and `describeWorld` merges over both
+     * while the Will runs.
+     *
+     * It belongs to the place and not to the mind. A resume or a wake takes it from the
+     * config given then, so one that says nothing there declares nothing there.
+     */
+    world?: WorldDescription;
     /** Persona definition seeded into the will.identity entity. */
     identity: WillIdentity;
     /**
@@ -9776,6 +9849,8 @@ interface MindAssembly {
     cognition: Cognition;
     /** Shared outbox array — written by OutboxWriter, drained by WillManager/SSE. */
     outbox: OutboxMessage[];
+    /** What the host says of its world, guarded and whole, for a mind restored into it. */
+    world: WorldDescription;
 }
 declare function assembleMind(willId: string, config: WillConfig): MindAssembly;
 
@@ -9991,6 +10066,11 @@ interface PMASnapshot {
     relationships: PMARelationshipStub[];
     /** Every kind of thing it knows. Omitted when it knows none. */
     kinds?: PMAKind[];
+    /**
+     * What the mind was where it was distilled (ONTOLOGY §4.6). For it to remember if it
+     * wakes somewhere else, and never a claim there: what it is, the host there now says.
+     */
+    positions?: Position[];
     /** Total episodic memory count at snapshot time (metadata only — episodes not stored) */
     episodicCount: number;
     /**
@@ -10449,6 +10529,14 @@ declare class WillStem {
         payload: Record<string, unknown>;
     }): void;
     /**
+     * Say what this host's world is, or what has changed in it, while the Will runs
+     * (ONTOLOGY §4.7). Merged over what was said before and applied at the next tick.
+     *
+     * Throws here on a description that may not be held. Changes nothing the Will may do,
+     * and nothing it found out for itself.
+     */
+    describeWorld(id: string, world: WorldDescription): void;
+    /**
      * Every input a host hands the stem directly reaches the mind the way a
      * transport peer's does: enqueued now, applied at the next tick, recorded and
      * chained there. Applied between ticks it was already first seen at the next
@@ -10465,13 +10553,6 @@ declare class WillStem {
      * the Will is paused/archived (no active session).
      */
     getSessionLogPath(id: string): string | null;
-    /**
-     * Attach a world interface to a running Will's action executor.
-     * Intended for dev use only — call from runner.ts after createWill().
-     * In production the Will operates without a server-side world;
-     * host-owned effectors are delivered via `agency.invocation` events.
-     */
-    attachWorld(_id: string, _world: WorldInterface): void;
     /**
      * Returns the most recent executive reasoning output for a Will.
      * Null if the Will hasn't completed its first executive cycle yet.
@@ -10545,7 +10626,7 @@ declare class WillStem {
      */
     registerEffector(id: string, declaration: EffectorDeclaration): void;
     /**
-     * Called by the host/WorldInterface after executing a host-owned effector.
+     * Called by the host after executing a host-owned effector.
      * `invocationId` is the correlation handle the host echoed (the awaiting
      * `agency.intent` id). Reconciles it into an `agency.outcome` the ReafferenceEngine
      * consumes — learning the result, freeing the intent, and advancing the plan it
@@ -10672,6 +10753,69 @@ declare class WillStem {
     private _tick;
     private _get;
 }
+
+/** Someone, something or a kind. `agent-self` is the mind. */
+interface Named {
+    id: string;
+    /** What the mind calls it. */
+    name?: string;
+    /** What its host calls it: the ids it was given by, and the addresses it is met at. */
+    given?: string[];
+}
+/** Something the mind holds to be so, as it says it, and how sure it is (0 to 1). */
+interface Found {
+    belief: string;
+    statement: string;
+    confidence: number;
+}
+interface KindView extends Named {
+    told?: Omit<DeclaredKind, 'id' | 'name'>;
+    /** Whether those of this kind are someone, as the mind found. Absent: it has not said. */
+    minds?: boolean;
+    found: Found[];
+}
+interface ThingView extends Named {
+    /** The kinds its host said it is of. */
+    told: Named[];
+    /** The kinds the mind found it is of, the surest first. */
+    is: Array<Named & {
+        confidence: number;
+    }>;
+    /** Whether it is someone, by the best the mind has to go on. */
+    minds?: boolean;
+    found: Found[];
+}
+/** How two or more of them stand to each other: the first, to the others. */
+interface RelationView extends Found {
+    relation: string;
+    about: Named[];
+}
+/** What cannot both be so: of which kind it is, or whether it is someone (true) or something (false). */
+type Difference = {
+    of: Named;
+} & ({
+    on: 'kind';
+    told: Named[];
+    found: Array<Named & {
+        confidence: number;
+    }>;
+} | {
+    on: 'minds';
+    told: boolean;
+    found: boolean;
+});
+interface WorldView {
+    /** The description as it stands, everything merged. */
+    told: DeclaredWorld;
+    kinds: KindView[];
+    things: ThingView[];
+    relations: RelationView[];
+    /** What the mind found is its to look after here, that nobody told it. */
+    answersFor: Found[];
+    differs: Difference[];
+}
+/** What the mind was told of its world, what it found, and where they differ. */
+declare function viewWorld({ entities }: Pick<ReadonlySimulationState, 'entities'>): WorldView;
 
 /**
  * A stimulus entering the Will's sensory field. A Will is a subject, not a
@@ -10938,6 +11082,12 @@ interface CreateWillOptions {
     identity: Partial<WillIdentity> & {
         prompt: string;
     };
+    /**
+     * What its world is: the place, the kinds of thing in it, and what the Will is there.
+     * Every field is optional, and a Will told nothing learns its world from scratch. It
+     * belongs to the place and not to the mind, so give it again on every `wake()`.
+     */
+    world?: WorldDescription;
     /** 'mind' (default: the whole architecture) | 'reflex' (no-LLM shell). */
     anatomy?: Anatomy;
     /** Per-Will LLM config: provider, model(s), BYO apiKey, baseUrl, caps.
@@ -11084,6 +11234,24 @@ declare class Will {
     effector(name: string, entry: EffectorEntry): this;
     /** Split an effectors-map entry into a handler + an EffectorDeclaration. */
     private _register;
+    /**
+     * Say what this Will's world is, or what has changed in it. Merged over what was said
+     * before, at the next tick: a kind not mentioned is a kind not changed, and withdrawing
+     * one is said outright (`withdrawn: true`, or `null` for the context or the position).
+     *
+     *   will.describe( { position: { as: 'night porter', where: 'the inn' } } )
+     *
+     * Throws on a description that may not be held, saying why. It grants nothing: what a
+     * Will may do is its effectors and your arbiter. And it corrects nothing the Will found
+     * out for itself, which `world()` shows you beside what you said.
+     */
+    describe(world: WorldDescription): this;
+    /**
+     * What the Will makes of its world: what you told it, the kinds and things it knows, how
+     * they stand to each other, how sure it is, and where it found otherwise (`differs`).
+     * A copy, to read.
+     */
+    world(): WorldView;
     /** A compact snapshot of the mind's current inner state. */
     state(): WillStateSummary;
     on(event: 'message', handler: (m: WillMessage) => void): this;
@@ -11139,4 +11307,4 @@ declare class Will {
     private _emitError;
 }
 
-export { DefaultSimulationClock as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, DefaultEventBus as T, DefaultMetricCollector as U, DefaultOrchestrator as V, DefaultReplayRecorder as W, DefaultReplaySession as X, DefaultScenario as Y, DefaultSerializer as Z, DefaultSimulation as _, type AckResult as a, type MessageEnvelope as a$, DefaultStateManager as a0, DefaultVectorMemoryAdapter as a1, DeliberationEngine as a2, DeltaEncoder as a3, type DeltaSnapshot as a4, type DenialFinality as a5, DreamSimulator as a6, type DreamSimulatorConfig as a7, type Duration as a8, ESCALATION_DEMAND as a9, type ForgettingCurveConfig as aA, FrustrationEvaluator as aB, type FrustrationEvaluatorConfig as aC, GENESIS_HASH as aD, GoalManager as aE, type GoalManagerConfig as aF, GustationEngine as aG, type InboundEnvelope as aH, type InboundMessageEnvelope as aI, type InboundPerceptEnvelope as aJ, InhibitionController as aK, type InhibitionControllerConfig as aL, Interoception as aM, type InteroceptionConfig as aN, IntrospectionEngine as aO, type IntrospectionEngineConfig as aP, KNOWN_PROVIDERS as aQ, KnownEntityTracker as aR, type KnownEntityTrackerConfig as aS, type KnownProvider as aT, type LLMCallMeta as aU, type LLMCompletionRecord as aV, type LLMCompletionSink as aW, type LLMProvider as aX, type LLMWire as aY, LossEvaluator as aZ, type LossEvaluatorConfig as a_, type EffectorDeclaration as aa, type EffectorEntry as ab, type EffectorHandler as ac, type EffectorResult as ad, type EffectorSpec as ae, type EmbeddingProvider as af, EmpathySimulator as ag, type EmpathySimulatorConfig as ah, EnergyRegulator as ai, type EnergyRegulatorConfig as aj, type EngineRegistry as ak, type EngineResult as al, type Envelope as am, EpisodicConsolidator as an, type EpisodicConsolidatorConfig as ao, type EventBus as ap, type EventBusConfig as aq, type EventFilter as ar, type EventHandler as as, type EventPayload as at, ExecutiveEngine as au, type ExecutiveEngineConfig$1 as av, type ExternalTransport as aw, Exteroception as ax, type ExteroceptionConfig as ay, ForgettingCurve as az, type ActionRequest as b, RewardEvaluator as b$, type MetricCollector as b0, type MetricPoint as b1, type MinimalContext as b2, MockEmbedder as b3, type ModelPrice as b4, type ModelRoute as b5, type ModelRouter as b6, MoralEvaluator as b7, type MoralEvaluatorConfig as b8, MotorSchemaExecutor as b9, type PolicyInvocation as bA, type PriceTable as bB, type ProviderCredential as bC, RECORD_CHAIN as bD, type ReadonlySimulationState as bE, ReafferenceEngine as bF, type ReasoningFootprint as bG, type ReconstructionFidelityReport as bH, type ReconstructionFidelityScores as bI, RecordChain as bJ, type RecordDigest as bK, type RecordStream as bL, type RecordUsageInput as bM, type ReplayComparison as bN, type ReplayConfig as bO, type ReplayDifference as bP, ReplayManager as bQ, type ReplayMetadata as bR, type ReplayRecord as bS, type ReplayRecorder as bT, type ReplaySession as bU, type ReplyEnvelope as bV, ReputationTracker as bW, type ReputationTrackerConfig as bX, type RequestFields as bY, type RequestFieldsTable as bZ, type RestoreOptions as b_, NULL_ARBITER as ba, NULL_ROUTER as bb, NoveltyDetector as bc, type NoveltyDetectorConfig as bd, OlfactionEngine as be, OpenAICompatibleEmbedder as bf, type Orchestrator as bg, type OrchestratorConfig as bh, type OutboundEnvelope as bi, type OutboxMessage as bj, type PMABehavioral as bk, type PMABelief as bl, type PMAEmotionalBaseline as bm, PMAEvalHarness as bn, type PMAGoal as bo, type PMAIdentity as bp, type PMAProbe as bq, type PMASnapshot as br, type PerceptEnvelope as bs, PersonaConsolidator as bt, type PersonaConsolidatorConfig as bu, PlanningEngine as bv, type PlanningEngineConfig as bw, type PolicyArbiter as bx, type PolicyCounterfactual as by, type PolicyDecision as bz, type ActionResult as c, type TransportStatus as c$, type RewardEvaluatorConfig as c0, type RoutingRule as c1, type Scenario as c2, type ScenarioConfig as c3, type ScenarioValidationResult as c4, type SchemaPrecondition as c5, type SeededPRNG as c6, SelfModelUpdater as c7, type SelfModelUpdaterConfig as c8, SemanticIntegrator as c9, SomatosensationEngine as cA, SpacedRepetition as cB, type SpacedRepetitionConfig as cC, type StateCommands as cD, type StateManager as cE, type StateSnapshot as cF, type Stimulus as cG, type StorageAdapter as cH, StressRegulator as cI, type StressRegulatorConfig as cJ, TableRouter as cK, TaskSwitcher as cL, type TaskSwitcherConfig as cM, type TextMessage as cN, TheoryOfMind as cO, type TheoryOfMindConfig as cP, ThreatEvaluator as cQ, type ThreatEvaluatorConfig as cR, type Tick as cS, type TickListener as cT, type Timestamp as cU, type TokenLedgerRecord as cV, type TokenReportEnvelope as cW, TokenTracker as cX, type TokenTrackerConfig as cY, type TokenUsage as cZ, type Transduced as c_, type SemanticIntegratorConfig as ca, type SensoryInput as cb, type SensorySignal as cc, type SerializationConfig as cd, type SerializationFormat as ce, type SerializedEntity as cf, type SerializedState as cg, type Serializer as ch, type SessionLogEnvelope as ci, type SharedFile as cj, type SignalProvenance as ck, type SignalReferent as cl, type Simulation as cm, type SimulationClock as cn, type SimulationConfig as co, type SimulationContext as cp, type SimulationEngine as cq, type SimulationEntity as cr, type SimulationEvent as cs, type SimulationEventBase as ct, type SimulationEventListener as cu, type SimulationState as cv, type SleepPressureConfig as cw, SleepPressureRegulator as cx, SocialPerception as cy, type SocialPerceptionConfig as cz, ActionSelector as d, type VectorIndex as d0, type VectorMemoryAdapter as d1, type VectorMemoryConfig as d2, type VectorQueryFilter as d3, type VectorQueryResult as d4, type VectorRecord as d5, type Verdict as d6, VisionEngine as d7, type VoiceChunk as d8, Will as d9, isNullRouter as dA, knownWireFor as dB, recordHash as dC, resolvePricing as dD, setCompletionRecorder as dE, verifyChain as dF, type WillAffect as da, type WillConfig as db, type WillEffectorAct as dc, type WillInstance as dd, type WillMessage as de, type WillStateSummary as df, type WillStatus as dg, WillStem as dh, type WillSummary as di, WorkingMemory as dj, type WorkingMemoryConfig as dk, type WorldEntity as dl, type WorldInterface as dm, asFinality as dn, asProvenance as dp, assembleMind as dq, canonical as dr, chainRouters as ds, clearCompletionRecorder as dt, defaultBaseFor as du, type effectorInvocation as dv, type effectorInvocationEnvelope as dw, finalityOf as dx, getCompletionRecorder as dy, isNullArbiter as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
+export { DefaultSerializer as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, type DeclaredKind as T, type DeclaredWorld as U, DefaultEventBus as V, DefaultMetricCollector as W, DefaultOrchestrator as X, DefaultReplayRecorder as Y, DefaultReplaySession as Z, DefaultScenario as _, type AckResult as a, type LLMCallMeta as a$, DefaultSimulation as a0, DefaultSimulationClock as a1, DefaultStateManager as a2, DefaultVectorMemoryAdapter as a3, DeliberationEngine as a4, DeltaEncoder as a5, type DeltaSnapshot as a6, type DenialFinality as a7, type Difference as a8, DreamSimulator as a9, type ExternalTransport as aA, Exteroception as aB, type ExteroceptionConfig as aC, ForgettingCurve as aD, type ForgettingCurveConfig as aE, type Found as aF, FrustrationEvaluator as aG, type FrustrationEvaluatorConfig as aH, GENESIS_HASH as aI, GoalManager as aJ, type GoalManagerConfig as aK, GustationEngine as aL, type InboundEnvelope as aM, type InboundMessageEnvelope as aN, type InboundPerceptEnvelope as aO, InhibitionController as aP, type InhibitionControllerConfig as aQ, Interoception as aR, type InteroceptionConfig as aS, IntrospectionEngine as aT, type IntrospectionEngineConfig as aU, KNOWN_PROVIDERS as aV, type KindDescription as aW, type KindView as aX, KnownEntityTracker as aY, type KnownEntityTrackerConfig as aZ, type KnownProvider as a_, type DreamSimulatorConfig as aa, type Duration as ab, type Duty as ac, ESCALATION_DEMAND as ad, type EffectorDeclaration as ae, type EffectorEntry as af, type EffectorHandler as ag, type EffectorResult as ah, type EffectorSpec as ai, type EmbeddingProvider as aj, EmpathySimulator as ak, type EmpathySimulatorConfig as al, EnergyRegulator as am, type EnergyRegulatorConfig as an, type EngineRegistry as ao, type EngineResult as ap, type Envelope as aq, EpisodicConsolidator as ar, type EpisodicConsolidatorConfig as as, type EventBus as at, type EventBusConfig as au, type EventFilter as av, type EventHandler as aw, type EventPayload as ax, ExecutiveEngine as ay, type ExecutiveEngineConfig$1 as az, type ActionRequest as b, type ReplayMetadata as b$, type LLMCompletionRecord as b0, type LLMCompletionSink as b1, type LLMProvider as b2, type LLMWire as b3, LossEvaluator as b4, type LossEvaluatorConfig as b5, type MessageEnvelope as b6, type MetricCollector as b7, type MetricPoint as b8, type MinimalContext as b9, type PerceptEnvelope as bA, PersonaConsolidator as bB, type PersonaConsolidatorConfig as bC, PlanningEngine as bD, type PlanningEngineConfig as bE, type PolicyArbiter as bF, type PolicyCounterfactual as bG, type PolicyDecision as bH, type PolicyInvocation as bI, type Position as bJ, type PriceTable as bK, type ProviderCredential as bL, RECORD_CHAIN as bM, type ReadonlySimulationState as bN, ReafferenceEngine as bO, type ReasoningFootprint as bP, type ReconstructionFidelityReport as bQ, type ReconstructionFidelityScores as bR, RecordChain as bS, type RecordDigest as bT, type RecordStream as bU, type RecordUsageInput as bV, type RelationView as bW, type ReplayComparison as bX, type ReplayConfig as bY, type ReplayDifference as bZ, ReplayManager as b_, MockEmbedder as ba, type ModelPrice as bb, type ModelRoute as bc, type ModelRouter as bd, MoralEvaluator as be, type MoralEvaluatorConfig as bf, MotorSchemaExecutor as bg, NULL_ARBITER as bh, NULL_ROUTER as bi, type Named as bj, NoveltyDetector as bk, type NoveltyDetectorConfig as bl, OlfactionEngine as bm, OpenAICompatibleEmbedder as bn, type Orchestrator as bo, type OrchestratorConfig as bp, type OutboundEnvelope as bq, type OutboxMessage as br, type PMABehavioral as bs, type PMABelief as bt, type PMAEmotionalBaseline as bu, PMAEvalHarness as bv, type PMAGoal as bw, type PMAIdentity as bx, type PMAProbe as by, type PMASnapshot as bz, type ActionResult as c, ThreatEvaluator as c$, type ReplayRecord as c0, type ReplayRecorder as c1, type ReplaySession as c2, type ReplyEnvelope as c3, ReputationTracker as c4, type ReputationTrackerConfig as c5, type RequestFields as c6, type RequestFieldsTable as c7, type RestoreOptions as c8, RewardEvaluator as c9, type SimulationEngine as cA, type SimulationEntity as cB, type SimulationEvent as cC, type SimulationEventBase as cD, type SimulationEventListener as cE, type SimulationState as cF, type SleepPressureConfig as cG, SleepPressureRegulator as cH, SocialPerception as cI, type SocialPerceptionConfig as cJ, SomatosensationEngine as cK, SpacedRepetition as cL, type SpacedRepetitionConfig as cM, type StateCommands as cN, type StateManager as cO, type StateSnapshot as cP, type Stimulus as cQ, type StorageAdapter as cR, StressRegulator as cS, type StressRegulatorConfig as cT, TableRouter as cU, TaskSwitcher as cV, type TaskSwitcherConfig as cW, type TextMessage as cX, TheoryOfMind as cY, type TheoryOfMindConfig as cZ, type ThingView as c_, type RewardEvaluatorConfig as ca, type RoutingRule as cb, type Scenario as cc, type ScenarioConfig as cd, type ScenarioValidationResult as ce, type SchemaPrecondition as cf, type SeededPRNG as cg, SelfModelUpdater as ch, type SelfModelUpdaterConfig as ci, SemanticIntegrator as cj, type SemanticIntegratorConfig as ck, type SensoryInput as cl, type SensorySignal as cm, type SerializationConfig as cn, type SerializationFormat as co, type SerializedEntity as cp, type SerializedState as cq, type Serializer as cr, type SessionLogEnvelope as cs, type SharedFile as ct, type SignalProvenance as cu, type SignalReferent as cv, type Simulation as cw, type SimulationClock as cx, type SimulationConfig as cy, type SimulationContext as cz, ActionSelector as d, type ThreatEvaluatorConfig as d0, type Tick as d1, type TickListener as d2, type Timestamp as d3, type TokenLedgerRecord as d4, type TokenReportEnvelope as d5, TokenTracker as d6, type TokenTrackerConfig as d7, type TokenUsage as d8, type Transduced as d9, asProvenance as dA, assembleMind as dB, canonical as dC, chainRouters as dD, clearCompletionRecorder as dE, defaultBaseFor as dF, type effectorInvocation as dG, type effectorInvocationEnvelope as dH, finalityOf as dI, getCompletionRecorder as dJ, isNullArbiter as dK, isNullRouter as dL, knownWireFor as dM, recordHash as dN, resolvePricing as dO, setCompletionRecorder as dP, verifyChain as dQ, viewWorld as dR, type TransportStatus as da, type VectorIndex as db, type VectorMemoryAdapter as dc, type VectorMemoryConfig as dd, type VectorQueryFilter as de, type VectorQueryResult as df, type VectorRecord as dg, type Verdict as dh, VisionEngine as di, type VoiceChunk as dj, Will as dk, type WillAffect as dl, type WillConfig as dm, type WillEffectorAct as dn, type WillInstance as dp, type WillMessage as dq, type WillStateSummary as dr, type WillStatus as ds, WillStem as dt, type WillSummary as du, WorkingMemory as dv, type WorkingMemoryConfig as dw, type WorldDescription as dx, type WorldView as dy, asFinality as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };

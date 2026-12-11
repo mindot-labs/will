@@ -280,7 +280,6 @@
   "src/stem/guards/identity.coherence.ts|path|src/stem/identity.coherence.ts",
   "src/stem/guards/identity.guard.ts|path|IDENTITY_GUARDRAIL_TODO.md",
   "src/stem/guards/identity.guard.ts|path|src/stem/identity.guard.ts",
-  "src/stem/index.ts|path|runner.ts",
   "src/stem/index.ts|symbol|getWillStem()",
   "src/stem/mind.ts|path|CUSTOM_EFFECTOR_WIRING_TODO.md",
   "src/stem/tracts/session.logger.ts|path|src/stem/session.logger.ts",

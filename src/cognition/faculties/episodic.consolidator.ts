@@ -169,6 +169,9 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
   private readonly _syncInterval   = 10
   private          _ticksSinceSync = 0
 
+  /** What is to be remembered outright at the next tick (`remember`). */
+  private _outright: Array<{ words: string; once: boolean }> = []
+
   private _affectValence: number = 0
   private _affectArousal: number = 0.3
   private _affectDominance: number = 0.5
@@ -211,6 +214,13 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     this._willId                 = config.willId                 ?? null
   }
   attachBus( bus: CognitiveBus ): void { this._bus = bus }
+
+  /**
+   * Remember something that never passed through working memory, in the mind's own words:
+   * that it is no longer what it was somewhere (ONTOLOGY §4.6). Kept at the next tick, and
+   * every time it is said, unless `once`: then not where it is already remembered.
+   */
+  remember( words: string, o: { once?: boolean } = {} ): void { this._outright.push( { words, once: o.once ?? false } ) }
 
   // ── Engine interface ─────────────────────────────────────
 
@@ -296,6 +306,25 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     // 3. Consolidate top candidates
     let consolidated = 0
     const newEpisodes: EpisodicMemory[] = []
+    const keep = ( episode: EpisodicMemory ): void => {
+      this._store.push( episode )
+      this._storeMap.set( episode.id, episode )
+      newEpisodes.push( episode )
+
+      commands.set ??= []
+      commands.set.push( this._episodeToEntity( episode ) )
+
+      consolidated++
+    }
+
+    for( const { words, once } of this._outright.splice( 0 ) )
+      if( !once || !this._store.some( ep => ep.content === words ) )
+        keep( {
+          id: `episodic-${tick}-${consolidated}`, timestamp: tick, content: words,
+          emotionalTags: { ...currentEmotions }, affectiveContext: { ...affectiveContext },
+          activationStrength: 1, retrievalCount: 0, lastRetrievedAt: null,
+          tags: [], sourceType: 'thought', createdAt: state.time,
+        } )
 
     for( const candidate of candidates ){
       // Every candidate that is strong enough, not the first five. What decides
@@ -333,7 +362,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
       // wall-clock — it persists into entity state and must replay identically (R2).
       const now = state.time
       const about = resolveSubjects( candidate.about, this._who )
-      const episode: EpisodicMemory = {
+      keep( {
         id: `episodic-${tick}-${consolidated}`,
         timestamp: tick,
         content: candidate.content,
@@ -348,16 +377,7 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
         sourceId: candidate.id,
         createdAt: now,
         outcomeStatus: _inferOutcomeStatus( candidate.type, candidate.tags ),
-      }
-
-      this._store.push( episode )
-      this._storeMap.set( episode.id, episode )
-      newEpisodes.push( episode )
-
-      commands.set ??= []
-      commands.set.push( this._episodeToEntity( episode ) )
-
-      consolidated++
+      } )
     }
 
     // 4. Index new episodes in vector memory (no storage limit).

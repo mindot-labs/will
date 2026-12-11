@@ -15,7 +15,11 @@
 // ─────────────────────────────────────────────────────────────
 
 import { describe, it, expect, afterEach } from 'vitest'
-import { pingRequest, resolveLlmMode } from '#surface/host/boot'
+import { bootWillFromEnv, pingRequest, resolveLlmMode } from '#surface/host/boot'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resetLogger, setLogger } from '#core/logger'
 import { knownWireFor, PROVIDER_KEY_ENV } from '#llm/index'
 
 describe('preflight ping — spoken in the provider\'s own dialect', () => {
@@ -91,4 +95,26 @@ describe('resolveLlmMode — boot detects what the SDK detects', () => {
     only()
     expect( resolveLlmMode() ).toBe('mock')
   } )
+} )
+
+describe('WILL_WORLD', () => {
+  const was = { ...process.env }
+  const dir = mkdtempSync( join( tmpdir(), 'will-world-') )
+  afterEach( () => { for( const k of Object.keys( process.env ) ) if( !( k in was ) ) delete process.env[ k ]; Object.assign( process.env, was ); resetLogger(); rmSync( dir, { recursive: true, force: true } ) } )
+
+  it('says what the world is at a birth and at a wake, and stops the boot where it cannot be read', async () => {
+    setLogger( { debug(){}, info(){}, warn(){}, error(){} } )
+    Object.assign( process.env, { WILL_LLM: 'mock', WILL_NAME: 'Porter', WILL_TICK_MS: '10', WILL_PMA_PATH: join( dir, 'p.json') } )
+    const boot = async ( world: string ) => {
+      process.env['WILL_WORLD'] = world
+      const b    = await bootWillFromEnv()
+      const told = b.will.world().told.positions
+      writeFileSync( b.pmaPath, JSON.stringify( await b.will.hibernate() ) )
+      return told
+    }
+    expect( await boot('{"position":{"as":"porter","where":"the inn"}}') ).toEqual( [ { as: 'porter', where: 'the inn' } ] )
+    expect( await boot('{"position":{"as":"host","where":"the hall"}}') ).toEqual( [ { as: 'host', where: 'the hall' } ] )
+    await expect( boot('{ position') ).rejects.toThrow('WILL_WORLD is not valid JSON')
+    await expect( boot('{"kinds":[{}]}') ).rejects.toThrow('world.kinds[0].name is required')
+  }, 60_000 )
 } )

@@ -42,6 +42,33 @@
   in the ledger and on a `RoutingRule`).
 - **An `apiKey` may be a function**, called for every request.
 
+- **A host can describe its world, and change it while the Will runs.** `world` on
+  `Will.create()`, `Will.wake()` and `WillConfig`, `will.describe()` after
+  (`describeWorld( id, world )` on the stem, `POST /world`, `WILL_WORLD`):
+
+      { context?, kinds?: [ { name, description?, minds?, relations? } ], position? }
+
+  Every field is optional. It is merged: what is not mentioned is not changed, and
+  withdrawing is said outright. Nobody could change it before, and a mind resumed
+  somewhere else went on describing the old place.
+  - **What it is told and what it finds are kept apart**, and it reads both. Neither can
+    change the other.
+  - **A position** says what it is there, what it answers for and to whom
+    (`## My Place Here`). What it answers for weighs somewhat more in its attention
+    (`positionLean`, 0.4, measured). It can also find that something is its to look after,
+    with nobody having said so. A position that ends becomes something it remembers.
+    **It grants nothing**: abilities and the arbiter never read it.
+- **A host can read what the Will makes of its world**: `will.world()`, `GET /world`,
+  `will://world`. What it was told beside what it found, how things stand to each other,
+  how sure it is, and `differs`, where the two cannot both be so.
+
+  **What changes for a host:** the world belongs to the place, so a resume and a wake take
+  it from the config given then. A resumed Will used to keep the environment of the profile
+  it was saved under; under another profile, or none, it no longer does. `WorldProfile`'s
+  `context` is optional, and a context that gives orders now logs a warning. `attachWorld`,
+  which did nothing, is gone, and so are `WorldInterface`, `WorldEntity` and
+  `ActionResult.createdEntities`. `validateWillIdentity` takes no `profileContext`;
+  `validateWorld` guards it. The prompt's `## My Role` is `## How I Am Thinking Now`.
 - **A signal can say what it is about.** Six signals about six deliveries, from one
   source, made one dossier: the source's, better known each time. Now every way in takes
   `about`, the host's own id for each thing, with its kind and name if it has them

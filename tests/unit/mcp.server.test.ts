@@ -101,4 +101,10 @@ describe('Will over MCP', () => {
     expect( c.mimeType ).toBe('application/json')
     expect( JSON.parse( c.text ?? '').tick ).toBeGreaterThan( 0 )
   } )
+
+  it('what it makes of its world is read at will://world, and no tool writes it', async () => {
+    const res = await client.readResource( { uri: 'will://world' } )
+    expect( JSON.parse( ( res.contents[ 0 ] as { text?: string } ).text ?? '') ).toEqual( will.world() )
+    expect( ( await client.listTools() ).tools.map( t => t.name ).filter( n => /world|describe/.test( n ) ) ).toEqual( [] )
+  } )
 } )

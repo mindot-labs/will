@@ -174,7 +174,7 @@ export class effectorController {
 
   // ── External Effector Feedback (agency-native reafference) ─────────────────
   /**
-   * Called by the host/WorldInterface after executing a host-owned effector.
+   * Called by the host after executing a host-owned effector.
    * `invocationId` is the correlation handle the host echoed — the awaiting
    * `agency.intent`'s id (= the `intentId` field of the effectorInvocation).
    *

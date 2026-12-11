@@ -11,8 +11,8 @@
 //   • `state`           — read a snapshot of its inner life
 //   • `save`            — checkpoint the living mind to a PMA file
 //
-// plus read-only resources (`will://state`, `will://narrative`) for clients
-// that surface them. There is deliberately no `ask()`-shaped tool: you speak
+// plus read-only resources (`will://state`, `will://narrative`, `will://world`) for
+// clients that surface them. There is deliberately no `ask()`-shaped tool: you speak
 // TO the Will and observe what it projects; it may choose not to answer.
 //
 // One Will per server process. Boot/persistence/stdio wiring lives in cli.ts;
@@ -160,6 +160,11 @@ export function buildWillMcpServer( will: Will, opts: WillMcpOptions = {} ): Mcp
   server.registerResource('narrative', 'will://narrative',
     { title: `${ will.name } — self-narrative`, description: 'The story the mind currently tells about itself.', mimeType: 'text/plain' },
     async uri => ( { contents: [ { uri: uri.href, mimeType: 'text/plain', text: will.state().narrative || '(no narrative formed yet)' } ] } ),
+  )
+
+  server.registerResource('world', 'will://world',
+    { title: `${ will.name } — its world`, description: 'What it was told of its world, what it found out, how sure it is, and where the two differ.', mimeType: 'application/json' },
+    async uri => ( { contents: [ { uri: uri.href, mimeType: 'application/json', text: JSON.stringify( will.world(), null, 2 ) } ] } ),
   )
 
   return server

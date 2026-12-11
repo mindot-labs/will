@@ -43,6 +43,7 @@
 
 import type { Tick } from '#core/types'
 import { fnv1a } from '#agency/consequence'
+import { readDeclared, type DeclaredKind } from '#cognition/world.description'
 
 /**
  * Marks an id as a referent rather than an address.
@@ -57,6 +58,9 @@ import { fnv1a } from '#agency/consequence'
  * itself stays put.
  */
 export const REFERENT_PREFIX = 'ke:'
+
+/** The mind itself, where something is said of how it stands to another. It is in nobody's record, its own included. */
+export const SELF_ID = 'agent-self'
 
 export const ALIAS_TYPE  = 'known-entity-alias'
 export const DOSSIER_TYPE = 'known-entity'
@@ -267,6 +271,27 @@ export function canonicalOf( aliases: ReadonlyMap<string, string>, keid: string 
   }
 }
 
+/**
+ * What its host says of each kind, under the kind the mind holds it as. Where the mind came
+ * to hold two of them as one, everything said of either is still said of it: what it finds
+ * never takes away what it was told (ONTOLOGY §4.5).
+ */
+export function toldKinds( entities: ReadonlyMap<string, { type: string; metadata?: unknown }>, aliases?: ReadonlyMap<string, string> ): Map<string, DeclaredKind> {
+  const out = new Map<string, DeclaredKind>()
+  const { kinds } = readDeclared( entities )
+  if( kinds.length === 0 ) return out
+
+  aliases ??= readAliases( entities as never )
+  for( const kind of kinds ){
+    const id  = canonicalOf( aliases, kind.id ), was = out.get( id )
+    if( !was ){ out.set( id, { ...kind, id } ); continue }
+    const description = [ was.description, kind.description ].filter( Boolean ).join('; ')
+    const relations   = [ ...( was.relations ?? [] ), ...( kind.relations ?? [] ) ]
+    out.set( id, { ...kind, ...was, ...( description ? { description } : {} ), ...( relations.length > 0 ? { relations } : {} ) } )
+  }
+  return out
+}
+
 /** A reference, resolved to the anchor it means — or undefined when it means nobody known. */
 export type Resolver = ( ref: string ) => string | undefined
 
@@ -379,8 +404,8 @@ function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ ke
 }
 
 /**
- * What a belief can be about: anyone or anything the mind knows, else a kind it holds,
- * named by its word or by its id.
+ * What a belief can be about: anyone or anything the mind knows, else a kind it holds or
+ * was told of, named by its word or by its id.
  *
  * The referent comes first, so a word that is both somebody's name and a kind means the
  * somebody. An id is never a name: one who calls themself `co:valve` would otherwise be
@@ -390,11 +415,13 @@ function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ ke
 export function subjectResolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolver {
   const who = resolverOf( entities )
   let aliases: ReadonlyMap<string, string> | undefined
+  let told:    ReadonlyMap<string, DeclaredKind> | undefined
   return ref => {
     const referent = isConceptId( ref.trim() ) ? undefined : who( ref )
     if( referent ) return referent
     const kind = canonicalOf( aliases ??= readAliases( entities ), conceptIdOf( ref ) )
-    return entities.get( kind )?.type === CONCEPT_TYPE ? kind : undefined
+    if( entities.get( kind )?.type === CONCEPT_TYPE ) return kind
+    return ( told ??= toldKinds( entities, aliases ) ).has( kind ) ? kind : undefined
   }
 }
 
@@ -410,13 +437,16 @@ export function resolveKeid( entities: ReadonlyMap<string, EntityLike>, ref: str
  *
  * Takes what a model or an old record may hold — a bare string, a list with holes
  * — and gives undefined for nothing at all, which is the world at large. The mind
- * itself is never a subject here: what it holds about itself is a self-belief.
+ * itself is left out: what it holds about itself alone is a self-belief. `self` keeps it
+ * beside another, where the thing held is how the two stand (*I answer for the north beds*).
  */
-export function resolveSubjects( refs: unknown, resolve: Resolver ): string[] | undefined {
-  const named = ( Array.isArray( refs ) ? refs : [ refs ] )
-    .filter( ( r ): r is string => typeof r === 'string' && r.trim().length > 0 && r.trim() !== 'agent-self')
-  const about = [ ...new Set( named.map( r => resolve( r ) ?? r.trim() ) ) ]
-  return about.length > 0 ? about : undefined
+export function resolveSubjects( refs: unknown, resolve: Resolver, o: { self?: boolean } = {} ): string[] | undefined {
+  const named  = ( Array.isArray( refs ) ? refs : [ refs ] )
+    .filter( ( r ): r is string => typeof r === 'string' && r.trim().length > 0 )
+    .map( r => r.trim() )
+  const about  = [ ...new Set( named.map( r => r === SELF_ID ? r : resolve( r ) ?? r ) ) ]
+  const others = about.filter( id => id !== SELF_ID )
+  return others.length === 0 ? undefined : o.self ? about : others
 }
 
 /**

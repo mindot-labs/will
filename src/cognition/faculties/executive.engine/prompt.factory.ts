@@ -54,6 +54,7 @@ import { OUTPUT_BLOCKS } from '#faculties/executive.engine/parser'
 import { isGenericStyle } from '#cognition/identity.entity'
 import { beingWord, oneLine } from '#cognition/social.identity'
 import { sayAbout, type SignalReferent } from '#senses/about'
+import { listing } from '#cognition/declared.world'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
 /**
@@ -285,7 +286,7 @@ function recalledSection(
     case 'kinds': {
       const shown = context.kinds ?? []
       got = pick( [ ...shown, ...( out?.kinds ?? [] ) ], shown.length, kindLine,
-        k => [ k.name, ...( k.facts ?? [] ).map( f => f.statement ) ].join(' ') )
+        k => [ k.name, ...toldOf( k ), ...( k.facts ?? [] ).map( f => f.statement ) ].join(' ') )
       break
     }
     case 'percepts':
@@ -347,9 +348,39 @@ function factsUnder( k: { keid: string; facts?: ExecutiveContext['beliefs']; fac
   } ).join('') }${ more > 0 ? `\n  ${ more } more not in view — {"recall": [${ JSON.stringify( { section: 'beliefs', query: ask } ) }]} brings them.` : '' }`
 }
 
-/** One kind of thing I know, as `## Kinds I Know` shows it. */
-export function kindLine( k: NonNullable<ExecutiveContext['kinds']>[number] ): string {
-  return `- ${ k.name } (${ being( k.minds ) })${ factsUnder( k, 'them', k.name ) }`
+type Kind = NonNullable<ExecutiveContext['kinds']>[number]
+
+/** What I was told of a kind, each thing said as it was. */
+const toldOf = ( { told }: Kind ): string[] => !told ? [] : [
+  ...( told.minds === undefined ? [] : [ `they are ${ beingWord( told.minds ) }` ] ),
+  ...( told.description ? [ told.description ] : [] ),
+  ...( told.relations ?? [] ).map( r => `${ r.name } ${ r.to }${ r.description ? ` (${ r.description })` : '' }` ),
+]
+
+/** One kind of thing I know, as `## Kinds I Know` shows it: what I was told of it, and what I found. */
+export function kindLine( k: Kind ): string {
+  const told = toldOf( k )
+  return `- ${ k.name } (${ being( k.minds ) })${ told.length > 0 ? `\n  I was told: ${ told.join('; ') }` : '' }${ factsUnder( k, 'them', k.name ) }`
+}
+
+/**
+ * What I am here and what is mine to look after, as `## My Place Here` says it (ONTOLOGY
+ * §4.6). What I was told and what I found stand apart, and neither is put as leave to act.
+ */
+export function placeSection( place: NonNullable<ExecutiveContext['place']> ): string {
+  const said = place.positions.map( p => {
+    const mine = p.answersFor.map( d => {
+      const also = d.names.filter( n => !d.what.toLowerCase().includes( n.toLowerCase() ) )
+      return `\n- ${ d.what }${ also.length > 0 ? `: ${ also.join(', ') }` : '' }`
+    } )
+    return `I am the ${ p.as }${ p.where ? ` at ${ p.where }` : '' }.${ p.answersTo.length > 0 ? ` I answer to ${ listing( p.answersTo ) }.` : '' }${
+      mine.length > 0 ? ` I answer for:${ mine.join('') }` : '' }`
+  } )
+  const found = place.found.length === 0 ? [] : [
+    `What I have found is mine to look after, that nobody told me:${ place.found.map( f => `\n- ${ f.statement } (confidence: ${ ( f.confidence * 100 ).toFixed( 0 ) }%)` ).join('') }` ]
+  const mine  = found.length > 0 || place.positions.some( p => p.answersFor.length > 0 )
+  return [ '## My Place Here', ...said, ...found,
+    ...( mine ? [ 'These are mine to look after for as long as I am here. No one thing I do finishes them, and they give me no leave I do not otherwise have.' ] : [] ) ].join('\n')
 }
 
 /**
@@ -723,16 +754,16 @@ export class PromptFactory {
 ## Personality
 ${identityBlock}
 
-## My Role
+## How I Am Thinking Now
 ${roleDescription}${architectureBlock}
 
 ## Output Guidelines
 - **actions**: What I intend to do. I express intent — my body finds the fit. My own stances are always with me (listed with the output schema below); *acquired* abilities, if any, appear under "## Abilities Available Now", and when there is no such section I have none of those — so a thing I want done that needs one is a thing to say I cannot do, not to attempt. When enacting a named ability that needs specifics (a query, a message, a value), put them in the action's "args" object and my body enacts it with exactly those args.
 - **plans**: Include for goals without existing plans or where plans need revision. I may keep multiple plans per goal — set **planId** to act on a specific existing plan (validate/execute/revise/cancel); omit it to draft a new one. My current plans are listed under "## Active Plans".
-- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it — do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established). When it is about someone or something in particular, **about** names them — each as "## Who and What I Know" shows them, or by the id I see beside them — and I leave it out when it is about the world or myself. When it is how one of them stands to another, **about** names the two in that order and **relation** is my word for it: \`"about": ["Mara", "the reef station"], "relation": "works at"\`.
+- **newBeliefs**: Extract patterns from experiences visible in my current state. Only record a belief if I can point to a specific observation that supports it — do not infer experiences I have no record of. Set 'evidence' honestly: 'single_observation' (first time noticing), 'recurring_pattern' (seen multiple times), 'strong_pattern' (deeply established). When it is about someone or something in particular, **about** names them — each as "## Who and What I Know" shows them, or by the id I see beside them — and I leave it out when it is about the world or myself. When it is how one of them stands to another, **about** names the two in that order and **relation** is my word for it: \`"about": ["Mara", "the reef station"], "relation": "works at"\`. I can be one of the two, as "me". When I find that something here has become mine to look after, whether or not anybody told me, that is \`"about": ["me", "the reef station"], "relation": "answer for"\`.
 - **introspection**: Include when significant events occurred or I notice patterns. When I spot a cognitive bias in my own reasoning, name it in 'identifiedBiases' using its common term where one fits (e.g. overgeneralization, confirmation bias, recency bias) — this lets my self-assessment line up with the patterns my faculties detect on their own. What I can introspect on is what is written above: my state, my goals, my percepts, what I did and what came of it. I have NO view of the machinery underneath — no entity ids, no salience numbers, no queue depths, no engine internals. So when I am asked why I did something, I answer from what I can actually see, and where I cannot see, I say I do not know. Naming a mechanism I have no access to is not introspection, it is invention, and it is worse than the silence it replaces: it sends whoever asked me looking for something that was never there.
 - **narrative**: Extend my life story only from events grounded in my episodic memory or current percepts. Do not extend with invented scenarios.
-- **newGoals/goalsToAbandon/goalsToReprioritize**: Manage my goal hierarchy.
+- **newGoals/goalsToAbandon/goalsToReprioritize**: Manage my goal hierarchy. A goal may come of what I answer for, under "## My Place Here": the goal can be finished, what I answer for cannot.
 - **selfObservations**: Notice patterns in my own thinking, feeling, or behavior. What I noticed before is under "## Recent Self-Reflection" — add what is new, or what has changed, rather than noticing the same thing again.
 - **identityUpdates.traits**: Array of {key, value} where value is a DELTA to apply to my trait (e.g., +0.05 to increase a trait by 5%).
 - **identityUpdates.values**: Values I hold that are not yet listed — each is added to mine; none is removed.
@@ -1058,6 +1089,9 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
       ? `## Active Ruminations (retrieved memories & thoughts)\n${context.workingMemory.map( w => ruminationLine( w, view ) ).join('\n') || 'Nothing actively held in mind'}`
       : ''
 
+    // What I am here. Of the whole mind, so whatever it is attending to has it too.
+    const placeBlock = context.place ? placeSection( context.place ) : ''
+
     const memoriesBlock = has('memories')
       ? this._buildMemoriesSection( context.memories, state.tick, view, context.memoriesHeld )
       : ''
@@ -1075,9 +1109,9 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
           moreTail( context.outOfView?.known.length ?? 0, 'I know are', 'known') }`
       : ''
 
-    // What I know of the kinds of thing in view. One I know nothing of is already said by
+    // What I know of the kinds of thing in view, and what I was told of them. One I know nothing of is already said by
     // its word, on the line of whatever is of it.
-    const kindsTold   = has('beliefs') ? ( context.kinds ?? [] ).filter( k => k.facts?.length ) : []
+    const kindsTold   = has('beliefs') ? ( context.kinds ?? [] ).filter( k => k.facts?.length || k.told ) : []
     const kindsBeyond = has('beliefs') ? context.outOfView?.kinds.length ?? 0 : 0
     const kindsBlock  = kindsTold.length > 0 || kindsBeyond > 0
       ? `## Kinds I Know\n${ [ ...kindsTold.map( kindLine ), moreLine( kindsBeyond, 'kinds I know are', 'kinds') ].filter( Boolean ).join('\n') }`
@@ -1140,6 +1174,7 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
       memoryContinuity,
       currentStateBlock,
       affectBlock,
+      placeBlock,
       goalsBlock,
       plansBlock,
       actionDiversity.trim(),

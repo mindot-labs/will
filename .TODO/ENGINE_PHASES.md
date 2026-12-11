@@ -695,7 +695,7 @@ other agents cognitively. A2A adds the network transport that makes this real.
 - [ ] **SSE + REST ack protocol**: SSE event carries `eventId`; consumer POSTs
       `{ eventId, result }` to `/ack`; `WillManager` matches to in-flight invocations —
       lowest-cost path to reliable ack without changing transport layer
-- [ ] **WorldInterface contract document**: `docs/world-interface-contract.md` defining
+- [ ] **WorldInterface contract document** (the interface itself is gone since [[ONTOLOGY]] P4; what is still wanted is the ack half): `docs/world-interface-contract.md` defining
       `effector_invoked` payload schema, timeout SLA (default 15 ticks), allowed response
       fields, and behavior on timeout
 - [ ] **WebSocket upgrade option**: WS session alongside SSE; client connects WS, receives

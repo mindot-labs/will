@@ -33,6 +33,8 @@ import type { effectorController } from './effector.controller'
 import { OUTBOX_TTL_TICKS, type OutboxController } from './outbox.controller'
 import type { SensoryController } from './sensory.controller'
 import { AckReconciler } from './ack.reconciler'
+import { guardedWorld } from '../guards/world.guard'
+import { declareWorld } from '#cognition/declared.world'
 
 /** Collaborators applyInbound() needs to route each inbound channel. */
 export interface InboundApplyDeps {
@@ -425,6 +427,14 @@ export class TransportController {
 
       case 'event':
         deps.sensory.injectEvent( instance, { type: env.type, payload: env.payload } )
+        break
+
+      case 'world':
+        // Guarded here as well as where a host says it: this channel has no other door to
+        // pass, and a recorded one is replayed through it.
+        declareWorld( instance.simulation.stateManager, guardedWorld( instance.config.id, env.world ), {
+          left: words => instance.cognition.episodicConsolidator.remember( words ),
+        } )
         break
 
       case 'escalation':

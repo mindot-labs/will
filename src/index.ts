@@ -113,7 +113,13 @@ export {
 
 // Profile registry — built-in profiles are auto-registered when this package is imported
 // (mind.ts imports '#stem/profiles/built-in' as a side effect).
-export { resolveProfile, listProfiles, type WorldProfile } from '#stem/profiles/index'
+export { resolveProfile, listProfiles, registerProfile, type WorldProfile } from '#stem/profiles/index'
+
+// The world a Will is in: how a host describes it, and what the Will makes of it
+// (ONTOLOGY §4.7, §5).
+export type { WorldDescription, KindDescription, Position, Duty, DeclaredWorld, DeclaredKind } from '#cognition/world.description'
+export { viewWorld, type WorldView, type KindView, type ThingView, type RelationView, type Difference, type Found, type Named } from '#cognition/world.view'
+export { validateWorld, type WorldGuardResult } from '#stem/guards/world.guard'
 
 // PMA (Personal Mind Archive) snapshot types
 export type {

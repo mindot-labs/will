@@ -56,19 +56,6 @@ export interface effectorInvocation {
   timestamp:        number
 }
 
-export interface WorldEntity {
-  id: string
-  type: string
-  name: string
-  description: string
-  /** What effectors can be used on this entity */
-  affordances: string[]  // Effector names
-  /** Current state */
-  state: Record<string, unknown>
-  /** Is this entity currently reachable/interactable */
-  reachable: boolean
-}
-
 export interface ActionRequest {
   /** The effector being invoked */
   effector: string
@@ -91,28 +78,12 @@ export interface ActionResult {
   description: string
   /** State changes that occurred as a result */
   commands: StateCommands
-  /** New entities created by this action */
-  createdEntities?: WorldEntity[]
   /** Feedback for the Will to learn from */
   feedback: {
     outcomeQuality: number  // 0-1: how good was the outcome
     surprise: number        // 0-1: how unexpected was the outcome
     lessons: string[]       // What can be learned
   }
-}
-
-export interface WorldInterface {
-  /** Get all entities the Will can perceive right now */
-  getPerceptibleEntities( state: ReadonlySimulationState ): WorldEntity[]
-
-  /** Get entities the Will can interact with */
-  getInteractableEntities( state: ReadonlySimulationState ): WorldEntity[]
-
-  /** Returns true if this world can handle the given effector name. */
-  canHandle( effectorName: string ): boolean
-
-  /** Execute a Will's action in the world */
-  executeAction( request: ActionRequest, state: ReadonlySimulationState ): Promise<ActionResult>
 }
 
 export interface OutboxMessage {

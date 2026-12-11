@@ -21,7 +21,7 @@ import type { DefaultSimulation } from '#core/simulation'
 import type { ClockStepSource } from '#core/clock'
 import type { SimulationEvent, SimulationContext, SimulationState } from '#core/types'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine'
-import type { Cognition, OutboxMessage, effectorInvocation, WorldInterface } from '#types'
+import type { Cognition, OutboxMessage, effectorInvocation } from '#types'
 import type { TextMessage, SensoryInput } from '#senses/index'
 import type { ActivityEvent, ActivityEventHandler } from '#cognition/faculties/planning.engine/engine'
 import { assembleMind, backfillEngineConfigs, resolveExecutiveInterval, type WillConfig } from '#stem/mind'
@@ -53,6 +53,9 @@ import { getRecordTap } from '#core/record.tap'
 import { stateHash, type RestoredStart } from '#stem/tracts/anchor.controller'
 import type { InboundEnvelope } from '#stem/tracts/transport/types'
 import { mergeIdentity } from '#cognition/identity.entity'
+import { declareWorld } from '#cognition/declared.world'
+import type { WorldDescription } from '#cognition/world.description'
+import { guardedWorld } from '#stem/guards/world.guard'
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -254,7 +257,7 @@ export class WillStem {
     if( config.anchoring ) checkAnchoring( config.anchoring )
 
     const
-    { simulation, cognition, outbox } = assembleMind( config.id, config )
+    { simulation, cognition, outbox, world } = assembleMind( config.id, config )
     if( opts.steps ) simulation.clock.setStepSource( opts.steps )
 
     // ── Snapshot restore ─────────────────────────────────────
@@ -324,6 +327,11 @@ export class WillStem {
             if( restored.length )
               logger.info(`[WillStem] identity-self: re-asserted name '${config.name}' after restore`)
           }
+
+          // And what it is told of its world, which is the host's and never the mind's: the
+          // snapshot carries what whoever ran it then had said. Where that was another
+          // place, what it was there is a thing to remember (ONTOLOGY §4.6).
+          declareWorld( simulation.stateManager, world, { whole: true, left: words => cognition.episodicConsolidator.remember( words ) } )
 
           logger.info(
             `[WillStem] Restored snapshot for ${config.id} — ${previousState.entities.size} entities loaded, ` +
@@ -810,6 +818,18 @@ export class WillStem {
   }
 
   /**
+   * Say what this host's world is, or what has changed in it, while the Will runs
+   * (ONTOLOGY §4.7). Merged over what was said before and applied at the next tick.
+   *
+   * Throws here on a description that may not be held. Changes nothing the Will may do,
+   * and nothing it found out for itself.
+   */
+  describeWorld( id: string, world: WorldDescription ): void {
+    const instance = this._get( id )
+    void this._hostInput( instance, { channel: 'world', correlationId: `world-${instance._hostSeq + 1}`, world: guardedWorld( id, world ) } )
+  }
+
+  /**
    * Every input a host hands the stem directly reaches the mind the way a
    * transport peer's does: enqueued now, applied at the next tick, recorded and
    * chained there. Applied between ticks it was already first seen at the next
@@ -845,19 +865,6 @@ export class WillStem {
   getSessionLogPath( id: string ): string | null {
     const instance = this._wills.get( id )
     return instance?.sessionLogger?.filePath ?? null
-  }
-
-  /**
-   * Attach a world interface to a running Will's action executor.
-   * Intended for dev use only — call from runner.ts after createWill().
-   * In production the Will operates without a server-side world;
-   * host-owned effectors are delivered via `agency.invocation` events.
-   */
-  attachWorld( _id: string, _world: WorldInterface ): void {
-    // No-op since the agency cutover: the MotorSchemaExecutor owns enaction. Internal
-    // stances run as agency primitives; world/host-owned schemas route out via the
-    // `agency.invocation` event (reconciled by reconcileInvocation). Kept for the dev
-    // runner's call-site compatibility.
   }
 
   /**
@@ -1058,7 +1065,7 @@ export class WillStem {
   }
 
   /**
-   * Called by the host/WorldInterface after executing a host-owned effector.
+   * Called by the host after executing a host-owned effector.
    * `invocationId` is the correlation handle the host echoed (the awaiting
    * `agency.intent` id). Reconciles it into an `agency.outcome` the ReafferenceEngine
    * consumes — learning the result, freeing the intent, and advancing the plan it

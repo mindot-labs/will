@@ -118,6 +118,28 @@ describe('Will over HTTP', () => {
     ctrl.abort()
   } )
 
+  it('POST /world says what its world is, and GET /world reads what it makes of it', async () => {
+    const say  = ( body: string ) => fetch(`${ base }/world`, { method: 'POST', body } )
+    const read = async () => await ( await fetch(`${ base }/world`) ).json() as { told: { context?: string; kinds: unknown[]; positions: unknown[] }; differs: unknown[] }
+    const until = async ( ok: ( w: Awaited<ReturnType<typeof read>> ) => boolean ) => { let w = await read(); for( let i = 0; i < 100 && !ok( w ); i++ ){ await new Promise( r => setTimeout( r, 50 ) ); w = await read() } return w }
+
+    expect( ( await read() ).told ).toEqual( { kinds: [], positions: [] } )
+    const r = await say( JSON.stringify( { kinds: [ { name: 'lamp' } ], position: { as: 'porter', where: 'the desk' } } ) )
+    expect( r.status ).toBe( 202 )
+    expect( await r.json() ).toMatchObject( { described: true } )
+    expect( ( await until( w => w.told.positions.length > 0 ) ).told ).toMatchObject( { kinds: [ { name: 'lamp' } ], positions: [ { as: 'porter', where: 'the desk' } ] } )
+
+    // Merged, and one that may not be held changes nothing.
+    expect( ( await say( JSON.stringify( { context: 'A small inn.' } ) ) ).status ).toBe( 202 )
+    expect( ( await until( w => !!w.told.context ) ).told ).toMatchObject( { context: 'A small inn.', positions: [ { as: 'porter' } ] } )
+    for( const [ body, why ] of [ [ '{"position":{"where":"x"}}', 'world.position.as is required' ], [ '[]', 'an object' ] ] as const ){
+      const bad = await say( body )
+      expect( bad.status ).toBe( 400 )
+      expect( ( await bad.json() as { error: string } ).error ).toContain( why )
+    }
+    expect( ( await read() ).told.positions ).toHaveLength( 1 )
+  }, 30_000 )
+
   it('unknown routes 404 with the route list (no ask()-shaped route exists)', async () => {
     const r = await fetch(`${ base }/ask`, { method: 'POST', body: '{}' } )
     expect( r.status ).toBe( 404 )

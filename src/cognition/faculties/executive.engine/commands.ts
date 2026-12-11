@@ -9,12 +9,14 @@ import type { ExecutiveSummarizer } from '#llm/summarizer'
 import type { GoalManager } from '#faculties/goal.manager'
 import type { GenerativeModel } from '#cognition/generative.model'
 import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
-import { IS, isOfKind, subjectsOf, wordingOf, type Belief } from '#faculties/semantic.engine/types'
+import { ANSWERS_FOR, IS, isOfKind, subjectsOf, wordingOf, type Belief } from '#faculties/semantic.engine/types'
 import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { logger } from '#core/logger'
-import { conceptIdOf, oneLine, resolveKeid, resolveSubjects, subjectResolverOf, type Resolver } from '#cognition/social.identity'
+import { conceptIdOf, oneLine, resolveKeid, resolveSubjects, SELF_ID, subjectResolverOf, type Resolver } from '#cognition/social.identity'
+import { foundHere } from '#cognition/my.place'
+import { readDeclared } from '#cognition/world.description'
 
 /** Maps the LLM's evidence enum to a numeric supportingEpisodes value for the belief store. */
 export const EVIDENCE_TO_COUNT: Record<string, number> = {
@@ -118,7 +120,8 @@ export function buildStateCommands(
   if( deps.semanticIntegrator ){
     const integrator = deps.semanticIntegrator
     const learned = learnedBeliefs( output, footprint.tickObserved, subjectResolverOf( state.entities as never ),
-      ( kind, n ) => `belief-${ kind === 'fact' ? 'ke' : 'executive' }-${ footprint.tickObserved }-${ n }`)
+      ( kind, n ) => `belief-${ kind === 'fact' ? 'ke' : 'executive' }-${ footprint.tickObserved }-${ n }`,
+      foundHere( readDeclared( state.entities ).positions ) )
 
     for( const belief of learned ){
       effects.push( () => integrator.integrateExecutiveBelief( belief, footprint.tickObserved ) )
@@ -335,6 +338,9 @@ const ADDRESS_ARG_KEYS = new Set([ 'to', 'recipient', 'target', 'targetEntityId'
 /** A list the model was asked for: it may come back as one item, or not at all. */
 const listed = <T>( v: T[] | T | undefined | null ): T[] => Array.isArray( v ) ? v : v === undefined || v === null ? [] : [ v ]
 
+/** The mind, by what it calls itself. */
+const asSelf = ( ref: unknown ): unknown => typeof ref === 'string' && /^(me|myself|i|agent-self)$/i.test( ref.trim() ) ? SELF_ID : ref
+
 /**
  * What was learned of anyone, as far as it can be read. A model writes this, so a list may
  * stand where one name belongs, a number for an id, anything at all for a name. A list here
@@ -343,7 +349,7 @@ const listed = <T>( v: T[] | T | undefined | null ): T[] => Array.isArray( v ) ?
 const told = ( updates: KnownEntityUpdate[] | undefined ): KnownEntityUpdate[] =>
   listed( updates ).flatMap( u => listed( u?.keid as unknown ).flatMap( ref => {
     const keid = typeof ref === 'number' ? String( ref ) : ref
-    if( typeof keid !== 'string' || !keid.trim() || keid.trim() === 'agent-self') return []
+    if( typeof keid !== 'string' || !keid.trim() || asSelf( keid ) === SELF_ID ) return []
     const { name, sameAs, feeling, ...rest } = u
     const same = listed( sameAs as unknown ).find( s => typeof s === 'string' && s.trim() ) as string | undefined
     const felt = typeof feeling === 'string' ? parseFloat( feeling ) : feeling
@@ -386,14 +392,18 @@ export function learnedBeliefs(
   tick:    Tick,
   resolve: Resolver,
   id:      ( kind: 'belief' | 'fact', n: string ) => string,
+  /** The mark of where the mind is now (`foundHere`), for what it finds it answers for. */
+  here:    readonly string[],
 ): Belief[] {
   const out: Belief[] = []
   const add = ( b: Omit<Belief, 'about' | 'relation' | 'lastUpdatedAt'>, subjects: unknown, relation?: unknown ): void => {
-    const about  = resolveSubjects( subjects, resolve )
-    // How one stands to another takes two. A belief of the mind's own ("I tend the
-    // ferns") names one, and its words say the rest.
-    const stands = about && about.length > 1 && typeof relation === 'string' ? oneLine( relation ) : ''
-    out.push({ ...b, lastUpdatedAt: tick, ...subjectsOf({ about, relation: stands }) })
+    const said   = typeof relation === 'string' ? oneLine( relation ) : ''
+    // How one stands to another takes two, and the mind itself may be one of them. A
+    // belief that says no such thing names whom else it is about, and its words say the rest.
+    const about  = resolveSubjects( listed( subjects ).map( asSelf ), resolve, { self: said !== '' } )
+    const stands = about && about.length > 1 ? ( /^answers? for$/i.test( said ) ? ANSWERS_FOR : said ) : ''
+    const mine   = stands === ANSWERS_FOR && about![ 0 ] === SELF_ID
+    out.push({ ...b, lastUpdatedAt: tick, ...( mine ? { tags: [ ...b.tags, ...here ] } : {} ), ...subjectsOf({ about, relation: stands }) })
   }
 
   listed( learned.newBeliefs ).forEach( ( nb, i ) => {

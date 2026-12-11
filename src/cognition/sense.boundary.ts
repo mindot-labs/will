@@ -61,6 +61,7 @@
 // perceives nothing. A new engine writing a new undeclared type fails it.
 // ─────────────────────────────────────────────────────────────
 
+import { DECLARED_WORLD_TYPE } from '#cognition/world.description'
 import { CONSEQUENCE_TYPE, ENACTED_TYPE } from '#agency/consequence'
 import { AVAILABILITY_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { REVOCATION_TYPE }  from '#agency/revocation'
@@ -108,6 +109,8 @@ export const MIND_OWN_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'theory_of_mind', 'reputation',
   // A kind is an idea it holds about them (ONTOLOGY §4.2).
   'known-entity', 'known-entity-alias', CONCEPT_TYPE,
+  // What it was told of where it is (§4.5). It was told; it did not see it happen.
+  DECLARED_WORLD_TYPE,
 
   // ── conversation records ──────────────────────────────────────
   // SocialPerception is the sense that owns these (it reads

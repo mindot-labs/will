@@ -58,7 +58,7 @@ describe('a facet is told who it is, not what it runs on', () => {
     expect( p ).toContain('Right now my whole attention is on')
     expect( p ).toContain('Active Conversation')
 
-    const role = p.slice( p.indexOf('## My Role'), p.indexOf('## Output Guidelines') )
+    const role = p.slice( p.indexOf('## How I Am Thinking Now'), p.indexOf('## Output Guidelines') )
     expect( role, 'the role block must not restate the name').not.toContain('Lora')
   } )
 
@@ -99,7 +99,7 @@ describe('a nameless mind is nameless, in every mode', () => {
   it('reads identically for a nameless mind — the facet role names nobody at all', () => {
     const withName = build('facet', 'Lora')
     const without  = build('facet', '')
-    const role = ( p: string ) => p.slice( p.indexOf('## My Role'), p.indexOf('## Output Guidelines') )
+    const role = ( p: string ) => p.slice( p.indexOf('## How I Am Thinking Now'), p.indexOf('## Output Guidelines') )
     expect( role( withName ) ).toBe( role( without ) )
     expect( without ).not.toContain('I am .')
   } )

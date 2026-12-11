@@ -53,11 +53,12 @@ import { kindHeldIn } from '#faculties/semantic.engine/types'
 import type { KnownEntityUpdate } from '#faculties/executive.engine/types'
 import { TERMINAL_STATUSES } from '#faculties/planning.engine/types'
 import {
-  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, readVouched, kindsOf, mindsOf,
+  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, readVouched, kindsOf, mindsOf, toldKinds,
   beingWord, conceptIdOf, oneLine, CONCEPT_TYPE, MINDS_EVIDENCE,
   type Concept, type Handle, type MindsBy, type Vouched,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
+import type { DeclaredKind } from '#cognition/world.description'
 
 export interface KnownEntityTrackerConfig {
   /** How fast familiarity rises per encounter (saturating toward 1). Channel A: openness. */
@@ -207,6 +208,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _concepts = new Map<string, Concept>()
   /** Since when no belief has been about a kind. One nothing is about is let go. */
   private _unsaid = new Map<string, Tick>()
+  /** The kinds its host says there are, as of this tick, under the kind each is held as. Read and never kept. */
+  private _toldKinds: ReadonlyMap<string, DeclaredKind> = new Map()
   /** True after dossiers have been rehydrated from persisted state on first tick. */
   private _restored = false
 
@@ -348,7 +351,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
-    this._heldTo = this._readHeldTo( state )
+    this._heldTo    = this._readHeldTo( state )
+    this._toldKinds = toldKinds( state.entities, this._aliases )
 
     // Familiarity fades a little each tick — absence dims the sense of an entity.
     for( const d of this._dossiers.values() )
@@ -500,6 +504,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         of.set( held.concept, ( e.metadata['confidence'] as number ) ?? 0 )
         is.set( held.keid, of )
       }
+      for( const id of meant ) this._takeUp( id )
       for( const id of meant )
         // A thing's kind is not one more fact beside itself (_resolution counts it).
         if( !held || id === held.concept ) facts.set( id, ( facts.get( id ) ?? 0 ) + 1 )
@@ -733,9 +738,21 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
   // ── Kinds ────────────────────────────────────────────────
 
-  /** The kind a word names, when the mind holds one. */
+  /** The kind a word names, when the mind holds one, or was told of one and now says something of it itself. */
   private _kindCalled( word: string ): Concept | undefined {
-    return this._concepts.get( canonicalOf( this._aliases, conceptIdOf( word ) ) )
+    const id = canonicalOf( this._aliases, conceptIdOf( word ) )
+    this._takeUp( id )
+    return this._concepts.get( id )
+  }
+
+  /**
+   * Hold a kind the mind was only told of, now that it knows something of it itself: what
+   * it found is its own, and outlasts the place that told it. Only the word is taken. What
+   * was SAID of the kind stays the host's (ONTOLOGY §4.5).
+   */
+  private _takeUp( id: string ): void {
+    const told = this._toldKinds.get( id )
+    if( told && !this._concepts.has( id ) ) this._conceive( told.name )
   }
 
   /** Begin a kind, the first time something is said to be of it. */
@@ -761,8 +778,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
   /**
    * Whether each referent nothing stronger has spoken for is someone or something, as the
-   * surest of its kinds that the mind has said it of. What it found this to be comes
-   * before what the host calls it.
+   * surest of its kinds that says. What it found this to be comes before what the host
+   * calls it, and what it found of a kind before what it was told of one.
    *
    * Only from the kind to the thing. That the one helper it has met is someone does not
    * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
@@ -770,7 +787,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _settleMinds(): void {
     for( const d of this._dossiers.values() ){
       if( weightOf( d.mindsBy ) > weightOf('kind') ) continue
-      const says = kindsOf( d, this._aliases ).map( id => this._concepts.get( id )?.minds ).find( m => m !== undefined )
+      const says = kindsOf( d, this._aliases ).map( id => this._concepts.get( id )?.minds ?? this._toldKinds.get( id )?.minds ).find( m => m !== undefined )
       if( says !== undefined ){ d.minds = says; d.mindsBy = 'kind' }
       else if( d.mindsBy === 'kind'){
         // Its kinds no longer say. What it was before them: perceived, or only heard of,

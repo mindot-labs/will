@@ -43,6 +43,7 @@ import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { resolverOf, resolveSubjects } from '#cognition/social.identity'
 import { aboutOf } from '#senses/about'
+import { leaning } from '#cognition/my.place'
 
 export interface WorkingMemoryConfig {
   /** Maximum chunks in working memory (default 7, Miller's Law) */
@@ -303,6 +304,8 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
   private _ingestPercepts( state: ReadonlySimulationState, tick: Tick ): void {
     const fresh: Array<{ entity: SimulationEntity; summary: string; salience: number }> = []
     const present = new Set<string>()
+    // What is mine to look after weighs somewhat more than it was sent with (my.place).
+    const weigh   = leaning( state )
 
     for( const entity of state.entities.values() ){
       if( entity.type !== 'percept') continue
@@ -314,8 +317,7 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
       const summary = ( entity.metadata?.summary ?? entity.metadata?.content ?? '') as string
       if( !summary || summary.startsWith('New percept:') ) continue
 
-      const salience = typeof entity.metadata?.salience === 'number' ? entity.metadata.salience : 0
-      fresh.push({ entity, summary, salience })
+      fresh.push({ entity, summary, salience: weigh( entity.metadata ) })
     }
 
     // Percepts are swept from state after two ticks; forget having seen them then.

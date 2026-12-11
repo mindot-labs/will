@@ -1,6 +1,6 @@
 # ONTOLOGY — how a mind comes to know what kind of world it is in
 
-> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; P0 to P3 landed, P4 and P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); §3.1 to §3.6, §3.8 and §3.9 are fixed, and §4.2 to §4.4 exist in the engine
+> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; all of it landed, P0 to P5. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); all of §3 is fixed, and §4 and §5 exist in the engine
 
 > An ontology is three questions: **what kinds of thing are there, how do they
 > stand to each other, and what do they mean to me?** Every mind answers them.
@@ -255,6 +255,9 @@ its snapshot under a *different* profile goes on reciting the old place.
 
 The prompt does have a section called `## My Role`. It describes the
 *architecture* ("the unified cognitive core") and not the mind's place anywhere.
+
+*Fixed in P4 (§4.6, §4.7):* the place is the host's to say, at any time, and is what the
+host there now says. That section is now `## How I Am Thinking Now`.
 
 ### 3.8 It speaks of everything as a person
 
@@ -676,9 +679,11 @@ interface Position {
   where?:      string
   answersFor?: Array<{ what: string; about?: string[] }>   // kinds or referents
   answersTo?:  string[]                                    // referents
-  source:      'declared' | 'learned'
 }
 ```
+
+There is no `source` on it. The declared half is a `Position` and the learned half is a
+belief (*How P4 does it*, below), so where one came from is which of the two it is.
 
 | | Persona | Position | Goal |
 |---|---|---|---|
@@ -720,7 +725,7 @@ interface WorldDescription {
   context?:  string        // prose about the place: what a profile's `context` is today
   kinds?:    Array<{ name: string; description?: string; minds?: boolean
                      relations?: Array<{ name: string; to: string; description?: string }> }>
-  position?: Position
+  position?: Position | Position[]
 }
 ```
 
@@ -742,6 +747,67 @@ the first week. It must never become the price of entry.
 describes a world it has never seen, reading only this contract and one example.
 And a mind resumed under a different description speaks of the new place (§3.7).
 
+#### How P4 does it
+
+**One record of what was said.** `src/cognition/declared.world.ts` is the one writer
+of `world.declared`, a single entity that holds the description as merged so far. It
+writes no belief, kind or dossier, and nothing else writes it. Its context is also put
+into the identity prompt, through that entity's own writer.
+
+| When | What the declaration becomes |
+|---|---|
+| Creation | the profile's description with `WillConfig.world` merged over it |
+| A resume or a wake | the same, from the host there now. What the old one declared is gone, as what it called the mind is |
+| While running | merged, at the next tick, through the inbound door every other input uses. So it is recorded, chained and replayed |
+
+In a merge a kind is found by its word, as a learned one is (`conceptIdOf`), and only
+the fields given change. Withdrawing is written: `null` for the context or the position,
+`withdrawn: true` on a kind. Every word passes the identity guard first, because all of
+it reaches the prompt.
+
+**A declared kind is not a learned one.** It makes no `concept`. The two share an id, so
+each is shown beside the other on one line: *I was told: opens at six. What I know of
+them: …*. What a kind is told to be (`minds`) settles a thing of that kind only while
+the mind has said nothing itself, and goes when it is withdrawn. Once the mind holds
+something of its own about a kind it was only told of, it holds the kind.
+
+**What I answer for, given or found.** The declared half is the position. The learned
+half is a belief like any other, joining me to it by one relation the engine reads,
+`answer for`, as it reads `is`: *I answer for the north beds*. So it is doubted,
+repeated and faded, and needs no second store. `agent-self` may therefore be one end of
+a belief, beside another subject, and still never has a dossier.
+
+**Leaning.** One function (`leaning`) raises a percept's weight when it is about
+something I answer for: the thing itself, or anything of that kind. What I was told, I was
+told; what I found leans as far as I am sure of it. It is read where the
+mind chooses what to notice: the allocator, working memory's contest for a slot, and the
+order of `## Percepts`. The salience its host sent stays as sent, so a position never
+decides what may *interrupt* (the rupture gate and the executive's wake-up read the
+host's number). `s + lean · sure · s · (1 − s)`: nothing that weighed nothing begins to
+weigh, and nothing passes 1. `positionLean` is an option of the attention config, and its
+default is measured (§8.2).
+
+**Duties and goals.** Nothing in the engine turns a duty into a goal. The mind has them
+in view, and the cycle that already wakes a goalless mind is where it draws on them.
+
+**Leaving a place.** When what I am or where I am it changes, the old position is written
+as an episode: *I used to be the caretaker at the north house. I answered for …*. A change
+in what I answer for alone is not a departure. What I had found I answer for was found
+*there*: each such belief carries a mark of the place, stays exactly as it is, and counts
+only while I hold a position at that place. Going back, it counts again. One found while I
+held no position was found nowhere in particular, and counts wherever I am. A wake does the
+same, since the artifact carries the position it was distilled under and never hands it on
+as one. Only that one: the positions held before it are episodes, and an artifact carries
+no episodes, so what is left of them after a wake is what the mind came to believe there.
+
+**A host that says nothing has nothing declared.** On a resume and a wake the record is
+what that host gives then, so one that gives no world leaves none, and one that added to it
+with `describe()` while the mind ran gives that again.
+
+*Checks.* No file but the writer names the entity type in a write, and the writer cannot
+name a belief, a kind or a dossier. A position that says it may spend money changes no
+verdict and no grant, and no module of the policy or the grants reads one.
+
 ---
 
 ## 5. How it meets the world, in both directions
@@ -761,6 +827,21 @@ lets it ask whether it is still true.
 how sure it is, and where it disagrees with what it was told. A host can look at
 that. It can never write to it.
 
+#### How P5 does it
+
+`viewWorld( state )`, as `will.world()`, `GET /world` and the `will://world` resource. It
+is computed from state on request, holds no reference into it, and gives: what was told;
+each kind, with what was told of it beside what was found; each thing, with the same; the
+relations found; what the mind has found it answers for; and `differs`, where the two can
+be compared exactly:
+
+- told it is one kind, and found to be others and not that one;
+- told that a kind, or a thing of it, is someone, and found to be something, or the reverse.
+
+**A sentence is never judged against a sentence.** No measure of text tells a paraphrase
+from a contradiction (§8.6). *Opens at six* and *found it shut at six three times* are
+handed back side by side with how sure the mind is, and whoever reads them sees it.
+
 ---
 
 ## 6. Phases
@@ -773,8 +854,8 @@ Each lands alone, leaves the suite green, and is useful if the next never comes.
 | **P1** ✓ | **Facts with subjects (§4.3).** Landed 2026-12-10. `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
 | **P2** ✓ | **Kinds and relations (§4.2, §4.3).** Landed 2026-12-11. `concept`, `is`, `relation`, revisable sentience; the general words of §3.8, and a place joined to whoever is reached in it (§3.9) | Both fixture worlds learn kinds from scratch, with nothing declared |
 | **P3** ✓ | **Signals about things (§4.4).** Landed 2026-12-11, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
-| **P4** | **The door and the position (§4.5, §4.6, §4.7)** | Both worlds described. A position changed while running. One worked example |
-| **P5** | **The view back to the host (§5)** | A host reads a disagreement between its record and the mind |
+| **P4** ✓ | **The door and the position (§4.5, §4.6, §4.7).** Landed 2026-12-11. `world` at creation, resume and wake, `describe()` while running; `## My Place Here`, attention and a duty found | Both worlds described. A position changed while running. One worked example |
+| **P5** ✓ | **The view back to the host (§5).** Landed 2026-12-11. `will.world()`, `GET /world`, `will://world` | A host reads a disagreement between its record and the mind |
 
 P0 depended on nothing here and went first, then P1. P3 must
 not ship before P2: without kinds, every object that passes becomes something to
@@ -808,7 +889,24 @@ nothing more from the engine, and the engine needs to know nothing about it.
    [[KNOWN_ENTITY]]'s doctrine is that what matters fades more slowly. A bond
    could slow the facts beneath it. To be measured after P1, not guessed before.
 2. **How much should a position weigh in attention?** Enough to lean, not enough
-   to blind. The number is measured on a run, never picked.
+   to blind. The number is measured on a run, never picked. *Measured in P4, offline,* on
+   the real working memory: streams of 12 to 40 percepts at once, a fifth of them mine,
+   with no model in the loop. What is mine gains steadily and never levels off, so only
+   the cost can set the number. In two of the three streams (most things middling, or most
+   things faint) no strong stranger (0.8 or more) is lost even at 0.9. In the third, where
+   one thing in six is strong, each step costs more than the last:
+
+   | Lean | Mine held | Strong strangers held |
+   |---|---|---|
+   | 0 | 28.9% | 93.3% |
+   | 0.2 | 32.8% | 92.0% |
+   | **0.4** | **36.7%** | **90.4%** |
+   | 0.5 | 38.7% | 89.3% |
+   | 1 | 49.4% | 81.8% |
+
+   0.4 is the most it can be with nine strong strangers in ten still noticed there. The
+   nine in ten is a choice; the number follows from it. *Still owed:* the same count on a
+   living Will, whose host's numbers will have a shape of their own.
 3. **Who told me?** A fact with a subject can also carry its source, and then a
    mind can see that what it knows about one person came from another in
    confidence. That is worth having. Whether it belongs on the belief or on the
@@ -819,8 +917,8 @@ nothing more from the engine, and the engine needs to know nothing about it.
    goes for noticing that every helper it has met is someone (§4.2): said to the mind, it
    is an observation it can agree with or not.
 5. **What does one Will owe another about kinds?** Two Wills in one place may use
-   one word for two things. Nothing here settles that, and P5 is where it would
-   first be seen.
+   one word for two things. Nothing here settles that. A host that reads `world()` from
+   both can see it.
 6. **How does a mind say "I already believe that"?** A repeat reinforces only when
    the sentence is the same, and real minds nearly always put it another way (2 in
    231). No measure of text can tell a paraphrase from a contradiction. The mind

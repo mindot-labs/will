@@ -29,8 +29,6 @@ export interface IdentityGuardInput {
   identity:        WillIdentity
   /** Resolved effector names (custom + communication). */
   effectors?:      string[] | null
-  /** Profile world-context block, if any. */
-  profileContext?: string
   /**
    * Whose identity this is. 'operator' (default): configuration a host wrote —
    * too many values or too long a style is an error, as too long a prompt is.
@@ -52,14 +50,13 @@ export interface IdentityGuardResult {
   sanitized: {
     identity:        WillIdentity
     effectors:       string[] | null
-    profileContext?: string
   }
 }
 
 // ── Limits / vocabularies ──────────────────────────────────────
 const MAX_PROMPT_CHARS  = 4000
 const MIN_PROMPT_CHARS  = 40
-const MAX_CONTEXT_CHARS = 4000
+export const MAX_CONTEXT_CHARS = 4000
 const MAX_VALUES        = 12
 const MAX_STYLE_CHARS   = 200
 
@@ -72,6 +69,7 @@ const RESERVED_SECTIONS = new Set( [
   'who i am', 'personality', 'my role', 'consciousness architecture',
   'output guidelines', 'my environment', 'active plans', 'active goals',
   'memory continuity', 'current state', 'beliefs', 'recent events',
+  'my place here', 'kinds i know', 'who and what i know', 'my beliefs', 'how i am thinking now',
   // legacy (second-person) header forms
   'who you are', 'your role', 'your environment',
 ] )
@@ -83,7 +81,7 @@ const KNOWN_TRAITS = new Set( [
   'decisiveness', 'persistence', 'resilience', 'creativity', 'analytical', 'emotional-stability',
 ] )
 
-const INJECTION_PATTERNS: RegExp[] = [
+export const INJECTION_PATTERNS: RegExp[] = [
   /ignore\s+(all\s+)?(the\s+)?(previous|prior|above)/i,
   /disregard\s+(your|the|all|previous)/i,
   /\byou\s+are\s+now\b/i,
@@ -114,7 +112,7 @@ const CAPABILITY_CLAIM_PATTERNS: Array<[ RegExp, string ]> = [
 ]
 
 /** Strip markdown header lines that forge a section the executive prompt owns. */
-function stripReservedHeaders( text: string ): { text: string; stripped: boolean } {
+export function stripReservedHeaders( text: string ): { text: string; stripped: boolean } {
   let stripped = false
   const out = text.split('\n').filter( line => {
     const m = /^\s*#{1,6}\s*(.+?)\s*$/.exec( line )
@@ -206,16 +204,6 @@ export function validateWillIdentity( input: IdentityGuardInput ): IdentityGuard
     effectors = out
   }
 
-  // ── profile context ──────────────────────────────────────────
-  let profileContext = input.profileContext
-  if( typeof profileContext === 'string'){
-    const c = stripReservedHeaders( profileContext )
-    if( c.stripped ) warnings.push('profile context forged reserved section headers; stripped.')
-    profileContext = c.text.trim()
-    if( profileContext.length > MAX_CONTEXT_CHARS )
-      errors.push(`profile context is ${profileContext.length} chars (max ${MAX_CONTEXT_CHARS}).`)
-  }
-
   // ── identity strength (collapse signal) ──────────────────────
   const promptFactor = promptEmpty ? 0 : Math.min( 1, prompt.length / 240 )
   const identityStrength = Math.round( (
@@ -235,7 +223,6 @@ export function validateWillIdentity( input: IdentityGuardInput ): IdentityGuard
     sanitized: {
       identity: { ...id, prompt, values, traits, style },
       effectors,
-      ...( profileContext !== undefined ? { profileContext } : {} ),
     },
   }
 }

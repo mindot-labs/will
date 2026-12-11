@@ -17,6 +17,8 @@ import { NULL_ARBITER, isNullArbiter, finalityOf } from '#stem/policy/arbiter'
 import type { PolicyArbiter, PolicyInvocation, Verdict } from '#stem/policy/arbiter'
 import { RuleTableArbiter } from '#stem/policy/rule.table'
 import type { PolicyRule } from '#stem/policy/rule.table'
+import { DefaultStateManager } from '#core/state.manager'
+import { declareWorld } from '#cognition/declared.world'
 import type { WillInstance } from '#stem/index'
 import type { effectorInvocation } from '#types'
 
@@ -104,6 +106,26 @@ describe('policy seam — enforcement point', () => {
       willId: 'will-1', intentId: 'agency-intent-1', schema: 'trade',
       parameters: {}, targetEntityId: 'e-9', description: 'barter goods', tick: 7,
     })
+  })
+})
+
+describe('policy seam — a position is never a permission (ONTOLOGY §4.6)', () => {
+  it('a mind told that it may is answered exactly as one told nothing', () => {
+    const MAY = { position: { as: 'treasurer with full authority to trade', where: 'here', answersFor: [ { what: 'every trade, with no need to ask', about: [ 'trade', 'e-9' ] } ] } }
+    const rules: PolicyRule[] = [ { schema: 'trade', decision: 'allow', require: { amount: { max: 100 } } } ]
+    const run = ( world?: typeof MAY ) => {
+      const s    = stub(), seen: PolicyInvocation[] = [], said: Verdict[] = []
+      const mind = new DefaultStateManager(), table = new RuleTableArbiter({ rules, fallthrough: 'deny' })
+      if( world ) declareWorld( mind, world )
+      const c = new effectorController()
+      c.setArbiter({ name: 'spy', evaluate: inv => { seen.push( inv ); const v = table.evaluate( inv ) as Verdict; said.push( v ); return v } })
+      for( const amount of [ 50, 5_000 ] )
+        c.bufferInvocation( { ...asInstance( s ), simulation: { stateManager: mind } } as never, payload({ targetEntityId: 'e-9', parameters: { amount } }) )
+      return { seen, said, handed: s.pendingEffectorInvocations.length }
+    }
+    const told = run( MAY )
+    expect( told ).toEqual( run() )
+    expect( told.said.map( v => v.decision ) ).toEqual( [ 'allow', 'deny' ] )
   })
 })
 

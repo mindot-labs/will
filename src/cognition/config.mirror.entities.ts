@@ -16,6 +16,7 @@ import { WillConfig } from '#stem/mind'
 import type { StateManager } from '#core/state.manager'
 import { DEFAULT_FORGETTING_RATE_PER_SECOND } from '#faculties/forgetting.curve'
 import { DEFAULT_BELIEF_DECAY_PER_SECOND } from '#faculties/semantic.engine/types'
+import { POSITION_LEAN } from '#cognition/my.place'
 
 export interface EngineConfigEntity {
   id:     string
@@ -84,6 +85,7 @@ export function buildEngineConfigEntities( config: WillConfig, executiveInterval
         costPerFocus: 5,
         maxFoci:      4,
         shiftInertia: 0.7,
+        positionLean: POSITION_LEAN,
       },
     },
     {

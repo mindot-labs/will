@@ -203,6 +203,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
           newBeliefs?: ExecutiveOutputFull['newBeliefs']
           knownEntityUpdates?: ExecutiveOutputFull['knownEntityUpdates']
           tick?: Tick
+          here?: string[]
         }
 
         // When the facet reasoned, in sim ticks (R2), never wall-clock. This was the
@@ -212,7 +213,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
 
         // Through the same function as the executive's own cycle (learnedBeliefs).
         for( const belief of learnedBeliefs( payload, learnedAt, this._who,
-          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`) )
+          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`, payload.here ?? [] ) )
           this.integrateExecutiveBelief( belief, undefined, 'facet')
 
         break
@@ -695,7 +696,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
     const moved = new Set<Belief>()
     for( const b of this._beliefs ){
       if( !b.about ) continue
-      const now = resolveSubjects( b.about, this._who ) ?? b.about
+      const now = resolveSubjects( b.about, this._who, { self: !!b.relation } ) ?? b.about
       if( now.length === b.about.length && now.every( ( id, i ) => id === b.about![ i ] ) ) continue
       b.about = now
       if( now.length < 2 ) delete b.relation   // the two were one: nothing stands to itself

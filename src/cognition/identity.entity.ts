@@ -19,7 +19,7 @@
 //   so her own system prompt read:
 //
 //       I am Lora, COO of Mindot...          ← the tenant, from her PMA
-//       ## My Role
+//       ## My Role                             ← `## How I Am Thinking Now` since
 //       I am a focused facet of Will ...     ← the container, from the fallback
 //
 //   She spent 2,773 ticks trying to resolve that, concluded "I am Will. Not
@@ -258,11 +258,16 @@ export function readPersona( metadata: Record<string, unknown> | undefined ): st
   // silently recovers nothing and the caller then composes a second preamble on
   // top of the first. Measured: a live Will woke with a 4132-char prompt reciting
   // its own architecture twice.
-  const header = prompt.indexOf('## Who I Am')
-  if( header !== -1 ) return prompt.slice( header + '## Who I Am'.length ).trim()
+  //
+  // And never the environment beneath it, which is the place's and is composed anew:
+  // left in, it would be there twice, and be carried to the next place as the mind's own.
+  const alone  = ( text: string ): string => text.split( /^## (?:My|Your) Environment\s*$/m )[ 0 ]!.trim()
+  // Either form of both headers: the earliest minds were composed in the second person.
+  const header = /## Who (?:I Am|You Are)/.exec( prompt )
+  if( header ) return alone( prompt.slice( header.index + header[ 0 ].length ) )
 
   if( prompt.startsWith( WILL_CORE_PREAMBLE ) )
-    return prompt.slice( WILL_CORE_PREAMBLE.length ).replace( /^\s*##\s*Who I Am\s*/, '').trim()
+    return alone( prompt.slice( WILL_CORE_PREAMBLE.length ).replace( /^\s*##\s*Who I Am\s*/, '') )
 
   // No preamble in it at all ⇒ it is already just the persona.
   return prompt.trim()

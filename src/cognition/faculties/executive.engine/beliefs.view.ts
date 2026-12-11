@@ -12,7 +12,7 @@
 
 import type { ExecutiveContext } from '#faculties/executive.engine/types'
 import { identityOf, kindHeldIn, wordingOf, type Belief } from '#faculties/semantic.engine/types'
-import { beingWord, isConceptId, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { beingWord, isConceptId, resolveSubjects, SELF_ID, type Resolver } from '#cognition/social.identity'
 
 type Shown  = ExecutiveContext['beliefs'][number]
 type Known  = NonNullable<ExecutiveContext['knownEntities']>[number]
@@ -169,6 +169,7 @@ function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, shared: Rea
   const about = b.about ?? []
   const label = ( id: string ): string | undefined => {
     if( id === of ) return undefined
+    if( id === SELF_ID ) return names( b.statement, [ 'I', 'me', 'my', 'mine' ] ) ? undefined : 'I'
     const p = known.get( id )
     if( !p && isConceptId( id ) ) return undefined   // a kind on its way; the words say which
     const hostId = p?.ids?.[ 0 ]

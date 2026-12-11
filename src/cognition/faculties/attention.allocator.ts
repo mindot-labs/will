@@ -31,6 +31,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel } from '#cognition/generative.model'
 import { ACP_SELF_PRECISION } from '#cognition/acp'
 import { readEffectiveParams } from '#cognition/persona.prior'
+import { leaning } from '#cognition/my.place'
 
 export interface AttentionAllocatorConfig {
   /** Maximum attention capacity (baseline, before modulation) */
@@ -390,14 +391,16 @@ export class AttentionAllocator implements SimulationEngine, CognitiveEngine {
 
   /**
    * Extract salience signals from perceptual entities.
-   * Entities with higher salience demand more attention.
+   * Entities with higher salience demand more attention, and what is mine to look after
+   * demands somewhat more than it was sent with (my.place).
    */
   private _extractSalienceSignals( state: ReadonlySimulationState ): Map<string, number> {
     const salienceMap = new Map<string, number>()
+    const weigh       = leaning( state )
 
     for( const [ id, entity ] of state.entities ){
       if( entity.type === 'percept' && entity.metadata?.salience !== undefined )
-        salienceMap.set( id, entity.metadata.salience as number )
+        salienceMap.set( id, weigh( entity.metadata ) )
 
       // Also check for explicit attention demands (urgent events)
       if( entity.type === 'attention.demand')

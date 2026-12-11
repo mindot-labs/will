@@ -52,6 +52,8 @@ import {
   ALIAS_TYPE, CONCEPT_TYPE, readAliases, canonicalOf, mindsOf, readHandles, readVouched, resolverOf,
   type Concept, type Handle, type MindsBy, type Vouched,
 } from '#cognition/social.identity'
+import { leave } from '#cognition/declared.world'
+import { readDeclared, type Position } from '#cognition/world.description'
 import { beliefEntity, readSubjects, subjectsOf } from '#faculties/semantic.engine/types'
 
 // ── Schema version ─────────────────────────────────────────────
@@ -268,6 +270,11 @@ export interface PMASnapshot {
   relationships:     PMARelationshipStub[]
   /** Every kind of thing it knows. Omitted when it knows none. */
   kinds?:            PMAKind[]
+  /**
+   * What the mind was where it was distilled (ONTOLOGY §4.6). For it to remember if it
+   * wakes somewhere else, and never a claim there: what it is, the host there now says.
+   */
+  positions?:        Position[]
   /** Total episodic memory count at snapshot time (metadata only — episodes not stored) */
   episodicCount:     number
 
@@ -340,6 +347,7 @@ export class PMADistiller {
     const aliases       = this._aliasesOf( state )
     const relationships = this._extractRelationships( state, aliases )
     const kinds         = this._extractKinds( state, aliases )
+    const positions     = readDeclared( state.entities ).positions
     const episodicCount = state.metrics.get('memory.episodic_total') ?? 0
 
     const emotionalBio = this._readEmotionalBio( willId, dataDir )
@@ -367,6 +375,7 @@ export class PMADistiller {
       behavioral:        behavioral.fingerprint,
       relationships,
       ...( kinds.length > 0 ? { kinds } : {} ),
+      ...( positions.length > 0 ? { positions } : {} ),
       episodicCount,
       ...( persona ? { persona } : {} ),
       ...( carryCompetence ? { competence } : {} ),
@@ -929,6 +938,11 @@ export class PMALoader {
       trustPropensity:   pma.identity.trustPropensity,
       memoryPersistence: pma.identity.memoryPersistence,
     })
+
+    // ── 1a. Where it was ──────────────────────────────────────
+    // The host here has already said what the mind is now, or said nothing (assembleMind).
+    // Once: the same artifact may be loaded into the same mind twice, and it left only once.
+    leave( pma.positions ?? [], readDeclared( held ).positions, words => cognition.episodicConsolidator.remember( words, { once: true } ) )
 
     // ── 1b. Persona (learned self-tuning from the metacognition cycle) ──
     // Restored as entities — the wired path — so the accreted persona-prior +
