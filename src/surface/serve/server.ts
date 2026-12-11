@@ -12,6 +12,10 @@
 //                         real outcome, never an error
 //   GET  /utterances      SSE stream of projections (utterance/emotion/action)
 //   GET  /state           snapshot of its inner life
+//   GET  /world           what it was told of its world, what it found, and where
+//                         they differ (read-only)
+//   POST /world           say what its world is, or what changed in it → 202, or
+//                         400 with what is wrong with it
 //   POST /save            checkpoint the living mind (non-destructive)
 //   GET  /health          liveness: name, tick, uptime
 //
@@ -96,6 +100,17 @@ export function buildWillHttpServer( will: Will, opts: WillHttpOptions = {} ): S
       case 'GET /state':
         return json( res, 200, will.state() )
 
+      case 'GET /world':
+        return json( res, 200, will.world() )
+
+      case 'POST /world': {
+        const body = await readJsonBody( req )
+        // 202: merged at the next tick, over what was said before.
+        try { will.describe( body ) }
+        catch( err ){ return json( res, 400, { error: ( err as Error ).message } ) }
+        return json( res, 202, { described: true, tick: will.state().tick } )
+      }
+
       case 'POST /perceive': {
         const body = await readJsonBody( req )
         const text = typeof body.text === 'string' ? body.text : ''
@@ -152,7 +167,7 @@ export function buildWillHttpServer( will: Will, opts: WillHttpOptions = {} ): S
       default:
         return json( res, 404, {
           error: `no such route: ${ route }`,
-          routes: [ 'GET /health', 'GET /state', 'POST /perceive', 'GET /next-utterance', 'GET /utterances (SSE)', 'POST /save' ],
+          routes: [ 'GET /health', 'GET /state', 'GET /world', 'POST /world', 'POST /perceive', 'GET /next-utterance', 'GET /utterances (SSE)', 'POST /save' ],
         } )
     }
   }

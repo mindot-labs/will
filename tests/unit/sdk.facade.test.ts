@@ -101,6 +101,24 @@ describe('Will facade', () => {
   }, 30_000 )
 } )
 
+describe('Will facade — its world', () => {
+  it('is described at creation, changed while it runs, and given again at a wake', async () => {
+    const until = async ( w: Will, ok: () => boolean ) => { for( let i = 0; i < 100 && !ok(); i++ ) await new Promise( r => setTimeout( r, 20 ) ); return w.world().told }
+    const will = await Will.create( { ...base, name: 'Placed', identity: { prompt: 'I am Placed.' }, world: { kinds: [ { name: 'lamp' } ], position: { as: 'porter', where: 'the desk' } } } )
+    expect( will.world().told ).toMatchObject( { kinds: [ { name: 'lamp' } ], positions: [ { as: 'porter' } ] } )
+    expect( will.describe( { position: { as: 'host', where: 'the hall' } } ) ).toBe( will )
+    expect( await until( will, () => will.world().told.positions[ 0 ]?.as === 'host') ).toMatchObject( { kinds: [ { name: 'lamp' } ], positions: [ { as: 'host' } ] } )
+    expect( () => will.describe( { kinds: [ { name: '' } ] } ) ).toThrow('world.kinds[0].name is required')
+
+    const pma = await will.hibernate()
+    for( const world of [ undefined, { position: { as: 'guest' } } ] ){
+      const woken = await Will.wake( pma, { ...base, name: 'Placed', ...( world ? { world } : {} ) } )
+      try { expect( woken.world().told.positions ).toEqual( world ? [ world.position ] : [] ) }
+      finally { await woken.stop() }
+    }
+  }, 30_000 )
+} )
+
 describe('Will facade — subject surface', () => {
   it('nextUtterance() resolves null when the Will stays silent (silence is valid)', async () => {
     const will = await Will.create( { ...base, name: 'Quiet', identity: { prompt: 'I am reserved.' } } )

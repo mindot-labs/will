@@ -11,6 +11,8 @@
 // Env (shared):
 //   WILL_NAME        display name                    (default "Will")
 //   WILL_IDENTITY    persona prompt                  (default a minimal self)
+//   WILL_WORLD       what its world is, as JSON      (default nothing said —
+//                    { context?, kinds?, position? }  it learns its world)
 //   WILL_TIER        basic | standard | full         (default standard)
 //   WILL_LLM         mock | any provider name        (default: auto — whichever
 //                                                     provider's own key is set,
@@ -191,6 +193,12 @@ export interface BootedWill {
   shutdown:   ( why: string ) => Promise<void>
 }
 
+/** A description that cannot be read stops the boot: a Will that was told of its place and does not know it is worse. */
+function worldFromEnv( text: string ): CreateWillOptions['world'] {
+  try { return JSON.parse( text ) as CreateWillOptions['world'] }
+  catch( e ){ throw new Error(`WILL_WORLD is not valid JSON: ${ ( e as Error ).message }`) }
+}
+
 /** Raise the mind from env config — wake from the artifact if one exists. */
 export async function bootWillFromEnv(): Promise<BootedWill> {
   const name       = process.env.WILL_NAME ?? 'Will'
@@ -205,6 +213,8 @@ export async function bootWillFromEnv(): Promise<BootedWill> {
     ...( process.env.WILL_LLM_MODEL ? { model: process.env.WILL_LLM_MODEL } : {} ),
     ...( process.env.WILL_LLM ? { llm: process.env.WILL_LLM as CreateWillOptions['llm'] } : {} ),
     ...( process.env.WILL_SEED ? { seed: parseInt( process.env.WILL_SEED ) } : {} ),
+    // Said at a birth and at a wake alike: it is this place's, and no artifact carries it.
+    ...( process.env.WILL_WORLD ? { world: worldFromEnv( process.env.WILL_WORLD ) } : {} ),
   }
 
   let will: Will

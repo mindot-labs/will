@@ -37,6 +37,8 @@ import type { DenialFinality, PolicyArbiter } from '#stem/policy/arbiter'
 import { checkAnchoring, type AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { SignalProvenance } from '#senses/provenance'
 import type { SharedFile, SignalReferent } from '#senses/index'
+import type { WorldDescription } from '#cognition/world.description'
+import { viewWorld, type WorldView } from '#cognition/world.view'
 
 // ── Public surface ────────────────────────────────────────────
 
@@ -306,6 +308,12 @@ export interface CreateWillOptions {
   name: string
   /** Persona: who this Will is. All fields optional except by your intent. */
   identity: Partial<WillIdentity> & { prompt: string }
+  /**
+   * What its world is: the place, the kinds of thing in it, and what the Will is there.
+   * Every field is optional, and a Will told nothing learns its world from scratch. It
+   * belongs to the place and not to the mind, so give it again on every `wake()`.
+   */
+  world?: WorldDescription
   /** 'mind' (default: the whole architecture) | 'reflex' (no-LLM shell). */
   anatomy?: Anatomy
   /** Per-Will LLM config: provider, model(s), BYO apiKey, baseUrl, caps.
@@ -631,6 +639,33 @@ export class Will {
       : name )
   }
 
+  // ── Its world ──────────────────────────────────────────────
+
+  /**
+   * Say what this Will's world is, or what has changed in it. Merged over what was said
+   * before, at the next tick: a kind not mentioned is a kind not changed, and withdrawing
+   * one is said outright (`withdrawn: true`, or `null` for the context or the position).
+   *
+   *   will.describe( { position: { as: 'night porter', where: 'the inn' } } )
+   *
+   * Throws on a description that may not be held, saying why. It grants nothing: what a
+   * Will may do is its effectors and your arbiter. And it corrects nothing the Will found
+   * out for itself, which `world()` shows you beside what you said.
+   */
+  describe( world: WorldDescription ): this {
+    this.stem.describeWorld( this.id, world )
+    return this
+  }
+
+  /**
+   * What the Will makes of its world: what you told it, the kinds and things it knows, how
+   * they stand to each other, how sure it is, and where it found otherwise (`differs`).
+   * A copy, to read.
+   */
+  world(): WorldView {
+    return viewWorld( this.stem.getWillState( this.id ) )
+  }
+
   // ── Introspection ──────────────────────────────────────────
 
   /** A compact snapshot of the mind's current inner state. */
@@ -759,6 +794,7 @@ export class Will {
         traits: opts.identity.traits ?? {},
         style:  opts.identity.style ?? '',
       },
+      ...( opts.world ? { world: opts.world } : {} ),
       anatomy: opts.anatomy ?? 'mind',
       llm:     llmConfig,
       testMode:   useMock,

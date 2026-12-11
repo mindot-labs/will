@@ -22,6 +22,9 @@ import type { ClockConfig } from '#core/clock'
 import { CognitiveOrchestrator } from '#cognition/orchestrator'
 import { InstructionHandler } from '#cognition/instruction.handler'
 import { validateWillIdentity }  from '#stem/guards/identity.guard'
+import { guardedWorld } from '#stem/guards/world.guard'
+import { declareWorld, mergeWorld } from '#cognition/declared.world'
+import { NOTHING_DECLARED, type WorldDescription } from '#cognition/world.description'
 import { OutboxWriter } from '#stem/tracts/outbox.writer'
 import { ExecutiveSummarizer } from '#llm/summarizer'
 import { assertRequestFields, type ApiKey, type LLMProvider, type LLMWire, type ProviderCredential, type RequestFieldsTable } from '#llm/index'
@@ -412,6 +415,17 @@ export interface WillConfig {
    */
   profile?: string | null
 
+  /**
+   * What this host's world is (ONTOLOGY §4.7): the place, the kinds of thing in it, and
+   * what the Will is there. Every field is optional, and a Will told nothing learns its
+   * world from scratch. Merged over the profile's, and `describeWorld` merges over both
+   * while the Will runs.
+   *
+   * It belongs to the place and not to the mind. A resume or a wake takes it from the
+   * config given then, so one that says nothing there declares nothing there.
+   */
+  world?: WorldDescription
+
   /** Persona definition seeded into the will.identity entity. */
   identity: WillIdentity
 
@@ -598,6 +612,8 @@ export interface MindAssembly {
   cognition:            Cognition
   /** Shared outbox array — written by OutboxWriter, drained by WillManager/SSE. */
   outbox:               OutboxMessage[]
+  /** What the host says of its world, guarded and whole, for a mind restored into it. */
+  world:                WorldDescription
 }
 
 // ── Named executive cadences ──────────────────────────────────
@@ -815,18 +831,17 @@ export function assembleMind( willId: string, config: WillConfig ): MindAssembly
   const executiveInterval = resolveExecutiveInterval( config )
 
   // Resolve the world profile once: it contributes the granted effector set
-  // (in _constructCognition) and the "## My Environment" context block
-  // (in _seedIdentity). null / undefined defer to defaults in both consumers.
+  // (in _constructCognition) and a description of the world, which the host's own
+  // is merged over. null / undefined defer to defaults in both consumers.
   const profile = config.profile ? resolveProfile( config.profile ) : undefined
 
-  // ── Guard the external identity / profile definitions ─────
-  // The persona + profile context are the only operator-supplied content
-  // injected into the prompt, persona prior, and trait math. Errors block
+  // ── Guard the external identity ───────────────────────────
+  // The persona and the world description (below) are the only operator-supplied
+  // content injected into the prompt, persona prior, and trait math. Errors block
   // creation; warnings surface; safe issues are sanitized in place.
   const idGuard = validateWillIdentity({
     identity:       config.identity,
     effectors:      ( Array.isArray( config.allowedGenericEffectors ) ? config.allowedGenericEffectors : ( profile?.effectors ?? null ) )?.map( effectorName ) ?? null,
-    profileContext: profile?.context,
   })
   if( !idGuard.ok )
     throw new Error(`Invalid Will identity for "${willId}": ${ idGuard.errors.join('; ') }`)
@@ -839,6 +854,13 @@ export function assembleMind( willId: string, config: WillConfig ): MindAssembly
     for( const w of idGuard.warnings )
       logger.warn(`[identity-guard] ${willId}: ${w}`)
   config = { ...config, identity: idGuard.sanitized.identity }
+
+  // ── Guard what the host says of its world ────────────────
+  // The profile's description, and the host's own over it.
+  const { positions, ...described } = [ profile, config.world ]
+    .flatMap( said => said ? [ guardedWorld( willId, said ) ] : [] )
+    .reduce( mergeWorld, NOTHING_DECLARED )
+  const world: WorldDescription = { ...described, position: positions }
 
   // ── Construct ────────────────────────────────────────────
   const simulation = _buildSimulation( willId, config, randomSeed )
@@ -860,12 +882,13 @@ export function assembleMind( willId: string, config: WillConfig ): MindAssembly
       logger.debug(`[assembly] ${willId}: ${rec.engine}.${rec.method} unwired at assembly (anatomy=${anatomy})`)
 
   // ── Seed readable simulation state ───────────────────────
-  // Identity, optional initial goals, and the engine-config mirror.
-  _seedIdentity     ( simulation, config, profile )
+  // Identity, the world it is in, optional initial goals, and the engine-config mirror.
+  _seedIdentity     ( simulation, config )
+  declareWorld      ( simulation.stateManager, world, { whole: true } )
   _seedInitialGoals ( simulation, config )
   _seedEngineConfigs( simulation, buildEngineConfigEntities( config, executiveInterval ) )
 
-  return { simulation, cognition, outbox }
+  return { simulation, cognition, outbox, world }
 }
 
 // ── Builders ──────────────────────────────────────────────────
@@ -1432,20 +1455,18 @@ function _registerEngines( simulation: DefaultSimulation, cognition: Cognition, 
  * Composed as two layers:
  *   Layer 1 — WILL_CORE_PREAMBLE (immutable): grounds the LLM in the cognitive
  *             architecture, state semantics, and autonomous nature. Always present.
- *   Layer 2 — persona overlay (developer-defined): name, character, backstory,
- *             world context. Appended under "## Who I Am".
+ *   Layer 2 — persona overlay (developer-defined): name, character, backstory.
+ *             Appended under "## Who I Am". Where it is comes after (declareWorld).
  *
  * A developer can fully customise the persona without risking the Will losing
  * awareness of its own architecture. They cannot override layer 1.
  */
 function _seedIdentity(
   simulation: DefaultSimulation,
-  config:     WillConfig,
-  profile:    ReturnType<typeof resolveProfile>
+  config:     WillConfig
 ): void {
   const identity = config.identity ?? DEFAULT_IDENTITY
   const personaText = identity.prompt.trim()
-  const profileContext = profile?.context.trim()
 
   // Always ensure the Will knows its own name. If the developer's identity prompt
   // doesn't already mention it, prepend "I am X." so the executive never has
@@ -1457,7 +1478,7 @@ function _seedIdentity(
   // Composed for the prompt, but the persona is ALSO stored on its own below —
   // see cognition/identity.entity. Storing only the composed string is what let
   // the distiller capture the container's preamble into a tenant's artifact.
-  const prompt = composeIdentityPrompt( fullPersonaText, profileContext )
+  const prompt = composeIdentityPrompt( fullPersonaText )
 
   // The one place `name` is ever written. Every other writer merges (see
   // cognition/identity.entity), so from here on the mind's name can only be
@@ -1469,7 +1490,6 @@ function _seedIdentity(
     // view for the prompt factory and is recomposed from THIS on every load, so
     // a woken mind always gets the current build's preamble.
     persona: fullPersonaText,
-    ...( profileContext ? { environment: profileContext } : {} ),
     values: identity.values,
     traits: identity.traits,
     style:  identity.style,

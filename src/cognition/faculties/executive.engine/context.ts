@@ -15,6 +15,8 @@ import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
 import { callsOf, canonicalOf, CONCEPT_TYPE, kindsOf, mindsOf, namesOf, readAliases, readHandles, readVouched, resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { aboutOf, sayAbout, type SignalReferent } from '#senses/about'
+import { leaning, placeHeld } from '#cognition/my.place'
+import { readDeclared } from '#cognition/world.description'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
@@ -173,6 +175,9 @@ export async function buildExecutiveContext(
     lastActionType:        g.lastActionType,
   }))
 
+  // What it is here, and what is its own to look after.
+  const place = placeHeld( state.entities )
+
   // Who and what it knows, those this call is with first, and what is known about each
   // on their own line; every other belief under its own heading, naming its subject.
   const withMe = new Set( resolveSubjects( attending, who ) )
@@ -180,7 +185,8 @@ export async function buildExecutiveContext(
   const inOrder = [ ...ranked.filter( p => withMe.has( p.keid ) ), ...ranked.filter( p => !withMe.has( p.keid ) ) ]
   const knownInView = Math.max( KNOWN_SHOWN, inOrder.filter( p => withMe.has( p.keid ) ).length )
   const { beliefs, beyond: beliefsBeyond, known, kinds } = viewBeliefs( {
-    held:    deps.semanticIntegrator?.getBeliefs() ?? [],
+    // What I answer for is said once, where my place is.
+    held:    ( deps.semanticIntegrator?.getBeliefs() ?? [] ).filter( b => !place?.found.some( f => f.id === b.id ) ),
     known:   inOrder,
     kinds:   kindsHeld( state ),
     inView:  knownInView,
@@ -295,6 +301,7 @@ export async function buildExecutiveContext(
       threatLevel: state.metrics.get('threat.level') ?? 0
     },
     affect,
+    ...( place ? { place } : {} ),
     goals,
     plans,
     relevantPlanIds,
@@ -417,15 +424,28 @@ export function extractCurrentFocus(
   }
 }
 
-/** The kinds of thing it knows, by name. */
+/**
+ * The kinds of thing it knows, by name: those it found, and those it was told of. One that
+ * is both is one kind, with what was said of it kept apart from what was found.
+ */
 function kindsHeld( state: ReadonlySimulationState ): NonNullable<ExecutiveContext['kinds']> {
-  const kinds: NonNullable<ExecutiveContext['kinds']> = []
+  const kinds = new Map<string, NonNullable<ExecutiveContext['kinds']>[number]>()
   for( const e of state.entities.values() )
     if( e.type === CONCEPT_TYPE ){
       const { name, minds } = ( e.metadata ?? {} ) as { name?: string; minds?: boolean }
-      if( name ) kinds.push({ keid: e.id, name, ...( minds === undefined ? {} : { minds } ) })
+      if( name ) kinds.set( e.id, { keid: e.id, name, ...( minds === undefined ? {} : { minds } ) } )
     }
-  return kinds.sort( ( a, b ) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0 )
+
+  const declared = readDeclared( state.entities ).kinds
+  const aliases  = declared.length > 0 ? readAliases( state.entities ) : new Map<string, string>()
+  for( const { id, name, description, minds, relations } of declared ){
+    const keid  = canonicalOf( aliases, id )
+    const found = kinds.get( keid )
+    const told  = { ...( description ? { description } : {} ), ...( relations?.length ? { relations } : {} ),
+                    ...( minds !== undefined && found?.minds !== undefined && found.minds !== minds ? { minds } : {} ) }
+    kinds.set( keid, { keid, name, ...( minds === undefined ? {} : { minds } ), ...found, ...( Object.keys( told ).length > 0 ? { told } : {} ) } )
+  }
+  return [ ...kinds.values() ].sort( ( a, b ) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0 )
 }
 
 /**
@@ -704,9 +724,10 @@ function extractPercepts( state: ReadonlySimulationState ): ExecutiveContext['pe
   return rankPercepts( state, resolverOf( state.entities ), namesOf( state.entities ) ).slice( 0, PERCEPTS_SHOWN )
 }
 
-/** Every percept in state, most salient first. */
+/** Every percept in state, what weighs most to me first, each with the salience it was sent with. */
 function rankPercepts( state: ReadonlySimulationState, who: Resolver, names: ReadonlyMap<string, string> ): ExecutiveContext['percepts'] {
-  const percepts: ExecutiveContext['percepts'] = []
+  const percepts: Array<{ weight: number; view: ExecutiveContext['percepts'][number] }> = []
+  const weigh = leaning( state )
 
   for( const entity of state.entities.values() ){
     if( entity.type !== 'percept' && entity.type !== 'percept.social') continue
@@ -716,7 +737,7 @@ function rankPercepts( state: ReadonlySimulationState, who: Resolver, names: Rea
                     ?? ''
     if( !summary || summary.startsWith('New percept:') ) continue
 
-    percepts.push({
+    percepts.push({ weight: weigh( entity.metadata ), view: {
       category: (entity.metadata?.category as string) ?? 'general',
       summary,
       // What the host actually sent, beside the label the engine wrote. A mind
@@ -725,10 +746,10 @@ function rankPercepts( state: ReadonlySimulationState, who: Resolver, names: Rea
       ...( entity.metadata?.data !== undefined ? { data: entity.metadata.data, handle: entity.id } : {} ),
       ...aboutIn( entity.metadata, who, names ),
       salience: (entity.metadata?.salience as number) ?? 0
-    })
+    } })
   }
 
-  return percepts.sort( ( a, b ) => b.salience - a.salience )
+  return percepts.sort( ( a, b ) => b.weight - a.weight ).map( p => p.view )
 }
 
 /**

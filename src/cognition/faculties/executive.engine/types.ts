@@ -7,6 +7,8 @@ import type { PlanStep } from '#cognition/faculties/planning.engine/engine'
 import type { IdentityUpdates } from '#cognition/identity.entity'
 import type { RecallRequest } from '#faculties/executive.engine/view'
 import type { SignalReferent } from '#senses/about'
+import type { Place } from '#cognition/my.place'
+import type { DeclaredKind } from '#cognition/world.description'
 
 // ── Full executive output ────────────────────────────────────
 
@@ -463,9 +465,13 @@ export interface ExecutiveContext {
     keid:            string
     name:            string
     minds?:          boolean
+    /** What its host says of it, which is not what was found (ONTOLOGY §4.5). `minds` only where the two differ. */
+    told?:           Pick<DeclaredKind, 'description' | 'minds' | 'relations'>
     facts?:          ExecutiveContext['beliefs']
     factsHeld?:      number
   }>
+  /** What the mind is here and what is its own to look after (ONTOLOGY §4.6). Absent where it is nothing in particular. */
+  place?: Place
   /**
    * What the Will is currently focused on (task.switcher) and how committed — surfaces
    * task-persistence so the deliberate self weighs the cost of switching away. The

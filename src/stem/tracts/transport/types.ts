@@ -171,7 +171,7 @@ export interface AckEnvelope extends BaseEnvelope {
 // ── Host inputs (in-process, through the same door) ────────────
 //
 // A host calling the stem directly — the SDK's `sense()`, an effector ack, an
-// escalation answer, `injectEvent` — reaches the mind the way a transport peer
+// escalation answer, `injectEvent`, `describeWorld` — reaches the mind the way a transport peer
 // does: enqueued, applied at the next tick, recorded and chained there. One
 // door, so every input is on the replay tape and in the record chain at the
 // place it reached the mind (RECORD_ANCHORING step 4).
@@ -200,6 +200,12 @@ export interface EscalationEnvelope extends BaseEnvelope {
   finality?: import('#stem/policy/arbiter').DenialFinality
 }
 
+/** What the host says of its world now, merged over what it said before (ONTOLOGY §4.7). */
+export interface WorldEnvelope extends BaseEnvelope {
+  channel: 'world'
+  world:   import('#cognition/world.description').WorldDescription
+}
+
 export type InboundEnvelope =
   | InboundMessageEnvelope
   | InboundPerceptEnvelope
@@ -207,6 +213,7 @@ export type InboundEnvelope =
   | SenseEnvelope
   | EventEnvelope
   | EscalationEnvelope
+  | WorldEnvelope
 
 export type Envelope = OutboundEnvelope | InboundEnvelope
 

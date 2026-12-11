@@ -2,25 +2,22 @@
 // src/stem/profiles/index.ts — World profile registry
 // ─────────────────────────────────────────────────────────────
 //
-// A world profile is a named configuration preset that:
-//   1. Pre-grants effectors appropriate for a use case
-//   2. Injects context into the executive prompt ("## My Environment")
+// A world profile is a named kind of world: a description of it, as any host may give
+// (ONTOLOGY §4.7), and the effectors a Will is granted there. What a host says of its own
+// world (`WillConfig.world`) is merged over it.
 //
 // Profiles are pure config — no execution logic.
 // The host system still executes all effectors via effector_invoked SSE events.
 // ─────────────────────────────────────────────────────────────
 
-export interface WorldProfile {
+import type { WorldDescription } from '#cognition/world.description'
+
+export interface WorldProfile extends WorldDescription {
   id:          string
   name:        string
   description: string
   /** Effectors pre-granted when this profile is active. */
   effectors:   string[]
-  /**
-   * Appended to the executive prompt under "## My Environment".
-   * Tells the Will what world it inhabits and how to behave in it.
-   */
-  context:     string
 }
 
 const _registry: Record<string, WorldProfile> = {}

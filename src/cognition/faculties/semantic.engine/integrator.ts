@@ -27,6 +27,8 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { learnedBeliefs } from '#faculties/executive.engine/commands'
 import type { ExecutiveOutputFull } from '#faculties/executive.engine/types'
 import { subjectResolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { foundHere } from '#cognition/my.place'
+import { readDeclared } from '#cognition/world.description'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { beliefEntity, DEFAULT_BELIEF_DECAY_PER_SECOND, identityOf, IS, readSubjects, type Belief, type BeliefHistoryEntry, type SemanticIntegratorConfig } from '#faculties/semantic.engine/types'
@@ -78,6 +80,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
    * again on the next react() (_followSubjects).
    */
   private _who: Resolver = () => undefined
+  private _here: string[] = []
 
   private _bus: CognitiveBus | null = null
 
@@ -212,7 +215,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
 
         // Through the same function as the executive's own cycle (learnedBeliefs).
         for( const belief of learnedBeliefs( payload, learnedAt, this._who,
-          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`) )
+          kind => `belief-${ kind === 'fact' ? 'ke-facet' : 'facet' }-${ ( this._idSeq++ ).toString( 36 ) }`, this._here ) )
           this.integrateExecutiveBelief( belief, undefined, 'facet')
 
         break
@@ -254,7 +257,8 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
-    this._who = subjectResolverOf( state.entities as never )
+    this._who  = subjectResolverOf( state.entities as never )
+    this._here = foundHere( readDeclared( state.entities ).positions )
     this._followSubjects( tick )
 
     const commands: StateCommands = { set: [], delete: [], metrics: [] }
@@ -695,7 +699,7 @@ export class SemanticIntegrator implements SimulationEngine, CognitiveEngine {
     const moved = new Set<Belief>()
     for( const b of this._beliefs ){
       if( !b.about ) continue
-      const now = resolveSubjects( b.about, this._who ) ?? b.about
+      const now = resolveSubjects( b.about, this._who, { self: !!b.relation } ) ?? b.about
       if( now.length === b.about.length && now.every( ( id, i ) => id === b.about![ i ] ) ) continue
       b.about = now
       if( now.length < 2 ) delete b.relation   // the two were one: nothing stands to itself

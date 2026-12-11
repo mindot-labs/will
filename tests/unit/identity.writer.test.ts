@@ -308,7 +308,7 @@ describe('identity prompt is two layers, stored apart', () => {
 
   it('_seedIdentity stores both the composed view and the persona alone', () => {
     const mind = readFileSync( join( SRC, 'stem', 'mind.ts'), 'utf8')
-    expect( mind ).toContain('composeIdentityPrompt( fullPersonaText, profileContext )')
+    expect( mind ).toContain('composeIdentityPrompt( fullPersonaText )')
     expect( mind ).toContain('persona: fullPersonaText')
   } )
 } )
