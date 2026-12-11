@@ -80,6 +80,7 @@ import type {
 import { validateFacetHandoff, type HandoffBody } from '#faculties/executive.engine/escalation.buffer'
 import { fnv1a } from '#agency/consequence'
 import { perceptEntity } from '#cognition/percept.entity'
+import { asAbout, sayAbout, type SignalReferent } from '#senses/about'
 
 /**
  * How loud a file someone hands over is: as loud as a system signal — something
@@ -463,8 +464,8 @@ export class AuditionEngine extends BaseSenseEngine {
   private _getAttachmentScore: (( entityId: string ) => number) | null = null
   /** Active-goal topic text accessor — for salience topic-overlap. */
   private _getActiveGoalText: (() => string[]) | null = null
-  /** In-flight inbound text per entity — paired with the reply into an exchange memory. */
-  private _inflightInbound = new Map<string, string>()
+  /** In-flight inbound text per entity, and what it was about — paired with the reply into an exchange memory. */
+  private _inflightInbound = new Map<string, { content: string; about?: SignalReferent[] }>()
   /** In-flight thread per entity — stamps chunk envelopes with the current threadId. */
   private _inflightThread = new Map<string, string>()
   /** Targets with an outreach being composed right now — see authorOutreach. */
@@ -564,7 +565,10 @@ export class AuditionEngine extends BaseSenseEngine {
     // Fold into the open window if its turn hasn't started yet (§6).
     const open = this._coalesce.get( entityId )
     if( open && !open.started ){
-      open.base = msg                                   // freshest thread/speaker metadata wins
+      // Freshest thread/speaker metadata wins. What each was about is not metadata: one
+      // turn made of two messages is about what both of them were.
+      const about = [ ...( asAbout( open.base.about ) ?? [] ), ...( asAbout( msg.about ) ?? [] ) ]
+      open.base = about.length > 0 ? { ...msg, about } : msg
       open.parts.push( this._contentOf( msg ) )
       return open.done
     }
@@ -611,6 +615,7 @@ export class AuditionEngine extends BaseSenseEngine {
         provenance: text.provenance,
         entityId:   text.entityId,
         ...( text.sourceIntentId ? { sourceIntentId: text.sourceIntentId } : {} ),
+        about:      asAbout( text.about ),
         data:       f.text,
       } ) )
       return `[${ who } shared ${ label } — doc:${ id }; a document I was handed, not something said to me]`
@@ -741,7 +746,7 @@ export class AuditionEngine extends BaseSenseEngine {
     // Track inbound text so _onFacetDecision can pair it with the reply into a
     // single exchange memory (Section 5), and the current thread so chunk
     // envelopes carry the right threadId.
-    this._inflightInbound.set( entityId, content )
+    this._inflightInbound.set( entityId, { content, ...( percept.about ? { about: percept.about } : {} ) } )
     this._inflightThread.set( entityId, threadId )
 
     // Someone spoke to us — record it in state so SOCIAL COGNITION can see it.
@@ -938,6 +943,7 @@ export class AuditionEngine extends BaseSenseEngine {
       content: [
         renderSpeakerLine( speakerName, percept.speakerEntityId ),
         digestBlock,
+        percept.about ? `The current message is about: ${ sayAbout( percept.about ) }` : '',
         renderCurrentMessageLine( percept.content ),
       ]
       .filter( Boolean )
@@ -945,7 +951,7 @@ export class AuditionEngine extends BaseSenseEngine {
 
       // Drive the single "## Relevant Memories" recall with the live message (§5) —
       // one recall surface, message-relevant, instead of a separate per-focus block.
-      recallQuery: percept.content,
+      recallQuery: percept.about ? `${ percept.content } (about ${ sayAbout( percept.about ) })` : percept.content,
 
       // Be precise about plans when asked: add the 'plans' awareness scope so the
       // conversation facet sees live plan/step state, scoped to THIS speaker so the
@@ -1296,7 +1302,7 @@ export class AuditionEngine extends BaseSenseEngine {
   }
 
   private _persistExchangeMemory( entityId: string, threadId: string, reply: string, confidence: number, entityName?: string ): void {
-    const inbound = this._inflightInbound.get( entityId ) ?? ''
+    const { content: inbound, about } = this._inflightInbound.get( entityId ) ?? { content: '' }
     this._inflightInbound.delete( entityId )
     if( !this._memorySink || ( !inbound && !reply ) ) return
 
@@ -1308,6 +1314,7 @@ export class AuditionEngine extends BaseSenseEngine {
       entityId,
       entityName,
       userMessage:   inbound,
+      about,
       willReply:     reply,
       threadId,
       activation:    Math.min( 1, Math.max( 0.6, conf ) ),

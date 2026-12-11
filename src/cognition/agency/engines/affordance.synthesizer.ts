@@ -35,11 +35,12 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { Affordance, AffordanceSource, MotorSchema, LearnedSkill, SchemaPrecondition } from '#agency/types'
 import type { SchemaRepertoire } from '#agency/schemas/repertoire'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
+import { bindsReferent } from '#agency/types'
 import { CURIOUS_RESOLVED } from '#faculties/known.entity.tracker'
 import { collectGoalTargets } from '#agency/selection.scoring'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { liveConsequences, enactionFootprint, spokenAtByEntity, enactedAtBySchemaTarget, CONSEQUENCE_TTL_TICKS, type ConsequenceDescriptor } from '#agency/consequence'
-import { readAliases, canonicalOf, mindsOf } from '#cognition/social.identity'
+import { readAliases, canonicalOf, mindsOf, readVouched, kindsOf, conceptIdOf } from '#cognition/social.identity'
 import { liveSettlements, settlementForce, type SettlementDescriptor } from '#agency/settlement'
 
 /** Default field width for non-innate affordances when no attention metric exists. */
@@ -54,8 +55,12 @@ type SkillAccessor = () => ReadonlyMap<string, LearnedSkill>
 
 interface Candidate {
   /** Coarse evoke-salience used only for attention budgeting (selection scores later). */
-  salience:   number
-  affordance: Affordance
+  salience: number
+  /**
+   * Made only for one that wins a place. What a referent is worth to the mind is read off
+   * all of state, and it was read for everything it knows, every tick, to keep five.
+   */
+  build:    () => Affordance
 }
 
 export class AffordanceSynthesizer implements CognitiveEngine {
@@ -221,7 +226,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
 
         candidates.push({
           salience: salience + ( target ? goalTargets.get( target ) ?? 0 : 0 ),
-          affordance: this._build( perceptSchema, tick, state, valence, energyLow, skills, {
+          build: () => this._build( perceptSchema, tick, state, valence, energyLow, skills, {
             evokedBy:       id,
             targetEntityId: target,
             parameters:     { focus: summary },
@@ -236,8 +241,15 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     // has only heard of, and not settled which, is offered neither: nobody should be
     // asked to greet a valve (ONTOLOGY §4.2). Each (schema × target) enters as a
     // candidate at the target's salience and competes through the attention cap.
-    const forSomeone   = schemas.filter( s => s.binds === 'someone')
-    const forSomething = schemas.filter( s => s.binds === 'something')
+    //
+    // One made for kinds of thing (`of`) is offered on those and on nothing else: a
+    // webhook is not expedited. Being of the kind is then what settles it, so it waits
+    // only for the mind not to have found the opposite (§4.4).
+    const bound = schemas.filter( s => bindsReferent( s.binds ) ).map( schema => ( {
+      schema,
+      minds: schema.binds === 'someone',
+      of:    schema.of?.length ? new Set( schema.of.map( w => this._canon( conceptIdOf( w ) ) ) ) : undefined,
+    } ) )
 
     // Not gated on there BEING a target-bound schema: `inspect` is offered from
     // this same loop and belongs to the innate floor, so a mind with no `binds`
@@ -247,21 +259,25 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     for( const [ id, e ] of state.entities ){
         if( e.type !== 'known-entity') continue
 
-        const m     = e.metadata
-        const minds = mindsOf( m as Record<string, unknown> | undefined )
-        const applicable = minds === undefined ? [] : minds ? forSomeone : forSomething
+        const m       = e.metadata as Record<string, unknown> | undefined
+        const minds   = mindsOf( m )
+        const vouched = readVouched( m )
+        const kinds   = kindsOf( { is: m?.['is'] as Array<{ concept: string }> | undefined, vouched }, aliases )
+        const applicable = bound.filter( b => b.of
+          ? minds !== !b.minds && kinds.some( k => b.of!.has( k ) )
+          : minds === b.minds )
 
         const keid = str( m?.['keid'] ) ?? id
         const fam  = num( m?.['familiarity'], 0 )
         const val  = num( m?.['valence'], 0 )
         const res  = num( m?.['resolutionConfidence'], 0 )
         const salience = fam * 0.6 + Math.max( 0, val ) * 0.3 + res * 0.1 + ( goalTargets.get( keid ) ?? 0 )
-        const name     = str( m?.['name'] ) ?? keid
+        const name     = str( m?.['name'] ) ?? vouched[ 0 ]?.id ?? keid
 
-        for( const schema of applicable )
+        for( const { schema } of applicable )
           candidates.push({
             salience,
-            affordance: this._build( schema, tick, state, valence, energyLow, skills, {
+            build: () => this._build( schema, tick, state, valence, energyLow, skills, {
               evokedBy:       id,
               targetEntityId: keid,
               parameters:     { targetEntityName: name },
@@ -292,7 +308,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
           if( wonder > 0 )
             candidates.push({
               salience: wonder + ( goalTargets.get( keid ) ?? 0 ),
-              affordance: this._build( perceptSchema, tick, state, valence, energyLow, skills, {
+              build: () => this._build( perceptSchema, tick, state, valence, energyLow, skills, {
                 evokedBy:       id,
                 targetEntityId: keid,
                 parameters:     { focus: name, targetEntityName: name },
@@ -322,7 +338,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
       const willBias = clamp01( num( m?.['priority'], 0.8 ) )
       candidates.push({
         salience: IDEOMOTOR_BASE_SALIENCE + willBias,
-        affordance: this._build( schema, tick, state, valence, energyLow, skills, {
+        build: () => this._build( schema, tick, state, valence, energyLow, skills, {
           evokedBy:       id,
           targetEntityId: str( m?.['targetEntityId'] ),
           parameters:     ( m?.['parameters'] as Record<string, unknown> ) ?? {},
@@ -354,7 +370,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
       const planBias = clamp01( num( m?.['planBias'], 0.6 ) )
       candidates.push({
         salience: IDEOMOTOR_BASE_SALIENCE + planBias,
-        affordance: this._build( schema, tick, state, valence, energyLow, skills, {
+        build: () => this._build( schema, tick, state, valence, energyLow, skills, {
           evokedBy:       id,
           targetEntityId: str( m?.['targetEntityId'] ),
           parameters:     ( m?.['parameters'] as Record<string, unknown> ) ?? {},
@@ -370,7 +386,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     const cap = this._attentionCap( state )
     candidates.sort( ( a, b ) => b.salience - a.salience )
     for( const c of candidates.slice( 0, cap ) )
-      set.push( this._toEntity( c.affordance ) )
+      set.push( this._toEntity( c.build() ) )
 
     // ── 3. metrics + telemetry ───────────────────────────────────
     const fieldSize      = set.length

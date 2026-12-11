@@ -23,6 +23,7 @@ import type { VectorIndex } from '#memory/vector.index'
 import { BunStorageAdapter } from '#core/abstracts'
 import { HNSWIndex } from '#memory/vector.index'
 import { episodeContentToText } from '#memory/vector.content'
+import { aboutOf, sayAbout } from '#senses/about'
 import { paginate, itemText, estimateTokens, PAGE_TOKENS } from '#faculties/executive.engine/view'
 
 /**
@@ -144,9 +145,13 @@ export class DefaultVectorMemoryAdapter implements VectorMemoryAdapter {
    * alone, at most a hundred characters, so recall could find that she had read a
    * listing and never the part of it that answered. A page longer than the
    * embedder takes is split into pieces, never cut.
+   *
+   * What it was about goes with the label: a host's `{ status: 'late' }` about a thing it
+   * calls *Cement delivery* has that name in neither.
    */
   private _texts( episode: EpisodicMemory, content: unknown ): Array<{ id: string; text: string }> {
-    const out = [ { id: episode.id, text: episodeContentToText( content ) } ]
+    const about = sayAbout( aboutOf( content ) )
+    const out = [ { id: episode.id, text: `${ episodeContentToText( content ) }${ about ? ` (about ${ about })` : '' }` } ]
     const data = heldData( content )
     if( data === undefined ) return out
     // The estimate runs high (3 bytes a token), and a quarter more is held back.

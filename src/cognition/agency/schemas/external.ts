@@ -19,7 +19,9 @@
 // the Will chooses the act and the host resolves the target. `binds: 'someone'`
 // binds the schema against each known-entity with a mind, `'something'` against
 // each without one, and the bound target reaches the host as `ctx.targetEntityId`;
-// the synthesizer never crosses them, and offers neither on one not settled.
+// the synthesizer never crosses them, and offers neither on one not settled. `of` narrows
+// it to kinds, and then one not settled is offered it too: it is a delivery, whatever
+// else a delivery is.
 //
 // What is still open is FIELD WIDTH, not binding: objectless schemas land on the
 // always-offered floor, so a host declaring a large catalog emits every one of
@@ -28,9 +30,11 @@
 // .TODO/CUSTOM_ABILITY_WIRING.md (Phase 2+, "Field width").
 // ─────────────────────────────────────────────────────────────
 
-import { readBinding, type MotorSchema, type EffectorDeclaration } from '#agency/types'
+import { logger } from '#core/logger'
+import { readBinding, bindsReferent, type MotorSchema, type EffectorDeclaration } from '#agency/types'
 import { EXPLICIT_EFFECTORS } from '#agency/access.grants'
 import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
+import { oneLine } from '#cognition/social.identity'
 
 /** Default effort/energy demand for a host action when none is specified. */
 const DEFAULT_EXTERNAL_COST = 0.15
@@ -64,6 +68,9 @@ export function externalSchemas( effectors?: EffectorDeclaration[] | null ): Mot
     // `percept` is the engine's own, so a host that declares it has declared nothing.
     const declared = readBinding( meta?.binds )
     const binds    = declared === 'percept' ? 'none' : declared
+    const of       = [ ...new Set( ( meta?.of ?? [] ).filter( w => typeof w === 'string').map( oneLine ).filter( Boolean ) ) ]
+    if( of.length > 0 && !bindsReferent( binds ) )
+      logger.warn(`[agency] '${ name }' is for ${ of.join(', ') } and binds no target, so its kinds do nothing. Say binds: 'something' or 'someone' too.`)
     // Declared routing tags merged with the mandatory 'external'/'host' markers
     // (the executor routes on 'external'; dedup keeps the set clean).
     const tags = [ ...new Set( [ ...( meta?.tags ?? [] ), 'external', 'host' ] ) ]
@@ -74,6 +81,7 @@ export function externalSchemas( effectors?: EffectorDeclaration[] | null ): Mot
       source:        'external',
       cost:          typeof meta?.cost === 'number' ? clamp( meta.cost, 0, 1 ) : DEFAULT_EXTERNAL_COST,
       binds,
+      ...( of.length > 0 ? { of } : {} ),
       baseValence:   typeof meta?.valence === 'number' ? clamp( meta.valence, -1, 1 ) : 0,
       ...( meta?.preconditions ? { preconditions: meta.preconditions } : {} ),
       ...( meta?.description   ? { description:   meta.description   } : {} ),

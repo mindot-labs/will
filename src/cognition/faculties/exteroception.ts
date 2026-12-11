@@ -36,7 +36,16 @@ import {
   liveConsequences, matchConsequenceText, matchConsequenceEntity,
 } from '#agency/consequence'
 import { MIND_OWN_ENTITY_TYPES } from '#cognition/sense.boundary'
-import { resolverOf, type Resolver } from '#cognition/social.identity'
+import { oneLine, resolverOf, type Resolver } from '#cognition/social.identity'
+import { SOCIAL_SIGNAL_TYPES } from '#faculties/social.perception'
+import { asAbout, type SignalReferent } from '#senses/about'
+
+/**
+ * What the id of an injected event begins with. An event is laid down as an entity so that
+ * it is perceived as everything else is, and it is still a signal and not a thing: *an
+ * order came in* is nothing to get to know (ONTOLOGY §4.4).
+ */
+export const EXTERNAL_EVENT_PREFIX = 'external-event-'
 
 export interface ExteroceptionConfig {
   /** Default salience for unmarked percepts */
@@ -75,6 +84,28 @@ interface RawPercept {
   valence?: number
   /** Where that valence came from — per-entity appraisal, or ambient mood. */
   valenceSource?: 'entity' | 'ambient'
+  /** What the host holds about it, whole: what changed, and not only that something did. */
+  data?: unknown
+  /** The thing that was placed, and whatever it says it is about. */
+  about?: SignalReferent[]
+}
+
+/**
+ * What a placed entity is about. A thing is about itself: its id is the host's own for it
+ * and its type is the kind. An event, and what somebody did (`message`, `communication`),
+ * is only ever about something else.
+ */
+function aboutEntity( entity: Readonly<SimulationEntity> ): SignalReferent[] | undefined {
+  const { name, about } = ( entity.metadata ?? {} ) as { name?: unknown; about?: unknown }
+  const named = Array.isArray( about ) ? about : about ? [ about ] : []
+  const event = entity.id.startsWith( EXTERNAL_EVENT_PREFIX ) || SOCIAL_SIGNAL_TYPES.includes( entity.type )
+  return asAbout( event ? named : [ { id: entity.id, is: entity.type, name }, ...named ] )
+}
+
+/** What it holds, without what is carried beside it. Undefined when that is nothing. */
+function heldBy( entity: Readonly<SimulationEntity> ): unknown {
+  const { about: _beside, ...held } = ( entity.metadata ?? {} ) as Record<string, unknown>
+  return Object.keys( held ).length > 0 ? held : undefined
 }
 
 export class Exteroception implements SimulationEngine, CognitiveEngine {
@@ -208,6 +239,8 @@ export class Exteroception implements SimulationEngine, CognitiveEngine {
         ...( hit ? { sourceIntentId: hit.intentId } : {} ),
         // affect→percept seam (registry #5): what this percept FEELS like
         ...( rp.valence !== undefined ? { valence: rp.valence, valenceSource: rp.valenceSource } : {} ),
+        data:  rp.data,
+        about: rp.about,
       } ) )
     }
 
@@ -280,6 +313,8 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
           category: entity.type,
           summary: this._summarizeEntity( entity, 'appeared'),
           matchText: this._matchText( entity ),
+          data:  heldBy( entity ),
+          about: aboutEntity( entity ),
           ...this._valenceOf( id, state, who ),
         })
       }
@@ -291,6 +326,8 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
           category: entity.type,
           summary: this._summarizeEntity( entity, 'modified'),
           matchText: this._matchText( entity ),
+          data:  heldBy( entity ),
+          about: aboutEntity( entity ),
           ...this._valenceOf( id, state, who ),
         })
       }
@@ -379,7 +416,8 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
     entity: Readonly<SimulationEntity>,
     changeType: string
   ): string {
-    const name = entity.metadata?.name as string | undefined
+    // On one line: a name is what something is called, and it may be a stranger's word.
+    const name = typeof entity.metadata?.name === 'string' ? oneLine( entity.metadata.name ) : undefined
     const description = entity.metadata?.description as string | undefined
 
     if( name ){
@@ -389,7 +427,7 @@ private _scanWorld( state: ReadonlySimulationState ): RawPercept[] {
     // Whole. What the world says about itself is not the engine's to shorten.
     if( description ) return description
 
-    return `New ${entity.type}: ${entity.id}`
+    return oneLine(`New ${entity.type}: ${entity.id}`)
   }
 
   /**

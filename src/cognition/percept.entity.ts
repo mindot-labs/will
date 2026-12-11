@@ -33,6 +33,7 @@
 // about to become a sixth writer, and it must not invent a sixth variant.
 
 import type { SignalProvenance } from '#senses/provenance'
+import type { SignalReferent } from '#senses/about'
 
 export const PERCEPT_TYPE = 'percept'
 
@@ -85,6 +86,11 @@ export interface PerceptFacts {
    * conclusions.
    */
   data?:          unknown
+  /**
+   * What it is about, beside where it came from (`entityId`): each thing the host named,
+   * as it named it (ONTOLOGY §4.4). Whole, for the same reason as `data`.
+   */
+  about?:         SignalReferent[]
 }
 
 /** The write-side entity shape `stateManager.setEntity` accepts. */
@@ -116,6 +122,7 @@ export function perceptEntity( facts: PerceptFacts, extra: Record<string, unknow
       ...( facts.valence        !== undefined ? { valence:        facts.valence        } : {} ),
       ...( facts.valenceSource  !== undefined ? { valenceSource:  facts.valenceSource  } : {} ),
       ...( facts.data           !== undefined ? { data:           facts.data           } : {} ),
+      ...( facts.about?.length                ? { about:          facts.about          } : {} ),
     },
   }
 }

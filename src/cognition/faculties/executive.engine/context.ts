@@ -13,7 +13,8 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { readEffectiveParams, summarizePersonaPrior } from '#cognition/persona.prior'
 import { readIdentityName } from '#cognition/identity.entity'
 import { readSpokenTurns } from '#agency/conversation.aim'
-import { canonicalOf, CONCEPT_TYPE, mindsOf, namesOf, readAliases, readHandles, resolverOf, resolveSubjects } from '#cognition/social.identity'
+import { callsOf, canonicalOf, CONCEPT_TYPE, kindsOf, mindsOf, namesOf, readAliases, readHandles, readVouched, resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { aboutOf, sayAbout, type SignalReferent } from '#senses/about'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
 import { bindsReferent } from '#agency/types'
 import { viewBeliefs } from '#faculties/executive.engine/beliefs.view'
@@ -78,6 +79,9 @@ export async function buildExecutiveContext(
   //   conversation.exchange → shown in What Became Of What I Did
   //   goal                  → shown in Active Goals
   const WM_FILTER_TYPES = new Set([ 'conversation.exchange', 'goal' ])
+  const who     = resolverOf( state.entities )
+  // Current best name for anyone and anything, read once for all that say one.
+  const names   = namesOf( state.entities )
   const wmItems = ( deps.workingMemory?.getItems() ?? [] )
     .filter( item => !WM_FILTER_TYPES.has( item.type ) )
   const workingMemory = wmItems.map( item => ({
@@ -89,6 +93,7 @@ export async function buildExecutiveContext(
     // after 2 ticks and the executive fires on its own schedule, so memory is
     // often where the mind meets an observation at all.
     ...( itemData( item.content ) !== undefined ? { data: itemData( item.content ), ...itemHandle( item.content ) } : {} ),
+    ...aboutIn( item.content, who, names ),
   }))
 
   // Episodic memory — semantic query for relevant memories based on current goals
@@ -137,7 +142,7 @@ export async function buildExecutiveContext(
         }
       )
       relevantPlanIds = collectPlanIds( recalled )
-      memories = recalled.map( mapEpisodeToMemory )
+      memories = recalled.map( ep => ( { ...mapEpisodeToMemory( ep ), ...aboutIn( ep.content, who, names ) } ) )
     }
     catch( err ){
       // Fallback to recent query if semantic fails (no vector memory configured).
@@ -150,7 +155,7 @@ export async function buildExecutiveContext(
         .sort( ( a, b ) => ( ( b.createdAt as unknown as number ) ?? 0 ) - ( ( a.createdAt as unknown as number ) ?? 0 ) )
         .slice( 0, MEMORIES_SHOWN )
       relevantPlanIds = collectPlanIds( recalled )
-      memories = recalled.map( mapEpisodeToMemory )
+      memories = recalled.map( ep => ( { ...mapEpisodeToMemory( ep ), ...aboutIn( ep.content, who, names ) } ) )
       for( const ep of recalled ) deps.episodicConsolidator?.markRetrieved( ep.id, state.tick )
     }
   }
@@ -170,7 +175,6 @@ export async function buildExecutiveContext(
 
   // Who and what it knows, those this call is with first, and what is known about each
   // on their own line; every other belief under its own heading, naming its subject.
-  const who    = resolverOf( state.entities )
   const withMe = new Set( resolveSubjects( attending, who ) )
   const ranked = rankKnownEntities( state )
   const inOrder = [ ...ranked.filter( p => withMe.has( p.keid ) ), ...ranked.filter( p => !withMe.has( p.keid ) ) ]
@@ -187,7 +191,7 @@ export async function buildExecutiveContext(
   } )
 
   // Percepts — extract from state entities, sort by salience, take top 10.
-  const perceptsRanked = rankPercepts( state )
+  const perceptsRanked = rankPercepts( state, who, names )
   const percepts = perceptsRanked.slice( 0, PERCEPTS_SHOWN )
 
   // Affect — read from state entities and computed metrics.
@@ -221,10 +225,6 @@ export async function buildExecutiveContext(
   // Lately` rendered in all of them — the mind could see what it had said and
   // never what it had done. See `action.record.ts` for what that cost.
   const recentActionsCapped = recentActionRecords( state.entities as never )
-
-  // Current best name for a person, from the known-entity roster — read once:
-  // every spoken turn is named now, not six.
-  const names = namesOf( state.entities )
 
   // What the mind has said to people lately, and who answered. Newest first,
   // capped — this is a reminder, not a transcript; the conversation itself lives
@@ -366,10 +366,14 @@ export function extractAbilities( state: ReadonlySimulationState ): ExecutiveCon
     const m = e.metadata as Record<string, unknown> | undefined
     if( e.type === SCHEMA_ENTITY_TYPE && m?.['source'] === 'external' && typeof m['id'] === 'string'){
       const a = entry( m['id'] as string, typeof m['description'] === 'string' ? m['description'] as string : undefined )
-      if( bindsReferent( m['binds'] ) ) a.towardReferent = true
+      if( bindsReferent( m['binds'] ) ){
+        a.towardReferent = true
+        if( Array.isArray( m['of'] ) && m['of'].length > 0 ) a.of = m['of'] as string[]
+      }
     }
   }
 
+  const calls = callsOf( state.entities )
   for( const e of state.entities.values() ){
     if( e.type !== 'affordance') continue
     const m = e.metadata as Record<string, unknown> | undefined
@@ -382,7 +386,7 @@ export function extractAbilities( state: ReadonlySimulationState ): ExecutiveCon
     delete a.unavailable
     const params = m['parameters'] as Record<string, unknown> | undefined
     const target = m['targetEntityId']
-      ? ( typeof params?.['targetEntityName'] === 'string' ? params['targetEntityName'] as string : String( m['targetEntityId'] ) )
+      ? calls.get( m['targetEntityId'] as string ) ?? ( typeof params?.['targetEntityName'] === 'string' ? params['targetEntityName'] as string : String( m['targetEntityId'] ) )
       : undefined
     if( target && !( a.targets ??= [] ).includes( target ) ) a.targets.push( target )
   }
@@ -429,10 +433,11 @@ function kindsHeld( state: ReadonlySimulationState ): NonNullable<ExecutiveConte
  * that model other minds — theory-of-mind (`tom-*`: what they want/feel), reputation
  * (`reputation-*`: trust/cooperativeness) and attachment (`bond-*`: closeness). Sorted by
  * recency, so the executive can reason about *whom and what it is dealing with* without
- * flooding the prompt.
+ * flooding the prompt. What only passed, and it has nothing of its own about, comes after
+ * all the rest: six deliveries in a minute would leave nobody in view.
  */
 export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable<ExecutiveContext['knownEntities']> {
-  type Acc = NonNullable<ExecutiveContext['knownEntities']>[number] & { _recency: number }
+  type Acc = NonNullable<ExecutiveContext['knownEntities']>[number] & { _recency: number; _unremarked?: boolean }
   const byKeid = new Map<string, Acc>()
 
   // Recognition (Phase 5): redirect a fused alias keid to its canonical referent, so the
@@ -480,6 +485,16 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
           const name = kinds.get( k.concept )
           return name ? [ { ...k, name } ] : []
         } )
+      const vouched = readVouched( m )
+      if( vouched.length > 0 ){
+        a.ids = vouched.map( v => v.id )
+        const told = kindsOf( { vouched }, alias ).flatMap( concept => {
+          const name = kinds.get( concept )
+          return name && !a.is?.some( k => k.concept === concept ) ? [ { concept, name } ] : []
+        } )
+        if( told.length > 0 ) a.told = told
+      }
+      if( m.unremarked === true ) a._unremarked = true
       if( typeof m.reliability === 'number') a.reliability = m.reliability as number
 
       // The routes, so choosing where to say something is a decision the mind
@@ -511,8 +526,8 @@ export function rankKnownEntities( state: ReadonlySimulationState ): NonNullable
   }
 
   return [ ...byKeid.values() ]
-    .sort( ( a, b ) => b._recency - a._recency || ( b.closeness ?? 0 ) - ( a.closeness ?? 0 ) )
-    .map( ( { _recency, ...rest } ) => rest )
+    .sort( ( a, b ) => Number( !!a._unremarked ) - Number( !!b._unremarked ) || b._recency - a._recency || ( b.closeness ?? 0 ) - ( a.closeness ?? 0 ) )
+    .map( ( { _recency, _unremarked, ...rest } ) => rest )
 }
 
 /** Who and what I know as the view shows them: the most recent few, or undefined when none. */
@@ -551,7 +566,7 @@ function buildSemanticQuery(
   // Recent percepts (top 3 by salience)
   const percepts = extractPercepts( state ).slice( 0, 3 )
   if( percepts.length > 0 ){
-    parts.push(`Recently observed: ${percepts.map( p => p.summary ).join('; ')}`)
+    parts.push(`Recently observed: ${percepts.map( p => p.about ? `${ p.summary } (about ${ sayAbout( p.about ) })` : p.summary ).join('; ')}`)
   }
 
   return parts.length > 0 ? parts.join('. ') : 'Current situation'
@@ -644,6 +659,18 @@ export function mapEpisodeToMemory( ep: {
   }
 }
 
+/**
+ * What a held thing was about, with the mind's own name for what its host gave none.
+ * Filled in as it is read: a name learned since is the one to know it by.
+ */
+function aboutIn( held: unknown, who: Resolver, names: ReadonlyMap<string, string> ): { about?: SignalReferent[] } {
+  const about = aboutOf( held )
+  return about ? { about: about.map( a => {
+    const name = a.name ?? names.get( who( a.id ) ?? '')
+    return name ? { ...a, name } : a
+  } ) } : {}
+}
+
 /** The handle of the percept a held item came from — `content.entityId`. */
 function itemHandle( content: unknown ): { handle?: string } {
   const id = content && typeof content === 'object' ? ( content as Record<string, unknown> )['entityId'] : undefined
@@ -674,11 +701,11 @@ function extractSummary( content: unknown ): string {
 }
 
 function extractPercepts( state: ReadonlySimulationState ): ExecutiveContext['percepts'] {
-  return rankPercepts( state ).slice( 0, PERCEPTS_SHOWN )
+  return rankPercepts( state, resolverOf( state.entities ), namesOf( state.entities ) ).slice( 0, PERCEPTS_SHOWN )
 }
 
 /** Every percept in state, most salient first. */
-function rankPercepts( state: ReadonlySimulationState ): ExecutiveContext['percepts'] {
+function rankPercepts( state: ReadonlySimulationState, who: Resolver, names: ReadonlyMap<string, string> ): ExecutiveContext['percepts'] {
   const percepts: ExecutiveContext['percepts'] = []
 
   for( const entity of state.entities.values() ){
@@ -696,6 +723,7 @@ function rankPercepts( state: ReadonlySimulationState ): ExecutiveContext['perce
       // reasoning only from labels is reasoning from somebody else's summary of
       // the evidence.
       ...( entity.metadata?.data !== undefined ? { data: entity.metadata.data, handle: entity.id } : {} ),
+      ...aboutIn( entity.metadata, who, names ),
       salience: (entity.metadata?.salience as number) ?? 0
     })
   }

@@ -84,6 +84,7 @@ object form is the one that matters, and it has **seven** fields:
 | `valence` | Intrinsic affective prior, −1..1, before any learning. Default `0`. |
 | `preconditions` | Body-state gates (`{ metric, op, value }`) evaluated against live metrics; the affordance is unavailable unless all pass. |
 | `binds` | `'none'` (default) · `'someone'` (each known-entity with a mind) · `'something'` (each without one); on neither while the mind has not settled which it is ([[ONTOLOGY]] §4.2). Until 2026-12-11 the words were `'entity'` and `'object'`, which are still read. The bound target reaches the host as `ctx.targetEntityId`. **`SchemaBinding` has a fourth kind, `'percept'`, which is internal — the synthesizer binds a single percept schema and a host cannot declare one.** |
+| `of` | The kinds of target it is for, in the host's words: `[ 'delivery' ]`. Goes with `binds`. Offered only on what is of one of them, as the host says or the mind believes, and then also on one not settled ([[ONTOLOGY]] §4.4). |
 | `tags` | Routing tags, merged with the mandatory `'external'`/`'host'`. A tag the drive system recognises lets a homeostatic drive lift the ability — but only three tag families are recognised, and the documented example is not one of them (§3 Rule 5). |
 
 `externalSchemas()` (`agency/schemas/external.ts`) turns each declaration into an
@@ -618,8 +619,8 @@ would quietly undo the architecture:
    A tab, a file and a line item are all "non-sentient known-entities" today.
    That may flatten distinctions the synthesizer should see. Note `SchemaBinding`
    already carries a fourth, internal kind (`'percept'`), so the enum is not
-   closed on principle — only closed to hosts. *Answered in design by
-   [[ONTOLOGY]] §4.4: `binds` stays, and an ability names the kinds it is for.*
+   closed on principle — only closed to hosts. *Answered 2026-12-11 by
+   [[ONTOLOGY]] §4.4: `binds` stays, and an ability names the kinds it is for (`of`).*
 2. **Who owns an organ's entity lifecycle?** If a tab is an entity, something
    must retire it. [[FIELD_NOTES]] 2026-08-23 recorded 105 of 106 percepts
    immortal and entities growing 968 → 986 in one run; organs that mint entities

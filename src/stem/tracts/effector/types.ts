@@ -17,6 +17,7 @@
 
 import type { DenialFinality, PolicyCounterfactual } from '#stem/policy/arbiter'
 import type { WillInstance } from '#stem/index'
+import type { SignalReferent } from '#senses/index'
 
 /** A denial awaiting application as a refusal ack at the next tick boundary. */
 export interface PendingRefusal {
@@ -85,6 +86,8 @@ export interface EffectorAck {
    * at any point on the way in; what the host sent is what the mind gets.
    */
   observation?: unknown
+  /** What the observation is about, by the host's own ids (ONTOLOGY §4.4). */
+  about?:       SignalReferent[]
   metrics?:    Record<string, number>
   /** POLICY_REAFFERENCE P2 — set when the ack is a policy refusal, so the
    *  ReafferenceEngine routes it to availability rather than competence. */

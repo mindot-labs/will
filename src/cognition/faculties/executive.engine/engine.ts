@@ -18,7 +18,7 @@
  */
 
 import { logger } from '#core/logger'
-import { readAliases, canonicalOf, nameOf } from '#cognition/social.identity'
+import { readAliases, canonicalOf, callsOf } from '#cognition/social.identity'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
 import { schemaEntityId } from '#agency/schemas/repertoire'
 import type { SessionLogger } from '#stem/tracts/session.logger'
@@ -783,6 +783,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     const out: EntityInput[] = []
     const present = new Set<string>()
     const aliases = readAliases( state.entities as never )
+    const calls   = callsOf( state.entities as never )
     for( const [ id, e ] of state.entities ){
       if( e.type !== ACTION_RECORD_TYPE ) continue
       present.add( id )
@@ -793,7 +794,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       const target = r.targetEntityId ? canonicalOf( aliases, r.targetEntityId ) : undefined
       const innate = INNATE_SCHEMAS.find( x => x.id === r.type )
       const held   = state.entities.get( schemaEntityId( r.type ) )?.metadata as ActKind | undefined
-      out.push( actMemoryEntity( id, r, target ? nameOf( state.entities as never, target ) : undefined, innate ?? held ) )
+      out.push( actMemoryEntity( id, r, target ? calls.get( target ) : undefined, innate ?? held ) )
     }
     for( const id of this._actsOffered ) if( !present.has( id ) ) this._actsOffered.delete( id )
     return out

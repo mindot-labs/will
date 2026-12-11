@@ -142,9 +142,11 @@ export interface InboundMessageEnvelope extends BaseEnvelope {
   direct?:     boolean
   /** What the place is called, e.g. `#general`. A label, not an address. */
   threadName?: string
+  /** What these words are about, by the sending host's own ids. Read through `asAbout()`. */
+  about?:      import('#senses/index').SignalReferent[]
 }
 
-/** A non-conversational external percept (webhook, system signal, etc.). */
+/** A non-conversational external percept (webhook, system signal, etc.). Its `payload.about` says what it is about. */
 export interface InboundPerceptEnvelope extends BaseEnvelope {
   channel: 'inbound_percept'
   domain:  string

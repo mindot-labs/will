@@ -388,8 +388,9 @@ export class TransportController {
         // in-process could interrupt it — and the transport path is the default
         // whenever one is bound. Two transports, two different minds.
         const provenance = asProvenance( env.provenance )
+        const about      = env.about ? { about: env.about } : {}   // read at the sense (asAbout)
         const input: SensoryInput = env.kind === 'voice'
-          ? { kind: 'voice', entityId: env.entityId, threadId: env.threadId, transcription: env.content, provenance }
+          ? { kind: 'voice', entityId: env.entityId, threadId: env.threadId, transcription: env.content, provenance, ...about }
           : {
               kind:       'text',
               entityId:   env.entityId,
@@ -402,6 +403,7 @@ export class TransportController {
               // no name stays unnamed rather than being labelled with its id.
               ...( env.direct     !== undefined ? { direct:     env.direct     } : {} ),
               ...( env.threadName ? { threadName: env.threadName } : {} ),
+              ...about,
             }
         void instance.cognition.auditionEngine.sense( input )
         break

@@ -1,6 +1,6 @@
 # ONTOLOGY — how a mind comes to know what kind of world it is in
 
-> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; P0, P1 and P2 landed, P3–P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); §3.1 to §3.4, §3.8 and half of §3.9 are fixed, and §4.2 and §4.3 exist in the engine
+> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; P0 to P3 landed, P4 and P5 not started. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); §3.1 to §3.6, §3.8 and §3.9 are fixed, and §4.2 to §4.4 exist in the engine
 
 > An ontology is three questions: **what kinds of thing are there, how do they
 > stand to each other, and what do they mean to me?** Every mind answers them.
@@ -229,6 +229,8 @@ Something the host *places* in the world fares differently and no better. It is
 perceived (*Cement delivery changed*), but its attributes are not carried and no
 dossier is made. The mind is told that something changed and not what.
 
+> **Fixed (P3, 2026-12-11)**, by §4.4.
+
 ### 3.6 Naming things properly would break two rules that were right for people
 
 These are not faults yet. They become faults on the day §3.5 is fixed.
@@ -240,6 +242,8 @@ These are not faults yet. They become faults on the day §3.5 is fixed.
 - **Named, therefore never forgotten.** A thousand named things were all kept, and
   always would be, because the forgetting rule skips anything with a name. A
   person's name is worth keeping for good. A parcel's is not.
+
+> **Both rules changed in the step that fixed §3.5 (P3, 2026-12-11)**, as §4.4 says.
 
 ### 3.7 Its place in the world is one string, fixed at birth
 
@@ -295,8 +299,7 @@ Three things are not general, or not true:
   a route works*, was never written either, so the mind was told that every person it
   knew had `never answered me there`, including whoever was talking to it.
 
-> **The first and third are fixed (P2, 2026-12-11)**; §4.4 has the second, with every
-> other thing a signal can be about.
+> **Fixed**: the first and third by P2, the second by §4.4 (P3, 2026-12-11).
 
 ---
 
@@ -366,8 +369,8 @@ interface Concept {
 - **What is known of a kind is beliefs about the kind.** *They stick when it is cold* is
   a belief whose subject is `valve`. So a concept carries no description in P2: a
   description is something a host *declares*, and comes with declaring (§4.7), as does
-  `source`. A kind with nothing known of it and nothing that is one is let go, and what
-  the mind had said all of them were goes with it.
+  `source`. A kind with nothing known of it and nothing that is one is let go. (P3: that
+  the mind has said whether they are someone or something is something known of it.)
 - **A kind is named as anyone is.** `keid` takes its word, as `about` does, and the
   fields mean what they mean for a referent: `learned` is what is known of all of them,
   `minds` whether they are someone or something, and `sameAs` another word for the same
@@ -592,6 +595,56 @@ volume test passes 10,000 named things through and asserts what is still held.
 on one line with breaks removed, and a test proves that a name cannot open a
 section of the prompt.
 
+#### How P3 does it *(landed 2026-12-11)*
+
+Each of these was left open above, or was found to be wrong while building it.
+
+- **What the host calls a thing is kept apart from what the mind finds it is** (§4.5).
+  The dossier gains `vouched: [ { id, is } ]`, the host's own ids for it and the kind
+  it says each is of. `is` is still read from beliefs alone. A line says both and says
+  which is which: *I am told it is a delivery* beside *what it is: a nuisance (60%)*.
+  The host's word begins a kind like any other, so the mind can say things of it.
+- **The host's id is shown.** Two things called *Cement delivery* are told apart by
+  `erp:D-9` and `erp:D-12` and by nothing else, so that is how the mind is shown them
+  and how it can name one. A name borne by two vouched things means neither: an act
+  aimed at *Cement delivery* is not sent to whichever came first, and the mind is told
+  that it reached nobody.
+- **Fusing.** Two vouched things never fuse by name. One vouched and one only heard of
+  do, as ever: *the cement delivery* somebody mentioned is the one that then arrived.
+  One vouched and one that was met some other way are a doubt for the mind to settle,
+  since a supplier called Delta and a caller called Delta may be two.
+- **Two ids are never one by accident.** An anchor is a 32-bit hash of the id, so among
+  ten thousand things one run in a hundred would have made two of them one. An anchor
+  already held for another id is minted again.
+- **Being named in a signal does not settle that it is something** (§8.9). A customer is
+  named in the same field as a parcel, and the host was not asked which is which. It is
+  undecided until a kind, a voice or the mind says. Once the mind has said that
+  deliveries are something, every delivery is. So what a mind has said of a kind is now
+  a reason to keep the kind, where before it went with the last thing of it.
+- **`of` is the host saying what an act is for**, so it is offered on what is of that
+  kind, believed or told, unless what is settled about the thing contradicts `binds`.
+  Without `of` nothing changes.
+- **What the mind has of its own about a thing is what keeps it**: a fact, a kind, a
+  name, a feeling or a verdict it gave, a bond, a goal still open, an act under way.
+  Wondering what it is does not count: that goal is raised by the dossier, and the two
+  would keep each other for good.
+  A vouched thing with none of these is *unremarked*. It fades at the rate of any blip,
+  and it is listed after everything that is not, so a busy host cannot push the people
+  a mind knows out of its view. Two things are never let go: what the host has placed
+  and not removed, because it is still there, and whoever has spoken.
+- **What is let go leaves nothing behind but memory.** Its addresses and its curiosity go
+  with it, except an address the mind joined to it itself. An episode keeps the host's
+  id, so it can still say which delivery it was, and is found by it. If the thing comes
+  back it is the same referent, because its anchor is made from its id.
+- **An event is a signal, not a thing.** What a host injects as an event, or places as an
+  act of somebody's (`message`, `communication`), gets no dossier. Its own `about` is
+  read instead. Everything else a host places is a thing, and is what its signal is about.
+- **`about` is carried whole**: on the percept, in working memory, in the episode, and on
+  the line of each. It is part of what makes two percepts two. A burst of messages heard
+  as one is about all that any of them was about.
+- **A malformed entry is dropped, and said so in the log.** One without an id names
+  nothing. The signal itself is never refused for it.
+
 ### 4.5 Declared and learned are never mixed
 
 The host may say how its world is. The mind may find it otherwise. **Neither ever
@@ -719,7 +772,7 @@ Each lands alone, leaves the suite green, and is useful if the next never comes.
 | **P0** ✓ | **The merge defect (§3.1).** Landed 2026-12-10. Beliefs merge on what they say, never on tags alone, and never across `keid:` tags | 4 facts in, 4 held, on both paths, through the real integrator. A fact told twice still reinforces. Belief count and prompt size compared before and after on a replayed run |
 | **P1** ✓ | **Facts with subjects (§4.3).** Landed 2026-12-10. `about` on beliefs, conversations, acts and percepts; facts on the referent's own line; resolution counts them | The rendered line names its subject. Memory finds an episode by referent. Old snapshots and artifacts load, their `keid:` tags read as subjects |
 | **P2** ✓ | **Kinds and relations (§4.2, §4.3).** Landed 2026-12-11. `concept`, `is`, `relation`, revisable sentience; the general words of §3.8, and a place joined to whoever is reached in it (§3.9) | Both fixture worlds learn kinds from scratch, with nothing declared |
-| **P3** | **Signals about things (§4.4)**, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
+| **P3** ✓ | **Signals about things (§4.4).** Landed 2026-12-11, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
 | **P4** | **The door and the position (§4.5, §4.6, §4.7)** | Both worlds described. A position changed while running. One worked example |
 | **P5** | **The view back to the host (§5)** | A host reads a disagreement between its record and the mind |
 
@@ -786,8 +839,9 @@ nothing more from the engine, and the engine needs to know nothing about it.
 9. **Should being seen settle that it is something?** It is the one guess left that the
    mind did not make (`sense`, §4.2). It is the weakest, so a kind, a voice or a word from
    the mind overturns it, and without it a host whose things are only ever perceived
-   would have nothing offered on them until each was reasoned about. P3 lets a signal say
-   what it is about, and that is the time to ask whether the guess is still needed.
+   would have nothing offered on them until each was reasoned about. *Answered in P3:* it
+   stays for what a signal comes from, and is not made for what a signal is about (§4.4).
+   The host says what an act is for with `of`, and the mind settles a kind once for all.
 10. **How does a mind speak of a kind before it has met one?** *Valves stick in the cold*,
    said before anything is a valve, is kept well in `newBeliefs` about `valve`: it waits
    under the word and finds the kind when there is one. Recorded under `knownEntityUpdates`

@@ -30,6 +30,7 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { StateCommands } from '#core/types'
 import type { AccessGrants } from '#agency/access.grants'
 import type { SensorySignal } from '#senses/provenance'
+import { asAbout } from '#senses/about'
 import { perceptEntity, type PerceptEntity } from '#cognition/percept.entity'
 import { fnv1a } from '#agency/consequence'
 import type { SenseEngine, SensoryInput, SenseDomain, Percept, Transduced } from '#senses/index'
@@ -129,13 +130,14 @@ export abstract class BaseSenseEngine implements SenseEngine {
    * here — instead of stashing the in-flight input on a field — is what keeps
    * the stamp correct while `_perceive()` is async and two ingests overlap.
    *
-   * The percept arrives as `Transduced`, i.e. WITHOUT the two fields, so a
+   * The percept arrives as `Transduced`, i.e. WITHOUT those fields, so a
    * sense engine cannot supply them at all. An earlier cut let one through: the
    * stamp overwrote `provenance` unconditionally but `sourceIntentId` only when
    * the host supplied one, so an engine could fabricate an intent id and it
    * survived — provenance the mind would later trust, laundered by the very
    * step that exists to establish it. The type now refuses it outright; the
-   * host's assertion is the only authority.
+   * host's assertion is the only authority. What the signal is `about` is the host's
+   * in the same way, and is read here, so every sense carries it and none reads it.
    *
    * Returns the stamped percept so a sense engine that needs it downstream (as
    * audition does, to route the turn) uses the SAME object the bus saw, rather
@@ -146,13 +148,15 @@ export abstract class BaseSenseEngine implements SenseEngine {
     // compile error, but a type is only as strong as the compiler that saw it:
     // a JS host, or a consumer built against an older .d.ts, hands over whatever
     // it likes. The strip is what holds at runtime.
-    const { provenance: _stale, sourceIntentId: _staleIntent, ...rest } =
+    const { provenance: _stale, sourceIntentId: _staleIntent, about: _staleAbout, ...rest } =
       percept as Transduced<P> & Partial<SensorySignal>
+    const about = asAbout( from.about )
 
     const stamped = {
       ...rest,
       provenance: from.provenance,
       ...( from.sourceIntentId ? { sourceIntentId: from.sourceIntentId } : {} ),
+      ...( about ? { about } : {} ),
     } as P
 
     this._bus?.publish({
@@ -178,7 +182,8 @@ export abstract class BaseSenseEngine implements SenseEngine {
    * tick collapse to one percept, which is the same coalescing audition already
    * applies to a burst of identical messages.
    *
-   * IDENTICAL means the same data, answering the same act — not the same label.
+   * IDENTICAL means the same data about the same things, answering the same act — not
+   * the same label.
    * The id hashed only the label, and a label may be a bounded glance: two calls
    * of one tool whose answers began alike, or two that each said "Done (no
    * output).", were one percept, and the second overwrote the first — its data,
@@ -188,7 +193,8 @@ export abstract class BaseSenseEngine implements SenseEngine {
     if( !this.tracesPercepts || !this._trace || !this._now ) return
 
     const tick = this._now()
-    const identity = [ p.sourceEntityId, p.summary, p.sourceIntentId ?? '', dataKey( p.data ) ].join('\u0000')
+    const identity = [ p.sourceEntityId, p.summary, p.sourceIntentId ?? '', dataKey( p.data ),
+                       ...( p.about ? [ dataKey( p.about ) ] : [] ) ].join('\u0000')
     this._trace( perceptEntity( {
       id:         `sense-${ this.domain }-${ tick }-${ fnv1a( identity ) }`,
       tick,
@@ -199,6 +205,7 @@ export abstract class BaseSenseEngine implements SenseEngine {
       entityId:   p.sourceEntityId,
       ...( p.sourceIntentId !== undefined ? { sourceIntentId: p.sourceIntentId } : {} ),
       ...( p.data           !== undefined ? { data:           p.data           } : {} ),
+      ...( p.about          !== undefined ? { about:          p.about          } : {} ),
     } ) )
   }
 }
