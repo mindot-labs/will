@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { Will } from '#surface/sdk/will'
 import { asProvenance } from '#senses/provenance'
+import { asAbout } from '#senses/about'
 import { UtteranceTap } from '#surface/host/utterances'
 
 export interface WillHttpOptions {
@@ -99,6 +100,7 @@ export function buildWillHttpServer( will: Will, opts: WillHttpOptions = {} ): S
         const body = await readJsonBody( req )
         const text = typeof body.text === 'string' ? body.text : ''
         if( !text ) return json( res, 400, { error: 'text is required' } )
+        const about = asAbout( body.about )
         await will.sense( {
           text,
           // Untyped ingress — a JSON body cannot be type-checked, and a client
@@ -109,6 +111,7 @@ export function buildWillHttpServer( will: Will, opts: WillHttpOptions = {} ): S
           ...( typeof body.from    === 'string' ? { from:    body.from }    : {} ),
           ...( typeof body.speaker === 'string' ? { speaker: body.speaker } : {} ),
           ...( typeof body.sourceIntentId === 'string' ? { sourceIntentId: body.sourceIntentId } : {} ),
+          ...( about ? { about } : {} ),
         } )
         // 202: delivered into the sensory field — NOT answered. A response, if
         // any, arrives on /utterances or /next-utterance; silence is valid.

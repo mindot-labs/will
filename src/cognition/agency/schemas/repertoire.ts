@@ -375,6 +375,7 @@ function schemaEntity( s: MotorSchema ): EntityInput {
       description:   s.description,
       tags:          s.tags,
       ...( s.requires?.length ? { requires: s.requires } : {} ),
+      ...( s.of?.length       ? { of:       s.of       } : {} ),
     },
   }
 }

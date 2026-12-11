@@ -21,6 +21,8 @@
 // both producers now emit the structured fields, not just a summary string.
 // ─────────────────────────────────────────────────────────────
 
+import type { SignalReferent } from '#senses/about'
+
 export interface ConversationExchangeInput {
   /** Stable entity id of the other party. */
   entityId:       string
@@ -28,6 +30,8 @@ export interface ConversationExchangeInput {
   entityName?:    string
   /** The inbound message. Empty string for proactive, master-initiated outreach. */
   userMessage:    string
+  /** What the inbound message was about, as its host named each (ONTOLOGY §4.4). */
+  about?:         SignalReferent[]
   /** What the Will said. May be empty (formulated-but-unspoken still gets remembered). */
   willReply:      string
   /** Conversation thread, when the producer has one (replies do; outreach may not). */
@@ -59,7 +63,7 @@ export interface ConversationExchangeEntity {
 export function buildConversationExchange( input: ConversationExchangeInput ): ConversationExchangeEntity {
   const {
     entityId, userMessage, willReply, threadId, tick,
-    activation = 0.85, attendedCount = 3, idSeed, createdAt,
+    activation = 0.85, attendedCount = 3, idSeed, createdAt, about,
   } = input
   const name = input.entityName ?? entityId
 
@@ -73,8 +77,10 @@ export function buildConversationExchange( input: ConversationExchangeInput ): C
       attendedCount,
       tags:          [ 'conversation', 'exchange' ],
       // The address they spoke from. It becomes the someone when it becomes a memory
-      // (EpisodicConsolidator), which has the state to say who that is.
-      about:         [ entityId ],
+      // (EpisodicConsolidator), which has the state to say who that is. And whatever it
+      // was about, by its host's id; `regarding` is how the memory says it.
+      about:         [ ...new Set( [ entityId, ...( about ?? [] ).map( a => a.id ) ] ) ],
+      ...( about?.length ? { regarding: about } : {} ),
       // Whole. This label is what recall renders for the exchange, so a cut here
       // was a cut of her memory of the conversation, 100 characters a side.
       summary:       userMessage

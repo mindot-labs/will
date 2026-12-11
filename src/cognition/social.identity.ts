@@ -84,6 +84,16 @@ export interface Concept {
 export const MINDS_EVIDENCE = [ 'sense', 'kind', 'voice', 'verdict' ] as const
 export type MindsBy = typeof MINDS_EVIDENCE[number]
 
+/**
+ * An id a host gave for something a signal was about, and the kind it said that is, by the
+ * concept's id (ONTOLOGY §4.4). It is the host's word and stays apart from what the mind
+ * finds: neither is ever written over the other (§4.5).
+ */
+export interface Vouched {
+  id:  string
+  is?: string
+}
+
 /** True for an anchor, false for a transport address (`discord:…`, `whatsapp:…`). */
 export function isReferentId( id: string ): boolean {
   return id.startsWith( REFERENT_PREFIX )
@@ -227,6 +237,24 @@ export function readAliases( entities: ReadonlyMap<string, EntityLike> ): Map<st
   return out
 }
 
+/** The ids a dossier's host vouches for, read whole. Empty for one nobody has named in a signal. */
+export function readVouched( dossier: Record<string, unknown> | undefined ): Vouched[] {
+  const held = dossier?.['vouched']
+  return Array.isArray( held ) ? ( held as Vouched[] ).filter( v => typeof v?.id === 'string') : []
+}
+
+/**
+ * The kinds a dossier is of, believed or told, each once and as the concept it means now.
+ * What the mind finds comes first.
+ */
+export function kindsOf(
+  dossier: { is?: readonly { concept: string }[]; vouched?: readonly Vouched[] },
+  aliases: ReadonlyMap<string, string>,
+): string[] {
+  return [ ...new Set( [ ...( dossier.is ?? [] ).map( k => k.concept ), ...( dossier.vouched ?? [] ).flatMap( v => v.is ? [ v.is ] : [] ) ]
+    .map( id => canonicalOf( aliases, id ) ) ) ]
+}
+
 /** Follow an alias chain to the anchor. Cycle-safe; returns the input when unaliased. */
 export function canonicalOf( aliases: ReadonlyMap<string, string>, keid: string ): string {
   const seen = new Set<string>()
@@ -256,12 +284,18 @@ export type Resolver = ( ref: string ) => string | undefined
  *
  * Name matching comes after ids and is exact. It is the weakest evidence here —
  * two people genuinely can share a name — and the KnownEntityTracker's
- * recognition pass already guards fusing them.
+ * recognition pass already guards fusing them. Things a host vouches for share names as a
+ * matter of course, so one that only they bear, and two of them do, means neither: an act
+ * toward *Cement delivery* went to whichever came first. Whoever bears it without being
+ * vouched for is meant before any of them.
  *
  * A private thread is the one id `## Who and What I Know` shows for a person, so the
  * mind names people by it. It means them as long as they alone are reached there;
  * where others can hear is a place with a dossier of its own, and never means who is
  * in it.
+ *
+ * A whole label read off the prompt, *Cement delivery (erp:D-9)*, means the id in it: that
+ * is the part that says which one.
  *
  * Last, the anchor this address WOULD mint, when it is held: an artifact from before
  * they carried addresses has the dossiers alone, and minting is deterministic.
@@ -270,10 +304,11 @@ export type Resolver = ( ref: string ) => string | undefined
  */
 export function referentResolver(
   aliases: ReadonlyMap<string, string>,
-  known:   Iterable<{ keid: string; name?: string; handles?: readonly Handle[] }>,
+  known:   Iterable<{ keid: string; name?: string; handles?: readonly Handle[]; vouched?: readonly Vouched[] }>,
 ): Resolver {
   const held    = new Set<string>()
   const byWord  = new Map<string, string>()
+  const byName  = new Map<string, { keid?: string; vouched: boolean }>()   // no keid: more than one, all vouched
   const threads = new Map<string, string | null>()   // null: more than one someone there
   const spelled = new Map<string, string>()
   let   read    = false
@@ -284,7 +319,13 @@ export function referentResolver(
     for( const k of known ){
       held.add( k.keid )
       first( k.keid.toLowerCase(), k.keid )
-      first( k.name?.trim().toLowerCase() ?? '', k.keid )
+      const name = k.name?.trim().toLowerCase()
+      if( name ){
+        const vouched = !!k.vouched?.length
+        const bearer  = byName.get( name )
+        if( !bearer || ( bearer.vouched && !vouched ) ) byName.set( name, { keid: k.keid, vouched } )
+        else if( bearer.vouched ) byName.set( name, { vouched } )
+      }
       for( const h of k.handles ?? [] ){
         if( h.private === false ) continue
         const at = h.keid.toLowerCase()
@@ -295,7 +336,7 @@ export function referentResolver(
       if( !isConceptId( alias ) && !spelled.has( alias.toLowerCase() ) ) spelled.set( alias.toLowerCase(), alias )
   }
 
-  return ref => {
+  const resolve: Resolver = ref => {
     const raw = ref.trim()
     if( !raw ) return undefined
     if( !read ) readTables()
@@ -304,7 +345,7 @@ export function referentResolver(
     if( held.has( direct ) ) return direct
 
     const needle = raw.toLowerCase()
-    const found  = byWord.get( needle ) ?? threads.get( needle )
+    const found  = byWord.get( needle ) ?? byName.get( needle )?.keid ?? threads.get( needle )
     if( found ) return canonicalOf( aliases, found )
 
     // A known alias whose dossier was absorbed — still a real reference to someone.
@@ -312,8 +353,12 @@ export function referentResolver(
     if( alias ) return canonicalOf( aliases, alias )
 
     const minted = canonicalOf( aliases, mintReferentId( raw ) )
-    return held.has( minted ) ? minted : undefined
+    if( held.has( minted ) ) return minted
+
+    const beside = /\((\S+:[^\s,)]+)[^()]*\)$/.exec( raw )?.[ 1 ]
+    return beside ? resolve( beside ) : undefined
   }
+  return resolve
 }
 
 /** The resolver over what is in state. State is not read until something is asked. */
@@ -322,14 +367,14 @@ export function resolverOf( entities: ReadonlyMap<string, EntityLike> ): Resolve
   return ref => ( over ??= referentResolver( readAliases( entities ), dossiersOf( entities ) ) )( ref )
 }
 
-function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ keid: string; name?: string; handles?: readonly Handle[] }> {
+function* dossiersOf( entities: ReadonlyMap<string, EntityLike> ): Iterable<{ keid: string; name?: string; handles?: readonly Handle[]; vouched?: readonly Vouched[] }> {
   for( const [ , e ] of entities ){
     if( e.type !== DOSSIER_TYPE ) continue
     const m    = meta( e )
     const keid = str( m['keid'] )
     if( !keid ) continue
     const name = str( m['name'] )
-    yield { keid, ...( name ? { name } : {} ), handles: readHandles( m ) }
+    yield { keid, ...( name ? { name } : {} ), handles: readHandles( m ), vouched: readVouched( m ) }
   }
 }
 
@@ -374,16 +419,23 @@ export function resolveSubjects( refs: unknown, resolve: Resolver ): string[] | 
   return about.length > 0 ? about : undefined
 }
 
-/** The name the mind has learned for this referent, or undefined — never a placeholder. */
-export function nameOf( entities: ReadonlyMap<string, EntityLike>, referentId: string ): string | undefined {
-  for( const [ , e ] of entities ){
-    if( e.type !== DOSSIER_TYPE || str( meta( e )['keid'] ) !== referentId ) continue
-    return str( meta( e )['name'] )?.trim() || undefined
-  }
-  return undefined
+/**
+ * What to call one where something else may go by the same name: by its name and the id
+ * its host gave it, or by that id while it has no name. A hundred deliveries are called
+ * *Cement delivery*, and an act toward one of them is not toward another.
+ */
+export function calledOf( d: { name?: string; vouched?: readonly Vouched[] } | undefined ): string | undefined {
+  const name = d?.name?.trim() || undefined
+  const id   = d?.vouched?.[ 0 ]?.id
+  return name && id ? `${ name } (${ id })` : name ?? id
 }
 
-/** Every name the mind has learned, by whose it is. To ask of many, where `nameOf` reads all of state for one. */
+/** `calledOf` for everyone and everything known, by whose it is. */
+export function callsOf( entities: ReadonlyMap<string, EntityLike> ): Map<string, string> {
+  return new Map( [ ...dossiersOf( entities ) ].flatMap( d => { const c = calledOf( d ); return c ? [ [ d.keid, c ] as const ] : [] } ) )
+}
+
+/** Every name the mind has learned, by whose it is, and never a placeholder for one it has not. */
 export function namesOf( entities: ReadonlyMap<string, EntityLike> ): Map<string, string> {
   return new Map( [ ...dossiersOf( entities ) ].flatMap( d => d.name?.trim() ? [ [ d.keid, d.name.trim() ] as const ] : [] ) )
 }

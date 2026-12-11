@@ -49,8 +49,8 @@ import {
 } from '#agency/competence.codec'
 import { mergeIdentity, composeIdentityPrompt, readPersona, IDENTITY_ENTITY_ID } from '#cognition/identity.entity'
 import {
-  ALIAS_TYPE, CONCEPT_TYPE, readAliases, canonicalOf, mindsOf, readHandles, resolverOf,
-  type Concept, type Handle, type MindsBy,
+  ALIAS_TYPE, CONCEPT_TYPE, readAliases, canonicalOf, mindsOf, readHandles, readVouched, resolverOf,
+  type Concept, type Handle, type MindsBy, type Vouched,
 } from '#cognition/social.identity'
 import { beliefEntity, readSubjects, subjectsOf } from '#faculties/semantic.engine/types'
 
@@ -232,6 +232,10 @@ export interface PMARelationshipStub {
      * and nothing known about them reached whoever spoke from it.
      */
     aliases?:             string[]
+    /** The ids their host vouches for, and the kind it says each is of. Never what the mind found. */
+    vouched?:             Vouched[]
+    /** Whose word the name is, while it is only the host's. */
+    nameBy?:              'host'
   }
 }
 
@@ -604,6 +608,10 @@ export class PMADistiller {
         const m    = entity.metadata ?? {}
         const keid = m['keid'] as string | undefined
         if( !keid ) continue
+        // What matters crystallises. A thing that only passed, and the mind has nothing of
+        // its own about, is in the world it came from and not in who the mind is. What was
+        // remembered of it goes with the memories, under its host's id.
+        if( m['unremarked'] === true ) continue
 
         const stub = stubs.get( keid ) ?? { keid }
         if( !stub.agentName && typeof m['name'] === 'string') stub.agentName = m['name'] as string
@@ -620,6 +628,8 @@ export class PMADistiller {
           ...( Array.isArray( m['handles'] )         ? { handles:         readHandles( m ) } : {} ),
           ...( Array.isArray( m['suspectedSameAs'] ) ? { suspectedSameAs: m['suspectedSameAs'] as string[] } : {} ),
           ...( aliases.has( keid ) ? { aliases: aliases.get( keid )! } : {} ),
+          ...( readVouched( m ).length > 0 ? { vouched: readVouched( m ) } : {} ),
+          ...( m['nameBy'] === 'host' ? { nameBy: 'host' as const } : {} ),
         }
         stubs.set( keid, stub )
       }
@@ -1153,6 +1163,8 @@ export class PMALoader {
             resolutionConfidence: rel.dossier.resolutionConfidence,
             ...( rel.dossier.handles         ? { handles:         readHandles( rel.dossier ).map( ( { lastSeenTick: _, ...h } ) => h ) } : {} ),
             ...( rel.dossier.suspectedSameAs ? { suspectedSameAs: rel.dossier.suspectedSameAs } : {} ),
+            ...( rel.dossier.vouched         ? { vouched:         rel.dossier.vouched         } : {} ),
+            ...( rel.dossier.nameBy          ? { nameBy:          rel.dossier.nameBy          } : {} ),
           },
         })
         alsoKnownAs( rel.keid, rel.dossier.aliases )

@@ -42,6 +42,39 @@
   in the ledger and on a `RoutingRule`).
 - **An `apiKey` may be a function**, called for every request.
 
+- **A signal can say what it is about.** Six signals about six deliveries, from one
+  source, made one dossier: the source's, better known each time. Now every way in takes
+  `about`, the host's own id for each thing, with its kind and name if it has them
+  (`sense()`, an effector's result, MCP `perceive`, `POST /perceive`, a wire message, an
+  injected event's `payload.about`):
+
+      about: [ { id: 'erp:D-9', is: 'delivery', name: 'Cement delivery' },
+               { id: 'erp:S-4', name: 'Delta', as: 'supplier' } ]
+
+  - Each becomes something the mind knows, and whatever it perceives, holds in mind or
+    remembers says which one it was about. Its host's id is beside its name, because a
+    hundred things may be called *Cement delivery*.
+  - **What you place in the world is known the same way**, with nothing to add: its id is
+    the thing, its type is the kind. And what it holds now reaches the mind, where only
+    its name or description did.
+  - Two ids are two things, whatever they are called. Only the mind can find that they are
+    one (`sameAs`). A name that two of them bear means neither, so an act aimed at that
+    name reaches neither and the mind is told.
+  - A thing that only passed is let go. A name used to keep anything for good. What keeps
+    one is the mind having something of its own about it: a fact, a bond, a goal, a name it
+    gave. What you placed is kept while it stands. Its memory still says which it was.
+  - What you call a thing and what the mind finds it is are both shown, and neither
+    changes the other.
+- **An ability can say what kind of thing it is for**: `of: [ 'delivery' ]` beside `binds`.
+  It is offered on those and on nothing else. The mind can still mean to do it to anything.
+
+  **What changes for a host:** an entity you place now has a dossier of its own, unless it
+  is an injected event or an act of somebody's (`message`, `action`, `expression`,
+  `social_signal`, `communication`). One of a kind the mind has not settled is offered no
+  `binds` ability without `of`. A `known-entity` can have `vouched`, `nameBy` and
+  `unremarked`; those marked `unremarked` stay out of the artifact. `known_entity.<id>
+  .resolution` is written only for someone or something there was still something to find
+  out about. Say nothing in `about`, place nothing, and nothing changes.
 - **A mind learns what the things in its world are.** It had two kinds for everything,
   person or thing, fixed at first sight by the sense it arrived through, and everything
   only heard of was a person: a valve somebody mentioned was offered `reach-out`. Now:

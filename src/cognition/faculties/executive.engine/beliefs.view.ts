@@ -18,7 +18,7 @@ type Shown  = ExecutiveContext['beliefs'][number]
 type Known  = NonNullable<ExecutiveContext['knownEntities']>[number]
 type Kind   = NonNullable<ExecutiveContext['kinds']>[number]
 /** Whoever or whatever a belief can be about, as far as naming them goes. */
-type Named  = Pick<Known, 'name' | 'minds' | 'handles'>
+type Named  = Pick<Known, 'name' | 'minds' | 'handles' | 'ids'>
 
 /** Most beliefs `## My Beliefs` shows, and most of any one category among them. */
 const BELIEFS_SHOWN    = 30
@@ -60,6 +60,10 @@ export function viewBeliefs( o: {
   resolve: Resolver
 } ): BeliefsView {
   const known     = new Map<string, Named>( [ ...o.kinds, ...o.known ].map( k => [ k.keid, k ] ) )
+  // Names that more than one thing known bears: *Cement delivery* alone says none of them.
+  const borne     = new Map<string, number>()
+  for( const { name } of known.values() ) if( name ) borne.set( nameKey( name ), ( borne.get( nameKey( name ) ) ?? 0 ) + 1 )
+  const shared    = new Set( [ ...borne ].flatMap( ( [ n, count ] ) => count > 1 ? [ n ] : [] ) )
   const goalTags  = new Set( o.goals.flatMap( g => g.tags ) )
   const goalAbout = new Set( resolveSubjects( o.goals.flatMap( g => [
     ...g.tags.filter( t => t.startsWith('keid:') ).map( t => t.slice( 'keid:'.length ) ),
@@ -77,9 +81,9 @@ export function viewBeliefs( o: {
     .map( b => {
       const recency = Math.max( RECENCY_FLOOR, 1 / ( 1 + Math.max( 0, o.tick - b.lastUpdatedAt ) / RECENCY_HALF_LIFE ) )
       const wanted  = b.tags.some( t => goalTags.has( t ) ) || b.about?.some( id => goalAbout.has( id ) )
-      const subject = subjectLabel( b, known )
+      const subject = subjectLabel( b, known, shared )
       const onLine  = Object.fromEntries( ( b.about ?? [] ).flatMap( id => {
-        const lead = subjectLabel( b, known, id )
+        const lead = subjectLabel( b, known, shared, id )
         return lead ? [ [ id, lead ] ] : []
       } ) )
       return {
@@ -122,7 +126,7 @@ export function viewBeliefs( o: {
     return { ...k, facts, factsHeld: held.length }
   }
   const referents = o.known.map( ( k, i ) => withFacts( k, i < o.inView ) )
-  const here      = new Set( o.known.slice( 0, o.inView ).flatMap( k => ( k.is ?? [] ).map( x => x.concept ) ) )
+  const here      = new Set( o.known.slice( 0, o.inView ).flatMap( k => [ ...( k.is ?? [] ), ...( k.told ?? [] ) ].map( x => x.concept ) ) )
   const kinds     = {
     inView: o.kinds.filter( k =>  here.has( k.keid ) ).map( k => withFacts( k, true ) ),
     beyond: o.kinds.filter( k => !here.has( k.keid ) ).map( k => withFacts( k, false ) ),
@@ -154,16 +158,22 @@ export function viewBeliefs( o: {
  * or when the sentence names them itself. One without a name yet is "someone" or
  * "something", with where they are reached, so two of them are told apart.
  *
+ * A thing its host vouches for has an id to be told apart by: in place of a name, and
+ * beside one that something else bears too, whatever the sentence says.
+ *
  * Where one stands to another, how is said with the second: *Ines runs the greenhouse*.
  * On the line of one it is about, `of`, that one needs no naming: the greenhouse's says
  * *Ines: runs it*, and hers *runs the greenhouse: runs it*.
  */
-function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, of?: string ): string | undefined {
+function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, shared: ReadonlySet<string>, of?: string ): string | undefined {
   const about = b.about ?? []
   const label = ( id: string ): string | undefined => {
     if( id === of ) return undefined
     const p = known.get( id )
     if( !p && isConceptId( id ) ) return undefined   // a kind on its way; the words say which
+    const hostId = p?.ids?.[ 0 ]
+    if( hostId && ( !p!.name || shared.has( nameKey( p!.name ) ) ) )
+      return p!.name ? `${ p!.name } (${ hostId })` : hostId
     const name = p?.name ?? ( p || /^\S*:\S+$/.test( id ) ? undefined : id )
     if( name ) return names( b.statement, calledBy( p ?? { name } ) ) ? undefined : name
     const at = p ? p.handles?.[ 0 ]?.keid : id.startsWith('ke:') ? undefined : id
@@ -179,6 +189,8 @@ function subjectLabel( b: Belief, known: ReadonlyMap<string, Named>, of?: string
   const unnamed = ( of === undefined ? about : about.slice( 0, 1 ) ).map( label ).filter( Boolean )
   return unnamed.length > 0 ? unnamed.join(' and ') : undefined
 }
+
+const nameKey = ( name: string ): string => name.trim().toLowerCase()
 
 // ── What a sentence says ──────────────────────────────────────
 

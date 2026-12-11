@@ -14,6 +14,8 @@
  * unchanged.
  */
 
+import type { SignalReferent } from './about'
+
 /**
  * Whether a signal arriving at the senses was caused by this mind's own
  * efference (SIGNAL_BOUNDARY P0a).
@@ -76,7 +78,8 @@ export type SignalProvenance = 'exafferent' | 'reafferent' | 'unknown'
  *
  * `sourceIntentId` stays optional by the same rule that made `provenance`
  * required: there is no id meaning "no intent", so absence is the only way to
- * say it, and it is meaningless unless `provenance` is `'reafferent'`.
+ * say it, and it is meaningless unless `provenance` is `'reafferent'`. `about` is
+ * optional by the same rule: no list means the host did not say.
  */
 export interface SensorySignal {
   /** Mine, the world's, or honestly unknown. Asserted by the host — never inferred. */
@@ -87,15 +90,21 @@ export interface SensorySignal {
    * needs to ask *"is this the echo of that?"* (`ACT_EXPECTATIONS`).
    */
   sourceIntentId?: string
+  /**
+   * What this is about, beside who or what it came from: the delivery the webhook reports,
+   * the bed the probe is in (ONTOLOGY §4.4). Each is known from then on as anyone who
+   * speaks is. Read through `asAbout` at the sense.
+   */
+  about?:          SignalReferent[]
 }
 
 /**
- * A percept as a sense engine BUILDS it — provenance omitted, because it is not
- * the engine's to write. `publishPercept()` applies the host's assertion, so
+ * A percept as a sense engine BUILDS it — whose doing it was and what it is about
+ * omitted, because neither is the engine's to write. `publishPercept()` applies the host's assertion, so
  * this type is what makes laundering a compile error rather than a runtime one.
  */
 export type Transduced<P extends { provenance: SignalProvenance }> =
-  Omit<P, 'provenance' | 'sourceIntentId'>
+  Omit<P, keyof SensorySignal>
 
 /**
  * Normalize an UNTYPED provenance — one arriving over a protocol the type

@@ -19,6 +19,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { SensoryInput } from '#senses/index'
+import { EXTERNAL_EVENT_PREFIX } from '#faculties/exteroception'
 import type { WillInstance } from '#stem/index'
 
 export class SensoryController {
@@ -49,7 +50,8 @@ export class SensoryController {
 
   /**
    * Inject a percept or external event into the Will's world.
-   * The event is picked up by perceptual engines on the next tick.
+   * The event is picked up by perceptual engines on the next tick. What it is about goes
+   * in `payload.about`, as on any signal (ONTOLOGY §4.4); the event itself is no thing.
    */
   injectEvent( instance: WillInstance, event: { type: string; payload: Record<string, unknown> } ): void {
     // Deterministic id (tick + per-Will monotonic counter) so injected-event
@@ -60,7 +62,7 @@ export class SensoryController {
     this._eventSeq.set( instance, seq )
 
     instance.simulation.stateManager.setEntity({
-      id:       `external-event-${instance.tickCount}-${seq}`,
+      id:       `${EXTERNAL_EVENT_PREFIX}${instance.tickCount}-${seq}`,
       type:     event.type,
       metadata: event.payload,
     })

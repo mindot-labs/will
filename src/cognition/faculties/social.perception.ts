@@ -31,7 +31,13 @@ import type { SimulationEngine, EngineResult, CognitiveEngine } from '#cognition
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel } from '#cognition/generative.model'
-import { readAliases, canonicalOf, mindsOf, DOSSIER_TYPE } from '#cognition/social.identity'
+import { readAliases, canonicalOf, mindsOf, readVouched, DOSSIER_TYPE } from '#cognition/social.identity'
+
+/**
+ * What a host places when somebody has done something: an act of theirs, over once it is
+ * perceived, and not a thing in the world that stays there to be known.
+ */
+export const SOCIAL_SIGNAL_TYPES: readonly string[] = [ 'message', 'action', 'expression', 'social_signal', 'communication' ]
 
 export interface SocialPerceptionConfig {
   /** Entity types that represent other agents */
@@ -101,7 +107,7 @@ export class SocialPerception implements SimulationEngine, CognitiveEngine {
     // monologue, which is worse than learning nothing.
     this._signalTypes = new Set( config.signalTypes ?? [
       'conversation.received',                          // someone spoke to us
-      'message', 'action', 'expression', 'social_signal', 'communication',
+      ...SOCIAL_SIGNAL_TYPES,
     ])
   }
   attachBus( bus: CognitiveBus ): void { this._bus = bus }
@@ -338,7 +344,12 @@ export class SocialPerception implements SimulationEngine, CognitiveEngine {
     let count = 0
     for( const entity of state.entities.values() ){
       if( !this._agentTypes.has( entity.type ) ) continue
-      if( entity.type === DOSSIER_TYPE && !mindsOf( entity.metadata as Record<string, unknown> | undefined ) ) continue
+      if( entity.type === DOSSIER_TYPE ){
+        const m = entity.metadata as Record<string, unknown> | undefined
+        if( !mindsOf( m ) ) continue
+        // One its host has placed here as an agent is counted as that, and is known too.
+        if( readVouched( m ).some( v => v.id !== entity.id && this._agentTypes.has( state.entities.get( v.id )?.type ?? '') ) ) continue
+      }
       count++
     }
     return count

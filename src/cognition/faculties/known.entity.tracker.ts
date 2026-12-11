@@ -6,8 +6,9 @@
  * KnownEntityTracker — the cross-modal binder, and owner of the known-entity dossier.
  *
  * This is the faculty `base.sense.engine.ts` anticipates: it subscribes to every
- * `senses.*.percept` and, per `sourceEntityId`, accretes a dossier — the node for anything
- * the Will has come to know (someone or something). It maintains the *perceptual /
+ * `senses.*.percept` and accretes a dossier for whoever it came from and for each thing it
+ * was about (ONTOLOGY §4.4) — the node for anything the Will has come to know (someone or
+ * something). What a host places in the world is met the same way. It maintains the *perceptual /
  * subconscious* layer of that knowledge:
  *
  *   - familiarity   — mere-exposure: rises with each encounter, decays in absence
@@ -15,6 +16,11 @@
  *   - name          — when the channel supplies one (e.g. TextMessage.speakerName)
  *   - minds         — someone (true), something (false), or not settled, and what says so
  *   - resolutionConfidence — how identified this referent is (drives curiosity, Phase 3)
+ *   - vouched       — the ids a host gave it, and what it said it is, apart from what the mind finds
+ *
+ * A world is full of things named after what they are, so a name their host gave neither
+ * makes two of them one nor keeps either for good. What keeps a thing is the mind having
+ * something of its own about it.
  *
  * It keeps the KINDS the mind knows as well (`concept`, ONTOLOGY §4.2). That this is a
  * valve is a belief, and what is known of valves is beliefs about them: what is kept
@@ -41,12 +47,15 @@ import type { SimulationEngine, EngineResult, CognitiveEngine } from '#cognition
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { Percept } from '#senses/index'
+import { aboutOf, type SignalReferent } from '#senses/about'
 import { GenerativeModel } from '#cognition/generative.model'
 import { kindHeldIn } from '#faculties/semantic.engine/types'
 import type { KnownEntityUpdate } from '#faculties/executive.engine/types'
+import { TERMINAL_STATUSES } from '#faculties/planning.engine/types'
 import {
-  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, mindsOf,
-  beingWord, conceptIdOf, oneLine, CONCEPT_TYPE, MINDS_EVIDENCE, type Concept, type Handle, type MindsBy,
+  isReferentId, mintReferentId, canonicalOf, referentResolver, withHandle, readHandles, readVouched, kindsOf, mindsOf,
+  beingWord, conceptIdOf, oneLine, CONCEPT_TYPE, MINDS_EVIDENCE,
+  type Concept, type Handle, type MindsBy, type Vouched,
 } from '#cognition/social.identity'
 import { readEffectiveParams } from '#cognition/persona.prior'
 
@@ -70,7 +79,15 @@ export interface KnownEntity {
   mindsBy?:             MindsBy
   /** The kinds its beliefs say it is of, the surest first. Read from them, never written to them. */
   is?:                  Array<{ concept: string; confidence: number }>
+  /**
+   * The host's own ids for it, and the kind it says each is of. One in here is a thing a
+   * signal was about, or one the host placed: an identity vouched for, never fused with
+   * another by its name. Never written to by the mind.
+   */
+  vouched?:             Vouched[]
   name?:                string
+  /** Whose word the name is, while it is only the host's. Absent: a speaker's own, or the mind's. */
+  nameBy?:              'host'
   /** Mere-exposure familiarity 0–1 — rises per encounter, decays in absence. */
   familiarity:          number
   /** Felt affective tone toward the entity (−1..1). Set by the conscious layer (2.2). */
@@ -153,7 +170,7 @@ const RECOGNITION_MERGE_MAX_ENCOUNTERS = 8
 const RECOGNITION_CONCURRENCY_WINDOW   = 20
 
 /**
- * Ticks a kind is kept with no belief about it. Its first is on its way for two of them,
+ * Ticks a kind is kept with nothing known of it. Its first is on its way for two of them,
  * through the integrator and into state; one said and taken back in a breath never comes.
  */
 const KIND_KEPT_UNSAID = 5
@@ -165,6 +182,13 @@ function judge( d: KnownEntity, minds: boolean, by: MindsBy ): void {
   if( weightOf( by ) < weightOf( d.mindsBy ) ) return
   d.minds   = minds
   d.mindsBy = by
+}
+
+/** Take the host's word for it: one entry for each id, and the kind it says now. */
+function vouch( d: KnownEntity, v: Vouched ): void {
+  const held = d.vouched?.find( h => h.id === v.id )
+  if( !held ) d.vouched = [ ...( d.vouched ?? [] ), { ...v } ]
+  else if( v.is ) held.is = v.is
 }
 
 export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
@@ -188,7 +212,10 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
   // Buffered from senses.*.percept events; drained each tick in react().
   private _pendingEncounters: Array<{
-    keid: string; domain: string; name?: string
+    /** Who or what it came from. Absent for what was simply there to be perceived. */
+    keid?: string; domain?: string; name?: string
+    /** What it was about. */
+    about?: readonly SignalReferent[]
     /** The place this encounter happened in, and whether it was a private one. */
     thread?: string; direct?: boolean
     /** What that place is called, where the channel offered a label. */
@@ -198,6 +225,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _pendingConscious: Array<Omit<KnownEntityUpdate, 'learned'>> = []
   /** How many facts the mind holds about each referent, as of this tick. */
   private _facts = new Map<string, number>()
+  /** Whoever and whatever the mind is bound to, wants something of, or is acting toward, as of this tick. */
+  private _heldTo = new Set<string>()
   // Buffered from action.outcome — the reliability track-record signal (Phase 4).
   private _pendingOutcomes: Array<{ keid: string; signal: number }> = []
 
@@ -274,8 +303,12 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
     // Otherwise a senses.<domain>.percept — bind the perceived entity (sourceEntityId).
     const p = e.payload as Percept | undefined
-    const keid = p?.sourceEntityId
-    if( !keid || keid === 'agent-self') return
+    const keid  = p?.sourceEntityId
+    const about = aboutOf( { about: p?.about } )
+    if( !keid || keid === 'agent-self'){
+      if( about ) this._pendingEncounters.push({ about })
+      return
+    }
 
     // A channel-supplied display name rides on the raw input (e.g. TextMessage.speakerName).
     // A channel supplies the display name AND the place, both on the raw input.
@@ -290,7 +323,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // named, so every place the mind knew rendered as "something".
     const threadName = typeof raw?.threadName === 'string' ? raw.threadName : undefined
 
-    this._pendingEncounters.push({ keid, domain: p!.domain, name, thread, direct, threadName })
+    this._pendingEncounters.push({ keid, domain: p!.domain, name, thread, direct, threadName, ...( about ? { about } : {} ) })
   }
 
   snapshot(): Record<string, unknown> {
@@ -315,22 +348,46 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       this._restored = true
     }
 
+    this._heldTo = this._readHeldTo( state )
+
     // Familiarity fades a little each tick — absence dims the sense of an entity.
     for( const d of this._dossiers.values() )
-      if( d.familiarity > 0 ){
-        const unresolved = !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION
-        d.familiarity = Math.max( 0, d.familiarity - ( unresolved ? BLIP_DECAY_RATE : this._decayRate ) )
-      }
+      if( d.familiarity > 0 )
+        d.familiarity = Math.max( 0, d.familiarity - ( this._fleeting( d, state ) ? BLIP_DECAY_RATE : this._decayRate ) )
+
+    // What the host placed in the world, or changed there, is met too. Its percept is the
+    // event, and state is where that is: on the bus it would be weighed twice, once there
+    // and once as the entity every faculty already reads. It stands for two ticks, and is
+    // met on the first of them, so a mind woken between the two does not meet it again.
+    // Only exteroception says a thing `appeared` or was `modified`; what a sense laid down
+    // has been heard on the bus.
+    for( const e of state.entities.values() ){
+      if( e.type !== 'percept' || ( e.metadata?.['tick'] as number ) !== tick - 1 ) continue
+      if( e.metadata?.['changeType'] !== 'appeared' && e.metadata?.['changeType'] !== 'modified') continue
+      const about = aboutOf( { about: e.metadata['about'] } )
+      if( about ) this._pendingEncounters.push({ about })
+    }
 
     // Drain encounters — each percept is an exposure that re-warms familiarity.
     let touched = false
     for( const enc of this._pendingEncounters.splice( 0 ) ){
+      // Each is met once in one signal, whatever parts it plays there.
+      const met = new Set<string>()
+      for( const a of enc.about ?? [] ){
+        const d = this._vouchedFor( a, tick )
+        if( !d || met.has( d.keid ) ) continue
+        met.add( d.keid )
+        if( enc.keid !== undefined && canonicalOf( this._aliases, enc.keid ) === d.keid ) continue   // it is who this came from
+        this._meet( d, tick )
+        touched = true
+      }
+      if( enc.keid === undefined ) continue
+
       const d     = this._getOrCreate( enc.keid, tick )
-      const spoke = SPOKEN_DOMAINS.has( enc.domain )
+      const spoke = SPOKEN_DOMAINS.has( enc.domain! )
       judge( d, spoke, spoke ? 'voice' : 'sense')
-      d.encounterCount += 1
-      d.familiarity     = Math.min( 1, d.familiarity + this._growthRate * ( 1 - d.familiarity ) )
-      d.lastSeenTick    = tick
+      if( spoke ) delete d.nameBy   // what somebody is called when they speak is their name, whoever said it first
+      this._meet( d, tick )
       // Where this happened is part of what happened. Merged, not appended:
       // meeting someone again in a place already known is news about that place,
       // not a new way to reach them.
@@ -347,9 +404,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         const place = enc.direct === false ? this._getOrCreate( enc.thread, tick ) : undefined
         if( place ){
           judge( place, false, 'sense')
-          place.encounterCount += 1
-          place.familiarity     = Math.min( 1, place.familiarity + this._growthRate * ( 1 - place.familiarity ) )
-          place.lastSeenTick    = tick
+          if( !met.has( place.keid ) ) this._meet( place, tick )
           // It learns its name the same way a person does — from what the channel
           // offers, and only while it has none. Re-taken every encounter it would
           // churn the cached prompt on a rename; more to the point, a name the mind
@@ -400,7 +455,11 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         if( other && other.keid !== d.keid ) this._fuse( d, other, commands )
       }
 
-      if( u.name ) d.name = u.name
+      // Saying the name its host gave it is calling it that, and not naming it.
+      if( u.name && !( d.nameBy === 'host' && u.name.trim().toLowerCase() === d.name?.toLowerCase() ) ){
+        d.name = u.name
+        delete d.nameBy
+      }
       if( typeof u.minds === 'boolean') judge( d, u.minds, 'verdict')
       if( u.feeling != null )
         d.valence = Math.max( -1, Math.min( 1, d.valence + 0.5 * ( u.feeling - d.valence ) ) )
@@ -445,7 +504,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         // A thing's kind is not one more fact beside itself (_resolution counts it).
         if( !held || id === held.concept ) facts.set( id, ( facts.get( id ) ?? 0 ) + 1 )
     }
-    const placedBy = ( d: KnownEntity ): string => `${ this._facts.get( d.keid ) ?? 0 }|${ d.is?.length ?? 0 }|${ d.minds }`
+    const placedBy = ( d: KnownEntity ): string => `${ this._facts.get( d.keid ) ?? 0 }|${ kindsOf( d, this._aliases ).length }|${ d.minds }`
     const before   = new Map( [ ...this._dossiers.values() ].map( d => [ d.keid, placedBy( d ) ] ) )
     this._facts    = facts
 
@@ -455,10 +514,17 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       d.is = [ ...of ].map( ( [ concept, confidence ] ) => ( { concept, confidence } ) )
                .sort( ( a, b ) => b.confidence - a.confidence || ( a.concept < b.concept ? -1 : 1 ) )
     }
-    // A kind goes with the last belief about it.
-    for( const id of [ ...this._concepts.keys() ] ){
+    // A kind goes with the last thing known of it: a belief about it, something it is the
+    // host's word for, or that those of it are someone or something. The last is the
+    // mind's own finding. Let go with the last delivery that passed, it had to be found
+    // again for the next.
+    const vouchedKinds = new Set<string>()
+    for( const d of this._dossiers.values() )
+      for( const v of d.vouched ?? [] )
+        if( v.is ) vouchedKinds.add( v.is = canonicalOf( this._aliases, v.is ) )
+    for( const [ id, kind ] of [ ...this._concepts ] ){
       const since = this._unsaid.get( id )
-      if( facts.has( id ) ) this._unsaid.delete( id )
+      if( facts.has( id ) || vouchedKinds.has( id ) || kind.minds !== undefined ) this._unsaid.delete( id )
       else if( since === undefined ) this._unsaid.set( id, tick )
       else if( tick - since >= KIND_KEPT_UNSAID ){
         this._concepts.delete( id )
@@ -487,13 +553,9 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // Forgetting (Phase 4): an unidentified blip that has faded out of familiarity is let
     // go — dropped from memory and the persisted entity deleted. A named/resolved entity is
     // identity-constitutive and kept (it rides the attachment×salience PMA, not forgotten),
-    // and so is someone the mind still knows something about: their fact would be left with
-    // nobody to belong to.
-    for( const d of [ ...this._dossiers.values() ] )
-      if( d.familiarity < FORGET_FLOOR && !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !facts.get( d.keid ) && !d.is ){
-        this._dossiers.delete( d.keid )
-        commands.delete!.push(`ke-${d.keid}`)
-      }
+    // and so is whatever the mind has something of its own about (`_fleeting`).
+    const gone = [ ...this._dossiers.values() ].filter( d => d.familiarity < FORGET_FLOOR && this._fleeting( d, state ) )
+    this._forget( gone, state, commands )
 
     // Persist anchors minted this tick BEFORE the dossiers that depend on them.
     for( const { alias, canonical } of this._mintedAliases.splice( 0 ) )
@@ -510,7 +572,10 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
           keid:                 d.keid,
           ...( d.mindsBy ? { minds: d.minds, mindsBy: d.mindsBy } : {} ),
           ...( d.is      ? { is: d.is } : {} ),
+          ...( d.vouched ? { vouched: d.vouched.map( v => ( { ...v } ) ) } : {} ),
+          ...( this._unremarked( d ) ? { unremarked: true } : {} ),
           name:                 d.name,
+          ...( d.nameBy  ? { nameBy: d.nameBy } : {} ),
           familiarity:          d.familiarity,
           valence:              d.valence,
           reliability:          d.reliability,
@@ -549,7 +614,11 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     for( const d of this._dossiers.values() ){
       if( d.familiarity < CURIOUS_FAMILIARITY ) continue          // only ones that matter
       const skeid = d.keid.replace( /[^\w.]/g, '_')
-      commands.metrics!.push([ `known_entity.${skeid}.resolution`, d.resolutionConfidence ])
+      // For the goal that waits on it. A metric is never taken back, so one is begun only
+      // for somebody there is still something to find out about.
+      const metric = `known_entity.${skeid}.resolution`
+      if( d.resolutionConfidence < CURIOUS_RESOLVED || state.metrics.has( metric ) )
+        commands.metrics!.push([ metric, d.resolutionConfidence ])
 
       if( d.resolutionConfidence < CURIOUS_RESOLUTION )
         commands.set!.push({
@@ -557,11 +626,11 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
           type: 'attention.demand',
           metadata: {
             generatesGoal:           true,
-            goalDescription:         `Get to know ${ d.name ?? `${ beingWord( d.minds ) } I keep encountering` }`,
+            goalDescription:         `Get to know ${ d.name ?? `${ beingWord( d.minds ) } I keep encountering` }${ d.vouched ? ` (${ d.vouched[ 0 ]!.id })` : '' }`,
             goalPriority:            0.45,
             goalTags:                [ 'curiosity', 'known-entity', `keid:${d.keid}` ],
             goalCompletionType:      'metric',
-            goalCompletionCondition: `known_entity.${skeid}.resolution >= ${CURIOUS_RESOLVED}`,
+            goalCompletionCondition: `${ metric } >= ${CURIOUS_RESOLVED}`,
           },
         })
       else if( state.entities.has(`curiosity-${d.keid}`) )
@@ -617,7 +686,12 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     canon.lastSeenTick          = Math.max( canon.lastSeenTick as unknown as number, alias.lastSeenTick as unknown as number ) as unknown as Tick
     canon.valence               = ( canon.valence + alias.valence ) / 2
     canon.reliability           = ( canon.reliability + alias.reliability ) / 2
-    canon.name                ??= alias.name
+    if( alias.name && ( !canon.name || ( canon.nameBy && !alias.nameBy ) ) ){
+      canon.name = alias.name
+      if( alias.nameBy ) canon.nameBy = alias.nameBy
+      else delete canon.nameBy
+    }
+    for( const v of alias.vouched ?? [] ) vouch( canon, v )
     if( alias.mindsBy && weightOf( alias.mindsBy ) > weightOf( canon.mindsBy ) ) judge( canon, alias.minds!, alias.mindsBy )
     for( const h of alias.handles ) canon.handles = withHandle( canon.handles, h )
 
@@ -646,12 +720,13 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
    * Resolution confidence: a learned name identifies a referent, and so does meeting them
    * again and knowing something about them. A fact says as much as two meetings.
    *
-   * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel.
-   * Someone is more than their kind, and for them it is a fact like any other.
+   * Knowing what a THING is, is most of knowing it: nobody has to get to know a parcel,
+   * and that holds from the moment its host says it is one. Someone is more than their
+   * kind, and for them it is a fact like any other.
    */
   private _resolution( d: KnownEntity ): number {
-    const kinds = d.is?.length ?? 0
-    const placed = d.minds === false && kinds > 0
+    const kinds  = kindsOf( d, this._aliases ).length
+    const placed = kinds > 0 && ( d.minds === false || ( d.minds === undefined && !!d.vouched?.some( v => v.is ) ) )
     const facts  = ( this._facts.get( d.keid ) ?? 0 ) + ( placed ? 0 : kinds )
     return Math.min( 1, ( d.name ? 0.4 : 0 ) + ( placed ? 0.6 : 0 ) + Math.min( 0.6, d.encounterCount * 0.05 + facts * 0.1 ) )
   }
@@ -686,7 +761,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
 
   /**
    * Whether each referent nothing stronger has spoken for is someone or something, as the
-   * surest of its kinds that the mind has said it of.
+   * surest of its kinds that the mind has said it of. What it found this to be comes
+   * before what the host calls it.
    *
    * Only from the kind to the thing. That the one helper it has met is someone does not
    * make helpers so: the next may be a trolley, and drawing that conclusion is for the mind.
@@ -694,14 +770,123 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   private _settleMinds(): void {
     for( const d of this._dossiers.values() ){
       if( weightOf( d.mindsBy ) > weightOf('kind') ) continue
-      const says = d.is?.map( k => this._concepts.get( k.concept )?.minds ).find( m => m !== undefined )
+      const says = kindsOf( d, this._aliases ).map( id => this._concepts.get( id )?.minds ).find( m => m !== undefined )
       if( says !== undefined ){ d.minds = says; d.mindsBy = 'kind' }
       else if( d.mindsBy === 'kind'){
-        // Its kinds no longer say. What it was before them: perceived, or only heard of.
+        // Its kinds no longer say. What it was before them: perceived, or only heard of,
+        // which is all that being named in a signal comes to (§4.4).
         delete d.minds; delete d.mindsBy
-        if( d.encounterCount > 0 ) judge( d, false, 'sense')
+        if( d.encounterCount > 0 && !d.vouched ) judge( d, false, 'sense')
       }
     }
+  }
+
+  // ── Meeting, keeping and letting go ──────────────────────
+
+  /** One more time with it. */
+  private _meet( d: KnownEntity, tick: Tick ): void {
+    d.encounterCount      += 1
+    d.familiarity          = Math.min( 1, d.familiarity + this._growthRate * ( 1 - d.familiarity ) )
+    d.lastSeenTick         = tick
+    d.resolutionConfidence = this._resolution( d )
+  }
+
+  /**
+   * A thing a signal is about, by the id its host gave it. Whether it is someone or
+   * something is not settled by that: a customer is named in the same place as a parcel,
+   * and nobody asked the host which is which.
+   *
+   * An anchor is the mind's id and not the host's, so one handed back means who it means,
+   * and nobody when it is no longer held.
+   */
+  private _vouchedFor( a: SignalReferent, tick: Tick ): KnownEntity | undefined {
+    if( isReferentId( a.id ) ) return this._dossiers.get( canonicalOf( this._aliases, a.id ) )
+
+    const d = this._getOrCreate( a.id, tick )
+    if( a.is ) this._conceive( a.is )
+    vouch( d, { id: a.id, ...( a.is ? { is: canonicalOf( this._aliases, conceptIdOf( a.is ) ) } : {} ) } )
+    if( a.name && ( !d.name || d.nameBy === 'host') ){ d.name = a.name; d.nameBy = 'host' }
+    return d
+  }
+
+  /** Whoever and whatever has a claim on the mind that is not a belief: a bond, a goal or a plan still open, an act on its way. */
+  private _readHeldTo( state: ReadonlySimulationState ): Set<string> {
+    const refs = new Set<string>()
+    const hold = ( ref: unknown ): void => { if( typeof ref === 'string' && ref ) refs.add( ref ) }
+
+    for( const e of state.entities.values() ){
+      const m = ( e.metadata ?? {} ) as Record<string, unknown>
+      switch( e.type ){
+        case 'attachment.bond':
+          hold( m['keid'] )
+          break
+        case 'goal':
+        {
+          const tags = Array.isArray( m['tags'] ) ? m['tags'] as unknown[] : []
+          // Wondering who or what it is, is raised from here and is no claim: the two
+          // would keep each other for good, long after the thing itself had passed.
+          if( m['status'] === 'completed' || m['status'] === 'abandoned' || tags.includes('curiosity') ) break
+          hold( m['targetEntityId'] ); hold( m['requestingEntityId'] )
+          for( const t of tags )
+            if( typeof t === 'string' && t.startsWith('keid:') ) hold( t.slice( 'keid:'.length ) )
+          break
+        }
+        case 'plan':
+          if( !TERMINAL_STATUSES.includes( m['status'] as string ) )
+            for( const s of Array.isArray( m['steps'] ) ? m['steps'] as Array<{ targetEntityId?: unknown }> : [] ) hold( s?.targetEntityId )
+          break
+        case 'agency.intent': case 'ideomotor.intent': case 'plan.prior':
+          hold( m['targetEntityId'] )
+      }
+    }
+
+    if( refs.size === 0 ) return refs
+    const who = referentResolver( this._aliases, this._dossiers.values() )
+    return new Set( [ ...refs ].flatMap( ref => who( ref ) ?? [] ) )
+  }
+
+  /**
+   * Whether the mind has anything of its own about it: a fact, a kind, a feeling or a
+   * verdict it gave, a name that is not only the host's, or a claim on it (`_readHeldTo`).
+   */
+  private _remarked( d: KnownEntity ): boolean {
+    return !!this._facts.get( d.keid ) || !!d.is || d.valence !== 0 || d.mindsBy === 'verdict'
+      || ( !!d.name && d.nameBy !== 'host' ) || this._heldTo.has( d.keid )
+  }
+
+  /** A thing it knows only because signals were about it, and has nothing of its own about. Not one that has spoken. */
+  private _unremarked( d: KnownEntity ): boolean {
+    return !!d.vouched && d.mindsBy !== 'voice' && !this._remarked( d )
+  }
+
+  /**
+   * Whether it fades as any blip does, and is let go of when it has. Not while the host
+   * still has it standing there: that it did not change is no reason to forget it.
+   */
+  private _fleeting( d: KnownEntity, state: ReadonlySimulationState ): boolean {
+    if( d.vouched?.some( v => state.entities.has( v.id ) ) ) return false
+    if( d.vouched && d.mindsBy !== 'voice') return this._unremarked( d )
+    return !d.name && d.resolutionConfidence < CURIOUS_RESOLUTION && !this._facts.get( d.keid ) && !d.is
+  }
+
+  /**
+   * Let go of these, and of all that was kept only for them: their curiosity, and each
+   * address that would mint the same anchor if it came again. One that would not was
+   * joined to them by the mind, and is kept, or it would have to find that out twice.
+   */
+  private _forget( gone: readonly KnownEntity[], state: ReadonlySimulationState, commands: StateCommands ): void {
+    if( gone.length === 0 ) return
+    const ids = new Set( gone.map( d => d.keid ) )
+    for( const keid of ids ){
+      this._dossiers.delete( keid )
+      commands.delete!.push(`ke-${ keid }`)
+      if( state.entities.has(`curiosity-${ keid }`) ) commands.delete!.push(`curiosity-${ keid }`)
+    }
+    for( const [ alias, keid ] of [ ...this._aliases ] )
+      if( ids.has( keid ) && mintReferentId( alias ) === keid ){
+        this._aliases.delete( alias )
+        commands.delete!.push(`kea-${ alias }`)
+      }
   }
 
   /** Whoever a reference means, by the one rule for that (social.identity), over what is held now. */
@@ -735,6 +920,9 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
   /**
    * Fuse dossiers that have resolved to the same name into one canonical referent. Returns
    * true if any merge happened. Pure + deterministic.
+   *
+   * Two things vouched for are never one by their name, and a name that two of them bear
+   * says nothing about who else bears it (ONTOLOGY §4.4).
    */
   private _recognise( commands: StateCommands ): boolean {
     const byName = new Map<string, KnownEntity[]>()
@@ -745,7 +933,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       }
 
     let merged = false
-    for( const group of byName.values() ){
+    for( const bearers of byName.values() ){
+      const group = bearers.filter( d => d.vouched ).length > 1 ? bearers.filter( d => !d.vouched ) : bearers
       if( group.length < 2 ) continue
       // canonical = most familiar; ties broken lexicographically for replay stability.
       group.sort( ( a, b ) => b.familiarity - a.familiarity || ( a.keid < b.keid ? -1 : 1 ) )
@@ -764,8 +953,11 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         // one someone; the heuristic is just not entitled to decide it, because
         // absorbing an established relationship would take a real person's
         // history with them. So the mind is told, and gets to settle it itself —
-        // usually the way anyone would, by asking.
-        if( alias.encounterCount >= RECOGNITION_MERGE_MAX_ENCOUNTERS ){
+        // usually the way anyone would, by asking. So it is when a host vouches for one of
+        // two it has met: a supplier called Delta and a caller called Delta may be two.
+        // Only somebody it has merely heard of is whoever then turned up.
+        const vouchedApart = !!( canon.vouched || alias.vouched ) && canon.encounterCount > 0 && alias.encounterCount > 0
+        if( alias.encounterCount >= RECOGNITION_MERGE_MAX_ENCOUNTERS || vouchedApart ){
           for( const [ a, b ] of [ [ canon, alias ], [ alias, canon ] ] as const ){
             const held = a.suspectedSameAs ?? []
             if( !held.includes( b.keid ) ) a.suspectedSameAs = [ ...held, b.keid ].sort()
@@ -802,6 +994,13 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     let anchor = keid
     if( !isReferentId( keid ) ){
       anchor = mintReferentId( keid )
+      // Thirty-two bits: of ten thousand ids, one mind in a hundred has two that mint the
+      // same anchor, and they would be one thing from then on. Minted again from both
+      // until it is free. One held with no address that minted it is this one, from an
+      // artifact saved before they were carried.
+      const taken = ( a: string ): boolean => this._dossiers.has( a )
+        && [ ...this._aliases ].some( ( [ alias, to ] ) => to === a && mintReferentId( alias ) === a )
+      while( taken( anchor ) ) anchor = mintReferentId(`${ anchor } ${ keid }`)
       this._aliases.set( keid, anchor )
       this._mintedAliases.push({ alias: keid, canonical: anchor })
       const already = this._dossiers.get( anchor )
@@ -853,6 +1052,8 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
         reliability:          ( m['reliability']          as number ) ?? 0.5,
         handles:              readHandles( m ),
         ...( Array.isArray( m['suspectedSameAs'] ) ? { suspectedSameAs: m['suspectedSameAs'] as string[] } : {} ),
+        ...( readVouched( m ).length > 0 ? { vouched: readVouched( m ).map( v => ( { ...v } ) ) } : {} ),
+        ...( m['nameBy'] === 'host' ? { nameBy: 'host' as const } : {} ),
         encounterCount:       ( m['encounterCount']       as number ) ?? 0,
         lastSeenTick:         ( m['lastSeenTick']         as Tick )   ?? ( 0 as unknown as Tick ),
         resolutionConfidence: ( m['resolutionConfidence'] as number ) ?? 0,

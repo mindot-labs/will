@@ -6,6 +6,7 @@ import type { CognitiveBus } from '#cognition/bus'
 import type { PlanStep } from '#cognition/faculties/planning.engine/engine'
 import type { IdentityUpdates } from '#cognition/identity.entity'
 import type { RecallRequest } from '#faculties/executive.engine/view'
+import type { SignalReferent } from '#senses/about'
 
 // ── Full executive output ────────────────────────────────────
 
@@ -271,6 +272,8 @@ export interface ExecutiveContext {
     data?: unknown
     /** The percept's id — the handle its data is reached by, as percept, held item and memory. */
     handle?: string
+    /** What it was about, as its host named each (ONTOLOGY §4.4). */
+    about?: SignalReferent[]
   }>
   /**
    * Every host ability the Will holds, and what each is for — whole. Surfaced so
@@ -285,6 +288,8 @@ export interface ExecutiveContext {
     targets?: string[]
     /** It is an act toward someone or something — willed toward a referent I know. */
     towardReferent?: boolean
+    /** The kinds of thing it is for, in its host's words. Absent: for any. */
+    of?: string[]
     /** The field offers it, but not available now (a precondition, or a refusal). */
     unavailable?: boolean
   }>
@@ -297,6 +302,8 @@ export interface ExecutiveContext {
     data?: unknown
     /** The percept it holds, when it holds one — its data's handle. */
     handle?: string
+    /** What it was about, as its host named each (ONTOLOGY §4.4). */
+    about?: SignalReferent[]
   }>
   memories: Array<{
     content: string
@@ -311,6 +318,8 @@ export interface ExecutiveContext {
     id?: string
     /** The page of what it held that recall matched (LOSSLESS P5e). */
     matchedPage?: number
+    /** What it was about, as its host named each (ONTOLOGY §4.4). */
+    about?: SignalReferent[]
   }>
   /** How many memories I hold that recall could reach — those in view are the most relevant now. */
   memoriesHeld?: number
@@ -429,6 +438,10 @@ export interface ExecutiveContext {
     minds?:          boolean
     /** The kinds it is of, the surest first, by the word for each. */
     is?:             Array<{ concept: string; name: string; confidence: number }>
+    /** The kinds its host says it is of that it has not found for itself. */
+    told?:           Array<{ concept: string; name: string }>
+    /** The ids its host vouches for: what tells two of one name apart. */
+    ids?:            string[]
     name?:           string
     intention?:      string
     emotion?:        string

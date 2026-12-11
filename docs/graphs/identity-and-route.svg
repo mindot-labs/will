@@ -94,7 +94,7 @@
 <rect x="588" y="160" width="214" height="54" rx="12" fill="#f472b612"/>
 <rect x="589.2" y="169" width="3.2" height="36" rx="1.6" fill="#f472b6"/>
 <text x="695" y="184" font-size="13" font-weight="600" fill="#f1f5f9" text-anchor="middle">known-entity ke:…</text>
-<text x="695" y="200.5" font-size="10" fill="#8b93a7" text-anchor="middle">minds · is · name · familiarity</text>
+<text x="695" y="200.5" font-size="10" fill="#8b93a7" text-anchor="middle">minds · is · vouched · name</text>
 </g>
 <g>
 <rect x="588" y="300" width="214" height="54" rx="12" fill="#10141d" stroke="#f472b699" stroke-width="1.4"/>

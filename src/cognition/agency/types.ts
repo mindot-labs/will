@@ -62,6 +62,8 @@ export interface MotorSchema {
   cost:          number
   /** What this schema binds to when afforded. */
   binds:         SchemaBinding
+  /** The kinds of target it is for — see `EffectorDeclaration.of`. */
+  of?:           string[]
   /** Body-state gates evaluated against live metrics. */
   preconditions?: SchemaPrecondition[]
   /** Sub-schema ids, in policy order — composite schemas only. */
@@ -103,6 +105,12 @@ export type EffectorDeclaration =
        * as `ctx.targetEntityId`.
        */
       binds?:         DeclaredBinding
+      /**
+       * The kinds of target it is for, in the host's words: `[ 'delivery' ]`. It is then
+       * offered on what is of one of them, believed or told, and on nothing else. Goes
+       * with `binds`. It says what comes to mind, never what may be willed (ONTOLOGY §4.4).
+       */
+      of?:            string[]
       /**
        * Routing tags folded into the schema (merged with 'external'/'host').
        * A tag the drive system recognises lets a homeostatic drive lift this

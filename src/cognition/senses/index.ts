@@ -37,6 +37,11 @@ export type SenseDomain =
 export type { SignalProvenance, SensorySignal, Transduced } from './provenance'
 export { asProvenance } from './provenance'
 
+// ── What a signal is about (re-exported from ./about) ─────────
+
+export type { SignalReferent } from './about'
+export { asAbout, aboutOf, sayAbout } from './about'
+
 // ── Percept types ─────────────────────────────────────────────
 
 /**

@@ -71,8 +71,15 @@ export function buildWillMcpServer( will: Will, opts: WillMcpOptions = {} ): Mcp
         `'reafferent' — this is ${ will.name }'s OWN act coming back to it: the result of an ability it used, ` +
         `an echo of a message it sent. 'unknown' — you looked and cannot tell. It cannot work this out for ` +
         `itself; its own echo and a stranger saying the same words are identical from the inside.`),
+      about: z.array( z.object( {
+        id:   z.string().describe( 'A stable id for it in your own system, namespaced: "gh:bed-3".' ),
+        is:   z.string().optional().describe( 'What kind of thing it is: "bed".' ),
+        name: z.string().optional().describe( 'What it is called.' ),
+        as:   z.string().optional().describe( 'The part it plays here: "where".' ),
+      } ) ).optional().describe(
+        `Which particular things this is about, when you know. ${ will.name } comes to know each of them.`),
     },
-  }, async ( { text, from, speaker, provenance } ) => {
+  }, async ( { text, from, speaker, provenance, about } ) => {
     // asProvenance, not a bare cast: this is an untyped protocol boundary, and
     // an older client that never sends the field has not made a claim — it just
     // predates the field. Defaulting toward 'exafferent' errs toward noticing.
@@ -81,6 +88,7 @@ export function buildWillMcpServer( will: Will, opts: WillMcpOptions = {} ): Mcp
       provenance: asProvenance( provenance ),
       ...( from ? { from } : {} ),
       ...( speaker ? { speaker } : {} ),
+      ...( about?.length ? { about } : {} ),
     } )
     return {
       content: [ {

@@ -36,7 +36,7 @@ import type { DeclaredBinding, EffectorDeclaration, SchemaPrecondition } from '#
 import type { DenialFinality, PolicyArbiter } from '#stem/policy/arbiter'
 import { checkAnchoring, type AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { SignalProvenance } from '#senses/provenance'
-import type { SharedFile } from '#senses/index'
+import type { SharedFile, SignalReferent } from '#senses/index'
 
 // ── Public surface ────────────────────────────────────────────
 
@@ -98,6 +98,18 @@ export interface Stimulus {
    * it. Nothing here is cut: read it whole or say why not (LOSSLESS P5d).
    */
   attachments?: SharedFile[]
+  /**
+   * What this is about, when you know: the order being asked after, the bed the probe is
+   * in. Each by your own id, with its kind and its name if it has them:
+   *
+   *     about: [ { id: 'erp:D-9', is: 'delivery', name: 'Cement delivery' },
+   *              { id: 'erp:S-4', name: 'Delta', as: 'supplier' } ]
+   *
+   * The Will comes to know each of them, as it knows whoever speaks to it, and can be
+   * offered an ability made for things of that kind (`EffectorSpec.of`). Leave it out and
+   * nothing changes: it is never guessed from the text or the data.
+   */
+  about?: SignalReferent[]
 }
 
 /** A message the Will emitted to someone. */
@@ -193,6 +205,8 @@ export type EffectorResult = string | {
    * pretend somebody had spoken.
    */
   observation?: unknown
+  /** What the observation is about, by your own ids, when you know. See `Stimulus.about`. */
+  about?: SignalReferent[]
   metrics?: Record<string, number>
 }
 
@@ -248,6 +262,13 @@ export interface EffectorSpec {
    * ('entity' and 'object', the words until 0.11, are read for one release more.)
    */
   binds?: DeclaredBinding
+  /**
+   * The kinds of target it is for, in your own words: `[ 'delivery' ]`. It is then offered
+   * on what is of one of those kinds, as you say it is (`Stimulus.about`) or as the Will
+   * has come to believe, and on nothing else. Goes with `binds`. It says what comes to
+   * mind: the Will can still mean to do it to anything it knows.
+   */
+  of?: string[]
   /**
    * Routing tags (merged with 'external'/'host'). A drive-recognised tag (e.g.
    * 'social', 'nourishment') lets a homeostatic drive lift this ability when it
@@ -515,6 +536,7 @@ export class Will {
       provenance: stimulus.provenance,
       ...( stimulus.sourceIntentId ? { sourceIntentId: stimulus.sourceIntentId } : {} ),
       ...( stimulus.attachments?.length ? { attachments: stimulus.attachments } : {} ),
+      ...( stimulus.about?.length ? { about: stimulus.about } : {} ),
     } )
   }
 
@@ -593,6 +615,7 @@ export class Will {
     const hasMeta = entry.description !== undefined || entry.cost !== undefined
       || entry.valence !== undefined || entry.preconditions !== undefined
       || entry.binds !== undefined || entry.tags !== undefined || !!entry.requires?.length
+      || !!entry.of?.length
     this._effectorDecls.set( name, hasMeta
       ? {
           name,
@@ -603,6 +626,7 @@ export class Will {
           ...( entry.binds         !== undefined ? { binds:         entry.binds         } : {} ),
           ...( entry.tags          !== undefined ? { tags:          entry.tags          } : {} ),
           ...( entry.requires?.length ? { requires: entry.requires } : {} ),
+          ...( entry.of?.length       ? { of:       entry.of       } : {} ),
         }
       : name )
   }

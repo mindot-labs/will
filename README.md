@@ -373,9 +373,23 @@ manager.addTickListener(willId, (snap, tick, outbox, invocations) => {
 })
 ```
 
-The acked outcome returns as an `action.outcome` the ReafferenceEngine reconciles against what the Will expected, and feeds the agency learning loop — so the Will gets *better* at your effectors over time, and that learned competence travels in the PMA. (A declaration may be a bare name, or carry the ability's meaning and intrinsic priors — `description`, `cost`, `valence`, `preconditions` — plus `binds: 'someone' | 'something'` to target one the Will knows to have a mind, or one it knows to have none, and routing `tags`. See [the `WillConfig` reference](#willconfig-reference). Still objectless by default: omit `binds` and the host resolves the target.)
+The acked outcome returns as an `action.outcome` the ReafferenceEngine reconciles against what the Will expected, and feeds the agency learning loop — so the Will gets *better* at your effectors over time, and that learned competence travels in the PMA. (A declaration may be a bare name, or carry the ability's meaning and intrinsic priors — `description`, `cost`, `valence`, `preconditions` — plus `binds: 'someone' | 'something'` to target one the Will knows to have a mind, or one it knows to have none, `of: [ 'delivery' ]` to keep it to things of those kinds, and routing `tags`. See [the `WillConfig` reference](#willconfig-reference). Still objectless by default: omit `binds` and the host resolves the target.)
 
 ### Senses
+
+A signal can say **which things it is about**, by your own ids, so the Will comes to know each of them and not only whoever or whatever spoke of them:
+
+```typescript
+await will.sense({
+  from: 'ada', text: 'Is it going to be late?', provenance: 'exafferent',
+  about: [
+    { id: 'erp:D-9', is: 'delivery', name: 'Cement delivery' },
+    { id: 'erp:S-4', name: 'Delta', as: 'supplier' },
+  ],
+})
+```
+
+Leave `about` out and nothing is guessed. The same id is always the same thing, two ids are never joined by a shared name, and what only passed is let go when the Will has nothing of its own about it.
 
 External input reaches the Will through sense engines, not raw prompt injection. Five sensory domains share a common `BaseSenseEngine`:
 

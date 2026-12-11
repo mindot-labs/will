@@ -32,7 +32,7 @@ import type { CognitiveEngine, EngineResult } from '#cognition/types'
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { revokedIntentIds, revocationId } from '#agency/revocation'
 import { settlementEntity, expiredSettlementIds, SETTLEMENT_TTL_TICKS } from '#agency/settlement'
-import { nameOf, isReferentId } from '#cognition/social.identity'
+import { callsOf, isReferentId } from '#cognition/social.identity'
 
 // ── Minimal structural view of the executive's facet machinery ───────────────
 // Kept structural (not an import of the executive engine) so the agency module
@@ -248,6 +248,7 @@ export class DeliberationEngine implements CognitiveEngine {
     meta:       Record<string, unknown>,
   ): string {
     const lines: string[] = []
+    const calls = callsOf( state.entities as never )
     // Channel B: if this choice arose by interrupting a pending action, name it so the
     // facet owns the interruption in-character rather than reasoning in a vacuum.
     const preemptedFrom = str( meta['preemptedFrom'] )
@@ -280,7 +281,7 @@ export class DeliberationEngine implements CognitiveEngine {
       const to = ( () => {
         const id = c.targetEntityId
         if( !id ) return ''
-        const named = nameOf( state.entities as never, id )
+        const named = calls.get( id )
         if( named ) return ` toward ${ named }`
         // Unnamed: show it only if it means something to the MIND. A host-supplied
         // target ("ada") does; an opaque anchor or a piece of engine bookkeeping

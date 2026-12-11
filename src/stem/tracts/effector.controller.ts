@@ -212,6 +212,7 @@ export class effectorController {
         logger.info(`[effector] a late answer to "${ sent.schema }" (${ invocationId }) — taken in as what the act found`)
         void instance.cognition.somatosensationEngine.sense({
           kind: 'system', signal: sent.schema, provenance: 'reafferent', sourceIntentId: invocationId, data: result.observation,
+          ...( result.about ? { about: result.about } : {} ),
         })
         return
       }
@@ -270,6 +271,7 @@ export class effectorController {
         // The observation itself, in whatever shape the host had it. The sense
         // renders it for reading; nothing reshapes or shortens it here.
         data:           result.observation,
+        ...( result.about ? { about: result.about } : {} ),
       })
 
     // Optional host-supplied metric deltas (e.g. the world moved a body metric).

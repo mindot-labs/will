@@ -40,7 +40,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { VectorMemoryAdapter } from '#memory/vector.adapter'
 import type { EmbeddingProvider } from '#memory/vector.embedder'
 import { GenerativeModel } from '#cognition/generative.model'
-import { resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
+import { isReferentId, mintReferentId, resolverOf, resolveSubjects, type Resolver } from '#cognition/social.identity'
 import { getRecordTap } from '#core/record.tap'
 import { getRecallSource, type RecallHit, type RecallRecord } from '#core/recall.source'
 
@@ -463,7 +463,8 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
     /**
      * Whom or what: an anchor, an address, or a name. Both sides are resolved as
      * the question is asked, so an episode filed under someone since found to be
-     * somebody else already known answers for them.
+     * somebody else already known answers for them. A thing let go of has no record
+     * to resolve to, and the host's id of it still finds it: that always meant one anchor.
      */
     about?: string[]
     fromTick?: Tick
@@ -477,8 +478,9 @@ export class EpisodicConsolidator implements SimulationEngine, CognitiveEngine {
       results = results.filter( m => filters.tags!.some( t => m.tags.includes( t ) ) )
 
     if( filters.about?.length ){
-      const asked = new Set( resolveSubjects( filters.about, this._who ) )
-      results = results.filter( m => m.about?.some( id => asked.has( this._who( id ) ?? id ) ) )
+      const anchor = ( ref: string ): string => this._who( ref ) ?? ( isReferentId( ref ) ? ref : mintReferentId( ref ) )
+      const asked  = new Set( ( resolveSubjects( filters.about, this._who ) ?? [] ).map( anchor ) )
+      results = results.filter( m => m.about?.some( id => asked.has( anchor( id ) ) ) )
     }
 
     if( filters.fromTick !== undefined )

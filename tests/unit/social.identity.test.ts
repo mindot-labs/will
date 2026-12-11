@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   REFERENT_PREFIX, isReferentId, mintReferentId, readAliases, canonicalOf,
-  resolveKeid, nameOf, namesOf, handlesOf, defaultHandle, withHandle, type Handle,
+  resolveKeid, namesOf, handlesOf, defaultHandle, withHandle, type Handle,
 } from '#cognition/social.identity'
 import { KnownEntityTracker } from '#faculties/known.entity.tracker'
 
@@ -122,8 +122,8 @@ describe('resolving anything the mind might name', () => {
   it('never substitutes a placeholder for an unlearned name', () => {
     // A keid leaking here had the mind addressing `discord:1019376031150379101`
     // by name; a default would have it addressing the wrong person by the wrong one.
-    expect( nameOf( world( dossier('p:1') ), 'p:1') ).toBeUndefined()
-    expect( nameOf( world( dossier('p:1', { name: '  ' }) ), 'p:1') ).toBeUndefined()
+    expect( namesOf( world( dossier('p:1') ) ).size ).toBe( 0 )
+    expect( namesOf( world( dossier('p:1', { name: '  ' }) ) ).size ).toBe( 0 )
     // Asked of everyone at once, it is the same answer.
     expect( [ ...namesOf( world( dossier('p:1', { name: '  ' }), dossier('p:2'), dossier('p:3', { name: ' Ines ' }) ) ) ] ).toEqual( [ [ 'p:3', 'Ines' ] ] )
   } )

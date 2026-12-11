@@ -42,6 +42,7 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { resolverOf, resolveSubjects } from '#cognition/social.identity'
+import { aboutOf } from '#senses/about'
 
 export interface WorkingMemoryConfig {
   /** Maximum chunks in working memory (default 7, Miller's Law) */
@@ -332,6 +333,7 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
         if( !weaker( this._items[at]!, candidate ) ) break
         this._items.splice( at, 1 )
       }
+      const about = aboutOf( entity.metadata )
       this._items.push({
         id: `wm-percept-${entity.id}`,
         type: 'percept',
@@ -341,6 +343,9 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
         // answer a question it already had the answer to.
         content: { summary, entityId: entity.id,
                    ...( entity.metadata?.data !== undefined ? { data: entity.metadata.data } : {} ),
+                   // What it was about as its host named it, so a memory of it can still
+                   // say which delivery after the delivery is forgotten (ONTOLOGY §4.4).
+                   ...( about ? { about } : {} ),
                    // How it arrived, so a memory of it can say — "what I found by acting"
                    // is a different thing to remember than news from the world.
                    ...( typeof entity.metadata?.provenance === 'string' ? { provenance: entity.metadata.provenance } : {} ),
@@ -351,7 +356,7 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
         createdAt: tick,
         sourceEntityId: entity.id,
         // What it was about was dropped here, so a memory of it could not say.
-        about: resolveSubjects( entity.metadata?.entityId, who ),
+        about: resolveSubjects( [ entity.metadata?.entityId, ...( about ?? [] ).map( a => a.id ) ], who ),
         tags: [ 'percept', ...(( entity.metadata?.tags as string[] ) ?? []) ],
         salience,
       })

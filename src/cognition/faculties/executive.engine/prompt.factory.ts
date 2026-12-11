@@ -52,7 +52,8 @@ import { buildExecutiveContext, SECTION_PAGE_SIZE, type ContextDependencies, typ
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
 import { OUTPUT_BLOCKS } from '#faculties/executive.engine/parser'
 import { isGenericStyle } from '#cognition/identity.entity'
-import { beingWord } from '#cognition/social.identity'
+import { beingWord, oneLine } from '#cognition/social.identity'
+import { sayAbout, type SignalReferent } from '#senses/about'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
 /**
@@ -131,11 +132,14 @@ const TRAIT_NORM_BAND = 0.12  // deviation from personal baseline to read as abo
  * `temporalLine`.
  */
 export function perceptLine(
-  p: { category: string; summary: string; salience: number; data?: unknown; handle?: string },
+  p: { category: string; summary: string; salience: number; data?: unknown; handle?: string; about?: SignalReferent[] },
   view?: CallView,
 ): string {
-  return `- [${ p.category }] ${ p.summary } (salience: ${ p.salience.toFixed( 2 ) })${ renderItemData( p.data, p.handle, view ) }`
+  return `- [${ oneLine( p.category ) }] ${ p.summary } (salience: ${ p.salience.toFixed( 2 ) })${ aboutLine( p.about ) }${ renderItemData( p.data, p.handle, view ) }`
 }
+
+/** What something it perceives, holds or remembers was about, under its own line. One wording for all three. */
+const aboutLine = ( about: SignalReferent[] | undefined ): string => about?.length ? `\n  about: ${ sayAbout( about ) }` : ''
 
 /**
  * One working-memory item, as the mind reads it — label, then evidence.
@@ -147,10 +151,10 @@ export function perceptLine(
  * loses it just as completely as never storing it, one step later.
  */
 export function ruminationLine(
-  w: { type: string; summary: string; activation: number; data?: unknown; handle?: string },
+  w: { type: string; summary: string; activation: number; data?: unknown; handle?: string; about?: SignalReferent[] },
   view?: CallView,
 ): string {
-  return `- [${ w.type }] ${ w.summary } (activation: ${ w.activation.toFixed( 2 ) })${ renderItemData( w.data, w.handle, view ) }`
+  return `- [${ w.type }] ${ w.summary } (activation: ${ w.activation.toFixed( 2 ) })${ aboutLine( w.about ) }${ renderItemData( w.data, w.handle, view ) }`
 }
 
 /** One belief, as `## My Beliefs` shows it, naming whom it is about when its own words do not. */
@@ -162,7 +166,7 @@ export function beliefLine( b: ExecutiveContext['beliefs'][number] ): string {
 export function memoryLine( m: ExecutiveContext['memories'][number], currentTick: number, view?: CallView ): string {
   const asMemory = view ? { ...view, mode: 'reference' as const } : undefined
   const age = m.tick != null ? `, ~${currentTick - m.tick} ticks ago` : ''
-  return `- ${m.content} (relevance: ${m.relevance.toFixed( 2 )}, emotional: ${m.emotionalContext}${age})${ renderItemData( m.data, m.handle, asMemory, m.matchedPage ) }`
+  return `- ${m.content} (relevance: ${m.relevance.toFixed( 2 )}, emotional: ${m.emotionalContext}${age})${ aboutLine( m.about ) }${ renderItemData( m.data, m.handle, asMemory, m.matchedPage ) }`
 }
 
 /** One thing I said, and what came back, as `## What I've Said Lately` shows it. */
@@ -261,9 +265,9 @@ function recalledSection(
       // A search reaches what is on a line too. Asked for by someone's own name or id, or
       // the word for a kind, it is everything about them, then whatever else names them.
       const inView = [ ...( context.knownEntities ?? [] ), ...( context.kinds ?? [] ) ]
-      const named: Array<{ keid: string; name?: string; handles?: Array<{ keid: string }> }> = [ ...inView, ...( out?.known ?? [] ) ]
+      const named: Array<{ keid: string; name?: string; ids?: string[]; handles?: Array<{ keid: string }> }> = [ ...inView, ...( out?.known ?? [] ) ]
       const asked  = r.query?.trim().toLowerCase()
-      const meant  = asked ? named.find( k => [ k.name, k.keid, ...( k.handles ?? [] ).map( h => h.keid ) ].some( n => n?.toLowerCase() === asked ) )?.keid : undefined
+      const meant  = asked ? named.find( k => [ k.name, k.keid, ...( k.ids ?? [] ), ...( k.handles ?? [] ).map( h => h.keid ) ].some( n => n?.toLowerCase() === asked ) )?.keid : undefined
       const called = new Map( named.map( k => [ k.keid, k.name ?? '' ] ) )
       const onLines = r.query === undefined ? [] : inView.flatMap( k => k.facts ?? [] )
       got = pick( [ ...new Set( [ ...context.beliefs, ...onLines, ...( out?.beliefs ?? [] ) ] ) ], context.beliefs.length, beliefLine,
@@ -274,7 +278,7 @@ function recalledSection(
       const shown = context.knownEntities ?? []
       const facts = has('beliefs')
       got = pick( [ ...shown, ...( out?.known ?? [] ) ], shown.length, k => knownLine( k, facts ),
-        k => [ k.name, ...( k.is ?? [] ).map( x => x.name ), k.intention, ...( k.handles ?? [] ).flatMap( h => [ h.keid, h.place ] ),
+        k => [ k.name, ...( k.ids ?? [] ), ...[ ...( k.is ?? [] ), ...( k.told ?? [] ) ].map( x => x.name ), k.intention, ...( k.handles ?? [] ).flatMap( h => [ h.keid, h.place ] ),
                ...( facts ? k.facts ?? [] : [] ).map( f => f.statement ) ].filter( Boolean ).join(' '))
       break
     }
@@ -286,7 +290,7 @@ function recalledSection(
     }
     case 'percepts':
       got = pick( [ ...context.percepts, ...( out?.percepts ?? [] ) ], context.percepts.length,
-        p => perceptLine( p, asRef ), p => `${ p.summary } ${ compactText( p.data ) }`)
+        p => perceptLine( p, asRef ), p => `${ p.summary } ${ sayAbout( p.about ) } ${ compactText( p.data ) }`)
       break
     case 'said':
       got = pick( [ ...context.spokenTurns, ...( out?.spokenTurns ?? [] ) ], context.spokenTurns.length, spokenTurnLine,
@@ -356,13 +360,18 @@ export function knownLine( s: NonNullable<ExecutiveContext['knownEntities']>[num
   const bits: string[] = []
   if( s.is?.length )
     bits.push(`${ s.minds === false ? 'what it is' : 'what they are' }: ${ s.is.map( k => `${ k.name } (confidence: ${ ( k.confidence * 100 ).toFixed( 0 ) }%)` ).join(', ') }`)
+  if( s.told?.length ) bits.push(`I am told ${ s.minds ? 'they are' : 'it is' }: ${ s.told.map( k => k.name ).join(', ') }`)
   if( s.intention ) bits.push(`seems to want: ${s.intention}`)
   if( s.emotion )   bits.push(`seems to feel: ${s.emotion}`)
   if( s.trust != null ) bits.push(`trust: ${( s.trust * 100 ).toFixed( 0 )}%`)
   if( s.reliability != null && s.reliability !== 0.5 ) bits.push(`reliability: ${( s.reliability * 100 ).toFixed( 0 )}%`)
   if( s.closeness != null && s.closeness > 0.1 ) bits.push(`closeness: ${( s.closeness * 100 ).toFixed( 0 )}%`)
   // The Will can know *someone* without their name yet — never leak the raw keid.
-  const who = s.name ? `${ s.name } (${ being( s.minds ) })` : being( s.minds )
+  // An id its host gave it is not that: it is what the host calls it, and all that tells
+  // one *Cement delivery* from the next.
+  const ids = s.ids?.join(', ')
+  const who = s.name ? `${ s.name } (${ ids ? `${ ids }, ` : '' }${ being( s.minds ) })`
+    : ids ? `${ ids } (${ being( s.minds ) })` : being( s.minds )
 
   // Where I can reach them, who else hears it there, and when they last spoke there.
   // Stated as fact: where to say something is my decision, and I could not make it
@@ -380,7 +389,7 @@ export function knownLine( s: NonNullable<ExecutiveContext['knownEntities']>[num
     ? `\n  I hold a separate record for ${ s.mayBeSameAs.join(' and ') } — this may be the same someone under another handle. I do not know. If I find out they are, I say so with **sameAs**.`
     : ''
 
-  const about = facts ? factsUnder( s, s.minds === false ? 'it' : 'them', s.name ?? s.handles?.[ 0 ]?.keid ?? s.keid ) : ''
+  const about = facts ? factsUnder( s, s.minds === false ? 'it' : 'them', s.ids?.[ 0 ] ?? s.name ?? s.handles?.[ 0 ]?.keid ?? s.keid ) : ''
 
   return `- ${who}${bits.length ? ' — ' + bits.join(', ') : ''}${ reach }${ about }${ doubt }`
 }
@@ -1028,7 +1037,7 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
     const heldInMind = new Set( has('ruminations') ? context.workingMemory.map( w => w.handle ).filter( Boolean ) : [] )
     const perceptsBlock = has('percepts')
       ? `## Percepts (What I Notice)\n${context.percepts.slice( 0, 10 ).map( p => p.handle && heldInMind.has( p.handle )
-          ? `${ perceptLine( { ...p, data: undefined } ) } (held in mind — its data is under Active Ruminations)`
+          ? `${ perceptLine( { ...p, data: undefined, about: undefined } ) } (held in mind — its data is under Active Ruminations)`
           : perceptLine( p, view ) ).join('\n') || 'Nothing notable'}${
           moreTail( context.outOfView?.percepts.length ?? 0, 'things I notice are', 'percepts') }`
       : ''
@@ -1041,7 +1050,7 @@ Dominance: ${context.affect.dominance.toFixed( 2 )}${context.affect.blends.lengt
     const abilitiesBlock = ( context.abilities && context.abilities.length > 0 )
       ? `## Abilities Available Now\nThings I can do — name one as an action's "type" (with "args" for any specifics it needs, and "target" for whom) and my body enacts it:\n${context.abilities.map( a =>
           `- **${a.name}**${a.targets?.length ? ` (toward ${a.targets.join(', ')})`
-            : a.towardReferent ? ' (toward someone or something I know — this moment offers it toward no one)' : ''}${a.unavailable ? ' (not available to me right now)' : ''}${a.description ? ` — ${a.description}` : ''}`
+            : a.towardReferent ? ' (toward someone or something I know — this moment offers it toward no one)' : ''}${a.of?.length ? ` (for: ${ a.of.join(', ') })` : ''}${a.unavailable ? ' (not available to me right now)' : ''}${a.description ? ` — ${a.description}` : ''}`
         ).join('\n')}`
       : ''
 
