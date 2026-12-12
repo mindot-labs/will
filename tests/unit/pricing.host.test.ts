@@ -143,6 +143,13 @@ describe('the provider map splits cleanly (W8a)', () => {
     expect( mergeProviderPrices( providers )![ 'gemini-3.1-pro' ] ).toEqual( { input: 2, output: 12 } )
   })
 
+  it('keeps the endpoint of a provider with no key, and gives it none', () => {
+    // A test-mode Will on a provider of the host's own holds no key, and still
+    // needs the wire it declared: the engine has no default for that name.
+    const creds = providerCredentials( { standin: { baseUrl: 'https://s', wire: 'openai' } } )
+    expect( creds.standin ).toEqual( { baseUrl: 'https://s', wire: 'openai' } )
+  })
+
   it('returns undefined for no providers, so the tracker keeps its fallback', () => {
     expect( mergeProviderPrices( undefined ) ).toBeUndefined()
     expect( mergeProviderPrices( {} ) ).toBeUndefined()

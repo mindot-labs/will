@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A provider of the host's own works without a key where it needs none.**
+  An entry in `llm.providers` with no `apiKey` lost its `wire` and `baseUrl`
+  too, so a test-mode or replay Will on such a provider failed every tick with
+  "has no known wire", though the host had declared it. The endpoint now
+  reaches the engine with or without a key; a route to a keyless provider still
+  falls back to the default. `ProviderCredential.apiKey` is optional. A
+  provider that refuses a call sent with no key (401 or 403) is now reported as
+  a missing key, naming where to set one.
 - **A host says what to add to a model's requests.** `llm.providers.<name>
   .requestFields`, by model id, in the provider's own words: how long it thinks
   before it answers, most of all. They follow the model, not the Will, because
