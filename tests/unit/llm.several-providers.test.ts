@@ -24,7 +24,7 @@ import { OpenAICompatibleEmbedder } from '#memory/vector.embedder'
 import { TokenTracker, type TokenLedgerRecord } from '#cognition/utilities/token.tracker'
 import { DefaultStateManager } from '#core/state.manager'
 import { setLogger, resetLogger } from '#core/logger'
-import { setCompletionRecorder, clearCompletionRecorder, type LLMCompletionRecord } from '#core/completion.recorder'
+import { setCompletionRecorder, clearCompletionRecorder, setCompletionSource, clearCompletionSource, type LLMCompletionRecord } from '#core/completion.recorder'
 
 // ── The stand-in ──────────────────────────────────────────────
 
@@ -147,6 +147,62 @@ describe('a Will\'s configuration', () => {
     const { director: d } = build( { provider: 'cheap', model: 'c-1', providers: { cheap: { ...cheap, baseUrl: base('cheap') } } }, 'c-1')
     await d.call('s', 'u', 1, undefined, META )
     expect( seen[ 0 ] ).toMatchObject( { path: '/cheap/v1/chat/completions', key: 'Bearer cheap-key' } )
+  } )
+
+  // ── A provider of the host's own, with no key ──────────────
+
+  const standin = ( over: Record<string, unknown> = {} ) =>
+    ( { provider: 'standin', model: 's-1', providers: { standin: { baseUrl: base('standin'), wire: 'openai', ...over } } } )
+  const mocked  = ( llm: Record<string, unknown> ) =>
+    ( assembleMind('w-prov', { ...config( llm ), testMode: true } as WillConfig ).cognition.executiveEngine as unknown as { _buildDirector( m: string ): LLMDirector } )._buildDirector('s-1')
+
+  it('runs a test-mode Will on it, for the wire it declared reaches the engine', async () => {
+    const d = mocked( standin() )
+    expect( ( await d.call('s', 'u', 1, undefined, META ) ).text ).not.toBe('')
+    expect( seen ).toHaveLength( 0 )
+  } )
+
+  it('runs a replay on it, for a replay never dials either', () => {
+    setCompletionSource('w-prov', { nextCompletion: () => { throw new Error('unread') } } )
+    try { expect( () => build( standin(), 's-1') ).not.toThrow() }
+    finally { clearCompletionSource('w-prov') }
+  } )
+
+  it('is not routed to: the default answers, and it is said', async () => {
+    const { director: d } = build( {
+      provider: 'anthropic', apiKey: 'home-key', baseUrl: base('home'), model: 'home-1',
+      providers: { cheap: { baseUrl: base('cheap'), wire: 'openai' } }, router: new TableRouter( TO_CHEAP ),
+    }, 'home-1')
+    await d.call('s', 'u', 1, undefined, META )
+    expect( places() ).toEqual( [ 'home' ] )
+    expect( warned.join('\n') ).toContain('no credential for routed provider "cheap"')
+  } )
+
+  it('is called without one by a live Will, for an endpoint may take none', async () => {
+    const { director: d } = build( standin(), 's-1')
+    await d.call('s', 'u', 1, undefined, META )
+    expect( seen[ 0 ] ).toMatchObject( { path: '/standin/v1/chat/completions', key: 'Bearer' } )
+  } )
+
+  it('says its key is missing when the provider refuses the call for want of one', async () => {
+    next.standin = [ fail( 401, 'no auth' ) ]
+    const { director: d } = build( standin(), 's-1')
+    await expect( d.call('s', 'u', 1, undefined, META ) ).rejects.toThrow('LLM provider "standin" has no API key')
+  } )
+
+  it('does not blame the key when one was sent', async () => {
+    next.standin = [ fail( 401, 'bad key' ) ]
+    const { director: d } = build( standin( { apiKey: 'k' } ), 's-1')
+    const err = await d.call('s', 'u', 1, undefined, META ).then( () => null, ( e: Error ) => e )
+    expect( err?.message ).toContain('401')
+    expect( err?.message ).not.toContain('no API key')
+  } )
+
+  it('says its wire is undeclared when it is, with a key or without', () => {
+    const { wire: _, ...noWire } = { baseUrl: base('standin'), wire: 'openai' }
+    expect( () => mocked( { ...standin(), providers: { standin: noWire } } ) ).toThrow('LLM provider "standin" has no known wire')
+    expect( () => build( { ...standin(), providers: { standin: noWire } }, 's-1') ).toThrow('has no known wire')
+    expect( () => build( { ...standin(), providers: { standin: { ...noWire, apiKey: 'k' } } }, 's-1') ).toThrow('has no known wire')
   } )
 
   it('keeps each provider\'s price and window for one model', () => {

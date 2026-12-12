@@ -295,18 +295,25 @@ export function byProvider<K extends 'prices' | 'contextWindows'>(
  * Narrow the per-provider map to just what the LLM transport needs — the
  * prices ride to the TokenTracker instead, so a credential map never carries
  * pricing into the call path.
+ *
+ * A provider without a key keeps its endpoint. Its wire and base URL are what
+ * the host declared about the provider, and the default endpoint needs them
+ * whether or not a key is held: a test-mode Will has none, and dropping them
+ * made the engine say the wire was undeclared. Routing still refuses a keyless
+ * provider (`LLMDirector._resolveEndpoint` falls back on `!cred.apiKey`).
  */
 export function providerCredentials(
   providers: Partial<Record<LLMProvider, WillProviderConfig>>,
 ): Partial<Record<LLMProvider, ProviderCredential>> {
   const out: Partial<Record<LLMProvider, ProviderCredential>> = {}
   for( const [ name, entry ] of Object.entries( providers ) ){
-    if( !entry?.apiKey ) continue   // no key ⇒ unusable; the router falls back
-    out[ name as LLMProvider ] = {
-      apiKey: entry.apiKey,
-      ...( entry.baseUrl ? { baseUrl: entry.baseUrl } : {} ),
-      ...( entry.wire    ? { wire:    entry.wire    } : {} ),
+    const cred: ProviderCredential = {
+      ...( entry?.apiKey  ? { apiKey:  entry.apiKey  } : {} ),
+      ...( entry?.baseUrl ? { baseUrl: entry.baseUrl } : {} ),
+      ...( entry?.wire    ? { wire:    entry.wire    } : {} ),
     }
+    // Prices alone say nothing about reaching the provider.
+    if( Object.keys( cred ).length > 0 ) out[ name as LLMProvider ] = cred
   }
   return out
 }

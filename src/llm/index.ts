@@ -320,14 +320,38 @@ export class LLMHttpError extends Error {
 }
 
 /**
+ * A provider's refusal, as an error. One that refuses a call sent with no key
+ * says so first: the provider's own words say only that it refused, and the
+ * cause is the host's. A key is not demanded before the call, because a local
+ * runtime or a proxy may take none.
+ */
+async function refusal( label: string, ep: CallEndpoint, res: Response ): Promise<LLMHttpError> {
+  const err = new LLMHttpError( label, res.status, await res.text() )
+  if( ( res.status === 401 || res.status === 403 ) && ep.apiKey === '' ){
+    const env = PROVIDER_KEY_ENV[ ep.provider ]
+    err.message =
+      `LLM provider "${ep.provider}" has no API key. Set one on the Will ` +
+      `(llm.apiKey or llm.providers['${ep.provider}'].apiKey) or in the environment ` +
+      `(WILL_LLM_API_KEY${ env ? ` or ${ env }` : '' }). ${ err.message }`
+  }
+  return err
+}
+
+/**
  * Everything a single call needs to reach a model. Resolved once per call and
  * threaded through the provider methods — never stored on the instance, because
  * the concurrency gate lets several calls be in flight on one director at once
  * and per-call state on `this` would race between them.
  */
-/** What a host supplies so a routed provider can be reached. */
+/**
+ * What a host declared about a provider: how to reach it, and the key to use.
+ *
+ * The key is optional because the endpoint is a fact about the provider and the
+ * key is a fact about the account: a test-mode Will declares the one and holds
+ * no other. A routed call still needs the key, and falls back without it.
+ */
 export interface ProviderCredential {
-  apiKey:   ApiKey
+  apiKey?:  ApiKey
   baseUrl?: string
   /** Required for providers outside {@link KNOWN_PROVIDERS}. */
   wire?:    LLMWire
@@ -1149,7 +1173,7 @@ export class LLMDirector {
 
     if( !res.ok ){
       clearTimeout( timer )
-      throw new LLMHttpError( label, res.status, await res.text() )
+      throw await refusal( label, ep, res )
     }
 
     const reader  = res.body!.getReader()
@@ -1387,7 +1411,7 @@ export class LLMDirector {
     })
 
     if( !res.ok )
-      throw new LLMHttpError(`${ep.provider} API`, res.status, await res.text() )
+      throw await refusal(`${ep.provider} API`, ep, res )
 
     const
     data = await res.json() as {
@@ -1433,7 +1457,7 @@ export class LLMDirector {
     })
 
     if( !res.ok )
-      throw new LLMHttpError('OpenAI API', res.status, await res.text() )
+      throw await refusal('OpenAI API', ep, res )
 
     const
     data = await res.json() as {
@@ -1476,7 +1500,7 @@ export class LLMDirector {
     )
 
     if( !res.ok )
-      throw new LLMHttpError('Google API', res.status, await res.text() )
+      throw await refusal('Google API', ep, res )
 
     const data = await res.json() as {
       candidates?:   Array<{ content?: { parts?: Array<{ text?: string }> }; finishReason?: string }>

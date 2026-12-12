@@ -4174,6 +4174,14 @@ var LLMHttpError = class extends Error {
   status;
   body;
 };
+async function refusal(label, ep, res) {
+  const err = new LLMHttpError(label, res.status, await res.text());
+  if ((res.status === 401 || res.status === 403) && ep.apiKey === "") {
+    const env = PROVIDER_KEY_ENV[ep.provider];
+    err.message = `LLM provider "${ep.provider}" has no API key. Set one on the Will (llm.apiKey or llm.providers['${ep.provider}'].apiKey) or in the environment (WILL_LLM_API_KEY${env ? ` or ${env}` : ""}). ${err.message}`;
+  }
+  return err;
+}
 function stopped(reason, ceiling) {
   if (!reason) return {};
   return reason === ceiling ? { stopReason: reason, truncated: true } : { stopReason: reason };
@@ -4702,7 +4710,7 @@ var LLMDirector = class {
     }
     if (!res.ok) {
       clearTimeout(timer);
-      throw new LLMHttpError(label, res.status, await res.text());
+      throw await refusal(label, ep, res);
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -4887,7 +4895,7 @@ var LLMDirector = class {
       body: JSON.stringify(body)
     });
     if (!res.ok)
-      throw new LLMHttpError(`${ep.provider} API`, res.status, await res.text());
+      throw await refusal(`${ep.provider} API`, ep, res);
     const data = await res.json(), text = data.content.find((b) => b.type === "text")?.text ?? "";
     return {
       text,
@@ -4921,7 +4929,7 @@ var LLMDirector = class {
       body: JSON.stringify(body)
     });
     if (!res.ok)
-      throw new LLMHttpError("OpenAI API", res.status, await res.text());
+      throw await refusal("OpenAI API", ep, res);
     const data = await res.json(), text = data.choices[0]?.message?.content ?? "";
     return {
       text,
@@ -4952,7 +4960,7 @@ var LLMDirector = class {
       }
     );
     if (!res.ok)
-      throw new LLMHttpError("Google API", res.status, await res.text());
+      throw await refusal("Google API", ep, res);
     const data = await res.json();
     const used = data.usageMetadata, cached = used?.cachedContentTokenCount ?? 0;
     const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
@@ -28719,12 +28727,12 @@ function byProvider(providers, field) {
 function providerCredentials(providers) {
   const out = {};
   for (const [name, entry] of Object.entries(providers)) {
-    if (!entry?.apiKey) continue;
-    out[name] = {
-      apiKey: entry.apiKey,
-      ...entry.baseUrl ? { baseUrl: entry.baseUrl } : {},
-      ...entry.wire ? { wire: entry.wire } : {}
+    const cred = {
+      ...entry?.apiKey ? { apiKey: entry.apiKey } : {},
+      ...entry?.baseUrl ? { baseUrl: entry.baseUrl } : {},
+      ...entry?.wire ? { wire: entry.wire } : {}
     };
+    if (Object.keys(cred).length > 0) out[name] = cred;
   }
   return out;
 }
@@ -31816,13 +31824,13 @@ var PolicyEnforcement = class {
     const queue = this._pendingRefusals.get(instance.config.id);
     if (!queue || queue.length === 0) return;
     this._pendingRefusals.set(instance.config.id, []);
-    for (const refusal of queue)
-      this._deps.confirmExecution(instance, refusal.intentId, {
+    for (const refusal2 of queue)
+      this._deps.confirmExecution(instance, refusal2.intentId, {
         success: false,
         refused: true,
-        finality: refusal.finality,
-        ...refusal.counterfactual ? { counterfactual: refusal.counterfactual } : {},
-        description: `refused by policy: ${refusal.reasonCode} (${refusal.finality})`
+        finality: refusal2.finality,
+        ...refusal2.counterfactual ? { counterfactual: refusal2.counterfactual } : {},
+        description: `refused by policy: ${refusal2.reasonCode} (${refusal2.finality})`
       });
   }
 };
