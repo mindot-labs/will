@@ -2113,9 +2113,15 @@ type RequestFieldsTable = Record<string, RequestFields>;
  * the concurrency gate lets several calls be in flight on one director at once
  * and per-call state on `this` would race between them.
  */
-/** What a host supplies so a routed provider can be reached. */
+/**
+ * What a host declared about a provider: how to reach it, and the key to use.
+ *
+ * The key is optional because the endpoint is a fact about the provider and the
+ * key is a fact about the account: a test-mode Will declares the one and holds
+ * no other. A routed call still needs the key, and falls back without it.
+ */
 interface ProviderCredential {
-    apiKey: ApiKey;
+    apiKey?: ApiKey;
     baseUrl?: string;
     /** Required for providers outside {@link KNOWN_PROVIDERS}. */
     wire?: LLMWire;
