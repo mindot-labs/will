@@ -48,6 +48,10 @@ persist, restore); the prior carries them. The `[PLANS]` format shows `args`.
 **Fix, the check.** An affordance whose schema `requires` specifics its
 parameters do not hold is not `available` (synthesizer `_build`). Whatever
 source built it — plan, ideomotor, entity-bound — it cannot win the selector.
+It carries what it is `lacking`, kept apart from unmet preconditions: in
+`## Abilities Available Now` an ability lacking only its specifics is still one
+she has (she supplies them by willing it), never "not available to me". Read as
+unavailable, a person-bound tool with a required arg would never be willed again.
 The motor refuses the same thing at dispatch, as a failed outcome that names
 what was missing, because a composite's sub-intents never pass the selector.
 Test: if either broke, an act would reach a host without what it cannot be done
@@ -63,10 +67,12 @@ sent. The outreach pass, given no gist, saw "Okay" and said "Nothing to add".
 the action `type`; `_commit` takes parameters from the candidate. The facet's
 args — words or ability args — never reach the intent.
 
-**Fix.** Deliberation keeps the chosen act's args. Words become `gist` (the
-master's rule: the outreach pass authors in the conversation's voice; what the
-deciding mind wrote is its direction, `commands.ts` "it lands in `gist`, never
-`content`"). Other args merge over the candidate's parameters.
+**Fix.** Deliberation keeps the chosen act's args. Choosing to speak (an innate
+schema whose mode is `communicate`), its words become `gist` (the master's rule:
+the outreach pass authors in the conversation's voice; what the deciding mind
+wrote is its direction, `commands.ts` "it lands in `gist`, never `content`").
+Any other act keeps its args whole — a tool's own `body` is the tool's. One
+split (`splitDecidedArgs`) serves the master and the facet.
 
 ## 4. An outreach turned away is never asked again
 
@@ -79,8 +85,18 @@ opening a second`, then `[motor] outreach authoring never ran for "reach-out"`.
 nothing asks again — although both comments promise it "comes back round". After
 15 ticks the sweep writes it as a **failed** time-out.
 
-**Fix.** The motor remembers a deferred request and asks again on a later tick
-once no pass for it is in flight. Bounded by the existing await timeout.
+**Fix.** The audition says why no pass ran (`OutreachResult.deferred`, only for
+the in-flight guard). The motor asks again for that one alone — a dead author
+or a full budget asked every tick is the nineteen-pass loop `answered` closed —
+and asks after the await clock, never before it, so the clock still writes it
+off on time.
+
+## Checks
+
+`tests/unit/agency.the-decided-act.test.ts` (and `outreach.duplication` for the
+audition's flag). Every rule line was mutated in a worktree; all 29 mutants
+killed. One clause with no rule behind it (`isArgs` refusing an empty object)
+was removed rather than tested.
 
 ## 5. "I chose not to" does not say what
 
