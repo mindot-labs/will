@@ -169,6 +169,7 @@ describe('an outreach turned away for one in flight is asked again', () => {
     const author = scripted( [ { bubbles: [], deferred: true } ] )
     const outcomes = await run( reachingOut(), outreach( author ), AWAIT_TIMEOUT + 3 )
     expect( outcomes.some( o => o['success'] === false ) ).toBe( true )
+    expect( author.asked, 'once a tick until then — and not on the tick it is written off').toBe( AWAIT_TIMEOUT )
   } )
 } )
 

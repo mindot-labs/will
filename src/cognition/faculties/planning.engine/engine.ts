@@ -899,5 +899,5 @@ export class PlanningEngine implements SimulationEngine, CognitiveEngine {
 
 /** A step's args as the mind wrote them — an object of specifics, never a list or a scalar. */
 function isArgs( v: unknown ): v is Record<string, unknown> {
-  return !!v && typeof v === 'object' && !Array.isArray( v ) && Object.keys( v ).length > 0
+  return !!v && typeof v === 'object' && !Array.isArray( v )
 }

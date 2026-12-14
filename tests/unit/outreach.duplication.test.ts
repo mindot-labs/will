@@ -89,6 +89,7 @@ describe('authorOutreach — two intents toward one person are one message', () 
     const second = await engine.authorOutreach('fabrice', 'Fabrice', 'ask what is stalled')
 
     expect( second.bubbles, 'the duplicate must not produce words of its own').toEqual( [] )
+    expect( second.deferred, 'and says it was turned away, so the motor asks again once the first lands').toBe( true )
     expect( ctrl.spawns, 'and must not open a second authoring facet').toBe( 1 )
 
     ctrl.release[0]!( [ "What's currently in flight at Mindot?" ] )
@@ -141,7 +142,7 @@ describe('authorOutreach — two intents toward one person are one message', () 
 
     expect( ( await engine.authorOutreach('fabrice', 'Fabrice') ).bubbles ).toEqual( [] )
     // Second attempt must not be refused by a guard the failure left set.
-    expect( ( await engine.authorOutreach('fabrice', 'Fabrice') ).bubbles ).toEqual( [] )
+    expect( ( await engine.authorOutreach('fabrice', 'Fabrice') ).deferred ).toBeUndefined()
   } )
 } )
 
