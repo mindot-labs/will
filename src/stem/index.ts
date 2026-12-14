@@ -675,7 +675,9 @@ export class WillStem {
       // Through the stem's door as well (RECORD_ANCHORING step 4): how long it
       // was away is read from the wall, so it is an input, and is chained.
       void this._hostInput( instance, {
-        channel: 'sense', correlationId: `sense-${instance._hostSeq + 1}`, domain: 'somatosensation',
+        channel: 'sense',
+        correlationId: `sense-${instance._hostSeq + 1}`,
+        domain: 'somatosensation',
         input: {
           kind:       'system',
           signal:     'WAKE',
