@@ -5592,13 +5592,13 @@ var DefaultVectorMemoryAdapter = class {
     if (newEpisodes.length === 0) return;
     while (this._indexedIds.size > 0 && this._indexedIds.size + newEpisodes.length > this._maxIndexedEpisodes)
       await this._evictColdest();
-    const texts = newEpisodes.map((e) => this._texts(e.episode, e.content));
-    const flat = texts.flat();
+    const texts2 = newEpisodes.map((e) => this._texts(e.episode, e.content));
+    const flat = texts2.flat();
     const embeddings = await this._embedInFlight(newEpisodes.map((e) => e.episode.id), () => this._embedder.embedBatch(flat.map((t) => t.text), "index"));
     let at = 0;
     for (let i = 0; i < newEpisodes.length; i++) {
       const { episode } = newEpisodes[i];
-      const mine = texts[i];
+      const mine = texts2[i];
       const vectors = embeddings.slice(at, at + mine.length);
       at += mine.length;
       if (this._cancelled.delete(episode.id)) continue;
@@ -6362,6 +6362,22 @@ function readBinding(v) {
   return v === "entity" ? "someone" : v === "object" ? "something" : v === "someone" || v === "something" || v === "percept" ? v : "none";
 }
 var bindsReferent = (v) => ["someone", "something"].includes(readBinding(v));
+function missingRequired(schema, parameters) {
+  return (schema.requires ?? []).filter((k) => {
+    const v = parameters?.[k];
+    return v === void 0 || v === null || typeof v === "string" && v.trim().length === 0;
+  });
+}
+var WORDS_ARG_KEYS = /* @__PURE__ */ new Set(["content", "message", "text", "body"]);
+var ADDRESS_ARG_KEYS = /* @__PURE__ */ new Set(["to", "recipient", "target", "targetEntityId", "entityId"]);
+function splitDecidedArgs(args) {
+  const a = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+  const said2 = [...WORDS_ARG_KEYS].map((k) => a[k]).find((v) => typeof v === "string" && v.trim().length > 0);
+  const parameters = {};
+  for (const [k, v] of Object.entries(a))
+    if (!WORDS_ARG_KEYS.has(k) && !ADDRESS_ARG_KEYS.has(k)) parameters[k] = v;
+  return { ...said2 ? { said: said2 } : {}, parameters };
+}
 function effectorName(d) {
   return typeof d === "string" ? d : d.name;
 }
@@ -12211,8 +12227,6 @@ var COMMUNICATE_ACTION_TYPES = /* @__PURE__ */ new Set([
   "text",
   "message"
 ]);
-var WORDS_ARG_KEYS = /* @__PURE__ */ new Set(["content", "message", "text", "body"]);
-var ADDRESS_ARG_KEYS = /* @__PURE__ */ new Set(["to", "recipient", "target", "targetEntityId", "entityId"]);
 var listed = (v) => Array.isArray(v) ? v : v === void 0 || v === null ? [] : [v];
 var asSelf = (ref) => typeof ref === "string" && /^(me|myself|i|agent-self)$/i.test(ref.trim()) ? SELF_ID : ref;
 var told = (updates) => listed(updates).flatMap((u) => listed(u?.keid).flatMap((ref) => {
@@ -12342,10 +12356,7 @@ function buildIdeomotorIntents(output, state, footprint) {
       }
       if (seen.has(keid2)) continue;
       seen.add(keid2);
-      const said2 = [...WORDS_ARG_KEYS].map((k) => args[k]).find((v) => typeof v === "string" && v.trim().length > 0);
-      const parameters = {};
-      for (const [k, v] of Object.entries(args))
-        if (!WORDS_ARG_KEYS.has(k) && !ADDRESS_ARG_KEYS.has(k)) parameters[k] = v;
+      const { said: said2, parameters } = splitDecidedArgs(args);
       if (said2) parameters["gist"] = said2;
       const targetName = knownEntityName(keid2, state);
       if (targetName) parameters["targetEntityName"] = targetName;
@@ -12366,11 +12377,13 @@ function buildIdeomotorIntents(output, state, footprint) {
       });
       continue;
     }
-    const schema = externalBySchema.get(t);
+    const innate = INNATE_SCHEMA_BY_ID.get(t);
+    const schema = externalBySchema.get(t) ?? innate?.id;
     if (!schema) {
-      if (!INNATE_SCHEMA_BY_ID.has(t)) unresolved.add(action.type);
+      unresolved.add(action.type);
       continue;
     }
+    if (innate && readBinding(innate.binds) !== "none") towardReferent.add(schema);
     if (seen.has(`ability:${schema}`)) continue;
     seen.add(`ability:${schema}`);
     const keid = action.target ? resolveKnownEntity(action.target, state) : void 0;
@@ -15535,7 +15548,17 @@ async function buildExecutiveContext(state, deps, recallQuery, attending = []) {
     explorationRate: execParams.explorationRate ?? 0.3,
     impulsivity: execParams.impulsivity ?? 0.3
   } : void 0;
-  const recentActionsCapped = recentActionRecords(state.entities);
+  const recentActionsCapped = recentActionRecords(state.entities).map((r) => {
+    const toward = r.targetEntityId ? names2.get(who(r.targetEntityId) ?? r.targetEntityId) : void 0;
+    return {
+      type: r.type,
+      status: r.status,
+      tick: r.tick,
+      outcome: r.outcome,
+      ...r.planId ? { planId: r.planId } : {},
+      ...toward ? { toward } : {}
+    };
+  });
   const spokenRanked = readSpokenTurns(state.entities).filter((t) => !t.isAck).reverse().map((t) => ({
     // Roster first, the record's stored name second. A name is learned over
     // time, so records written before the mind knew it keep the raw id — and
@@ -15656,7 +15679,8 @@ function extractAbilities(state) {
     const name = typeof m["schema"] === "string" ? m["schema"] : void 0;
     if (!name) continue;
     const a = entry(name, typeof m["description"] === "string" ? m["description"] : void 0);
-    if (m["available"] === false) {
+    const lacking = Array.isArray(m["lacking"]) && m["lacking"].length > 0;
+    if (m["available"] === false && !lacking) {
       if (!a.offered) a.unavailable = true;
       continue;
     }
@@ -16132,8 +16156,16 @@ function parseTaggedBlocks(minimal, state) {
   } catch {
   }
   try {
-    const introspectionData = parseJsonBlock("INTROSPECTION");
-    if (introspectionData?.introspection) full.introspection = introspectionData.introspection;
+    const raw = parseJsonBlock("INTROSPECTION")?.introspection;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const r = raw;
+      full.introspection = {
+        explanation: typeof r["explanation"] === "string" ? r["explanation"] : "",
+        identifiedBiases: texts(r["identifiedBiases"]),
+        lessonsLearned: texts(r["lessonsLearned"]),
+        recommendations: texts(r["recommendations"])
+      };
+    }
   } catch {
   }
   try {
@@ -16224,6 +16256,10 @@ function buildFallbackOutput(state, _recentActionTypes) {
     reasoning: reflex ? `Heuristic fallback \u2014 my reasoning did not come back. ${reflex.reasoning}` : "Heuristic fallback \u2014 my reasoning did not come back, and nothing about my state is pressing. I intend nothing in particular; my body goes on choosing.",
     confidence: 0.4
   };
+}
+function texts(v) {
+  const all = Array.isArray(v) ? v : v === void 0 || v === null ? [] : [v];
+  return all.filter((x) => typeof x === "string" && x.trim().length > 0);
 }
 
 // src/cognition/faculties/executive.engine/prompt.factory.ts
@@ -16575,7 +16611,7 @@ Include only blocks that have meaningful content:
   "action": "execute",
   "expectedOutcome": "Concrete description of what success looks like \u2014 used to evaluate whether the plan is working.",
   "steps": [
-    {"action": "...", "description": "...", "expectedOutcome": "...", "estimatedDuration": N, "prerequisites": [...]}
+    {"action": "...", "args": {...}, "description": "...", "expectedOutcome": "...", "estimatedDuration": N, "prerequisites": [...]}
   ],
   "estimatedCost": N,
   "feasibility": 0.8
@@ -17080,7 +17116,8 @@ ${lines.join("\n")}${moreTail(earlier, "things I said earlier are", "said")}${no
       const age = currentTick - a.tick;
       const planCtx = a.planId ? ` [plan: ${a.planId}]` : "";
       const outcome = a.outcome ? ` \u2014 ${a.outcome}` : "";
-      return `- ${badge} **${a.type}** (tick ${a.tick}, ${age} ticks ago${planCtx})${outcome}`;
+      const toward = a.toward ? ` toward ${a.toward}` : "";
+      return `- ${badge} **${a.type}**${toward} (tick ${a.tick}, ${age} ticks ago${planCtx})${outcome}`;
     });
     const failed = recentActions.filter((a) => a.status === "failed").length;
     const didNotLand = failed > 0 ? `
@@ -19809,6 +19846,7 @@ var PlanStore = class {
             expectedOutcome: s.expectedOutcome,
             prerequisites: s.prerequisites,
             estimatedDuration: s.estimatedDuration,
+            ...s.args ? { args: s.args } : {},
             status: s.status,
             outcome: s.outcome
           })),
@@ -19866,7 +19904,7 @@ function projectFrontier(plans, commands, tick, state, goalPriority, biasGain) {
           stepId: step.id,
           planBias: strength,
           targetEntityId: step.targetEntityId,
-          parameters: {},
+          parameters: { ...step.args ?? {} },
           tick
         }
       });
@@ -20562,6 +20600,7 @@ var PlanningEngine = class {
             expectedOutcome: s.expectedOutcome,
             prerequisites: s.prerequisites ?? (i > 0 ? [`step-${i - 1}`] : []),
             estimatedDuration: s.estimatedDuration,
+            ...isArgs(s.args) ? { args: s.args } : {},
             status: "pending"
           }));
           existingPlan.status = existingPlan.status === "executing" ? "executing" : "ready";
@@ -20593,6 +20632,7 @@ var PlanningEngine = class {
       expectedOutcome: s.expectedOutcome,
       prerequisites: s.prerequisites ?? (i > 0 ? [`step-${i - 1}`] : []),
       estimatedDuration: s.estimatedDuration,
+      ...isArgs(s.args) ? { args: s.args } : {},
       status: "pending"
     }));
     const goalState = this._goalManager?.getGoal(planData.goalId);
@@ -20886,6 +20926,9 @@ var PlanningEngine = class {
     return () => this._bus?.unsubscribe(subId);
   }
 };
+function isArgs(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
 
 // src/cognition/faculties/inhibition.controller.ts
 var COMMUNICATION_EFFECTORS = /* @__PURE__ */ new Set(["talk", "text", "listen", "gesture", "broadcast"]);
@@ -25349,7 +25392,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     if (!this._executiveEngine || this._detached) return { bubbles: [] };
     if (this._outreachInFlight.has(entityId)) {
       logger.info(`[audition-engine] already composing an outreach to ${entityId} \u2014 not opening a second`);
-      return { bubbles: [] };
+      return { bubbles: [], deferred: true };
     }
     const openThread = this._executiveEngine.facetFor(`conversation:${entityId}`);
     const handle = openThread ?? (() => {
@@ -26006,14 +26049,15 @@ var AffordanceSynthesizer = class {
       const val = num3(m?.["valence"], 0);
       const res = num3(m?.["resolutionConfidence"], 0);
       const salience = fam * 0.6 + Math.max(0, val) * 0.3 + res * 0.1 + (goalTargets.get(keid) ?? 0);
-      const name = str3(m?.["name"]) ?? vouched[0]?.id ?? keid;
+      const name = str3(m?.["name"]) ?? vouched[0]?.id;
+      const named = name ? { targetEntityName: name } : {};
       for (const { schema } of applicable)
         candidates.push({
           salience,
           build: () => this._build(schema, tick, state, valence, energyLow, skills, {
             evokedBy: id,
             targetEntityId: keid,
-            parameters: { targetEntityName: name }
+            parameters: { ...named }
           })
         });
       if (perceptSchema && res < CURIOUS_RESOLVED) {
@@ -26024,7 +26068,7 @@ var AffordanceSynthesizer = class {
             build: () => this._build(perceptSchema, tick, state, valence, energyLow, skills, {
               evokedBy: id,
               targetEntityId: keid,
-              parameters: { focus: name, targetEntityName: name }
+              parameters: name ? { focus: name, ...named } : {}
             })
           });
       }
@@ -26126,18 +26170,25 @@ var AffordanceSynthesizer = class {
     const key = ctx.targetEntityId ?? ctx.evokedBy ?? schema.id;
     const source = ctx.source ?? schema.source;
     const idTag = ctx.source && ctx.source !== schema.source ? `-${ctx.source}` : "";
+    const parameters = { ...skill?.paramPriors ?? {}, ...ctx.parameters ?? {} };
+    const met = this._available(schema.preconditions, (k) => metric(state, k, 0));
+    const lacking = missingRequired(schema, parameters);
     return {
       id: `affordance-${tick}-${schema.id}-${key}${idTag}`,
       schema: schema.id,
       source,
-      parameters: { ...skill?.paramPriors ?? {}, ...ctx.parameters ?? {} },
+      parameters,
       targetEntityId: ctx.targetEntityId,
       evokedBy: ctx.evokedBy,
       expectedValence,
       expectedReward,
       cost,
       habitStrength,
-      available: this._available(schema.preconditions, (k) => metric(state, k, 0)),
+      // An act lacking what it cannot be done without is not one the body can
+      // take, whichever source built it. A plan step with no args used to win at
+      // willed salience and go out empty, then fail, then be retried empty.
+      available: met && lacking.length === 0,
+      ...met && lacking.length > 0 ? { lacking } : {},
       tags: schema.tags ?? [],
       ...schema.description ? { description: schema.description } : {},
       ...availability < 1 ? { availability } : {},
@@ -26166,6 +26217,7 @@ var AffordanceSynthesizer = class {
         cost: a.cost,
         habitStrength: a.habitStrength,
         available: a.available,
+        ...a.lacking ? { lacking: a.lacking } : {},
         tags: a.tags,
         description: a.description,
         ...a.availability !== void 0 ? { availability: a.availability } : {},
@@ -26788,204 +26840,6 @@ function clamp018(n) {
   return n < 0 ? 0 : n > 1 ? 1 : n;
 }
 
-// src/cognition/agency/engines/deliberation.engine.ts
-var DELIBERATION_INSTRUCTIONS = 'Automatic action-selection was uncertain or the stakes were high. From the candidate actions listed above, choose the ONE that best fits who I am and my situation. Do not invent actions that are not listed. Put my chosen action as my single action; its "type" must be exactly one of the candidate names.';
-var DeliberationEngine = class {
-  name = "deliberation";
-  _provider = null;
-  _handle = null;
-  _bus = null;
-  _willName = "the mind";
-  _deliberations = 0;
-  attachBus(bus) {
-    this._bus = bus;
-  }
-  /**
-   * Attach the executive (facet provider). Absent ⇒ the engine confirms the
-   * substrate's winner (System 1) — used at basic tier where no LLM runs.
-   */
-  attachExecutive(provider) {
-    this._provider = provider;
-  }
-  setWillName(name) {
-    this._willName = name;
-  }
-  publishes() {
-    return [{ type: "agency.deliberated", version: 1, validate: () => null }];
-  }
-  subscribes() {
-    return [];
-  }
-  onCognitiveEvent() {
-  }
-  snapshot() {
-    return { deliberations: this._deliberations };
-  }
-  async react(_delta, tick, state, _context) {
-    const revoked = revokedIntentIds(state.entities, tick);
-    const del = expiredSettlementIds(state.entities, tick);
-    let target = null;
-    for (const [id2, e] of state.entities) {
-      if (e.type !== "agency.intent") continue;
-      if (str5(e.metadata?.["status"]) !== "deliberating") continue;
-      if (revoked.has(id2)) {
-        del.push(id2, revocationId(id2));
-        continue;
-      }
-      const meta4 = e.metadata ?? {};
-      if (!target || id2 < target.id) target = { id: id2, meta: meta4 };
-    }
-    if (!target) return del.length > 0 ? { commands: { delete: del } } : { commands: {} };
-    const { id, meta: meta3 } = target;
-    const provisional = str5(meta3["schema"]) ?? "wait";
-    const candidates = Array.isArray(meta3["candidates"]) ? meta3["candidates"] : [];
-    if (!this._provider)
-      return { commands: {
-        set: [this._commit(id, meta3, provisional, candidates, "no-executive")],
-        ...del.length > 0 ? { delete: del } : {}
-      } };
-    const chosen = await this._deliberate(state, candidates, provisional, meta3);
-    this._deliberations++;
-    if (this._bus) {
-      try {
-        this._bus.publish({
-          type: "agency.deliberated",
-          version: 1,
-          sourceEngine: this.name,
-          salience: 0.6,
-          payload: { intentId: id, chosen, tick }
-        });
-      } catch {
-      }
-    }
-    return {
-      commands: {
-        set: [
-          this._commit(id, meta3, chosen, candidates, "facet"),
-          // The verdict's trace in the field it was called in to resolve.
-          // Written ONLY here, on the path where System 2 actually thought —
-          // the no-executive path below confirms the substrate's winner without
-          // reaching a conclusion, and a mind should not be held to a verdict it
-          // never formed.
-          this._settle(chosen, candidates, tick)
-        ],
-        ...del.length > 0 ? { delete: del } : {},
-        metrics: [["agency.deliberation.count", 1]]
-      }
-    };
-  }
-  // ── internals ─────────────────────────────────────────────────
-  /** Run one unified-inference deliberation. Returns the chosen schema (or the provisional winner on any failure). */
-  async _deliberate(state, candidates, provisional, meta3) {
-    try {
-      if (!this._handle) {
-        const spawned = this._provider.spawnFacet("deliberation");
-        if (spawned.attention === "full" || !spawned.handle) {
-          logger.info("[deliberation] facet budget full \u2014 confirming substrate winner");
-          return provisional;
-        }
-        this._handle = spawned.handle;
-      }
-      let capturedDecision = void 0;
-      const unsub = this._handle.subscribe((d) => {
-        capturedDecision = d.decision;
-      });
-      this._handle.setFocus({
-        title: "Deliberation",
-        function: "deliberation",
-        content: this._buildFocusContent(state, candidates, meta3),
-        instructions: DELIBERATION_INSTRUCTIONS
-      });
-      await this._handle.report({ type: "deliberation", payload: { candidateSchemas: candidates.map((c) => c.schema) } });
-      unsub();
-      const picked = extractChosen(capturedDecision, candidates);
-      return picked ?? provisional;
-    } catch (err) {
-      this._handle = null;
-      logger.warn(`[deliberation] facet unavailable, confirming winner: ${err instanceof Error ? err.message : String(err)}`);
-      return provisional;
-    }
-  }
-  /**
-   * Record that this contest was weighed and settled.
-   *
-   * Keyed on what WON, not on the rival set, so a slightly differently-framed
-   * contest still meets a verdict the mind has already reached — the rivals ride
-   * along as the introspectable reason rather than as a matching key.
-   */
-  _settle(chosen, candidates, tick) {
-    const cand = candidates.find((c) => c.schema === chosen);
-    const over = candidates.filter((c) => c.schema !== chosen).map((c) => c.schema);
-    return settlementEntity({
-      schema: chosen,
-      targetEntityId: cand?.targetEntityId,
-      ...over.length > 0 ? { over } : {},
-      tick,
-      expiresAt: tick + SETTLEMENT_TTL_TICKS
-    });
-  }
-  /** Write the deliberating intent back as 'selected' with the chosen action. */
-  _commit(id, meta3, chosen, candidates, via) {
-    const cand = candidates.find((c) => c.schema === chosen);
-    return {
-      id,
-      type: "agency.intent",
-      metadata: {
-        ...meta3,
-        schema: chosen,
-        targetEntityId: cand?.targetEntityId ?? meta3["targetEntityId"],
-        parameters: { ...meta3["parameters"] ?? {}, ...cand?.parameters ?? {} },
-        status: "selected",
-        deliberated: true,
-        deliberatedVia: via
-      }
-    };
-  }
-  /** The deliberation focus body — the candidate actions the substrate surfaced. */
-  _buildFocusContent(state, candidates, meta3) {
-    const lines = [];
-    const calls = callsOf(state.entities);
-    const preemptedFrom = str5(meta3["preemptedFrom"]);
-    const revokedBy = str5(meta3["revokedBy"]);
-    if (revokedBy)
-      lines.push(`Something in my situation just shifted and I let go of what I was weighing ("${revokedBy}"). Decide afresh what to do now:`);
-    else if (preemptedFrom)
-      lines.push(`I just broke off a pending action ("${preemptedFrom}") because something more pressing pulled at me. Decide what to do now:`);
-    else
-      lines.push("My automatic action-selection was uncertain. Candidate actions:");
-    candidates.forEach((c, i) => {
-      const to = (() => {
-        const id = c.targetEntityId;
-        if (!id) return "";
-        const named = calls.get(id);
-        if (named) return ` toward ${named}`;
-        return opaqueToTheMind(id) ? "" : ` toward ${id}`;
-      })();
-      const what = c.description ? ` \u2014 ${c.description}` : "";
-      const plan = c.fromPlan ? " (my current plan's next step)" : "";
-      lines.push(`${i + 1}. ${c.schema}${to}${what}${plan}`);
-    });
-    return lines.join("\n");
-  }
-};
-function extractChosen(decision, candidates) {
-  if (!decision || typeof decision !== "object") return void 0;
-  const actions = decision["actions"];
-  if (!Array.isArray(actions)) return void 0;
-  const valid = new Set(candidates.map((c) => c.schema));
-  for (const a of actions) {
-    const type = a?.["type"];
-    if (typeof type === "string" && valid.has(type)) return type;
-  }
-  return void 0;
-}
-function str5(v) {
-  return typeof v === "string" ? v : void 0;
-}
-function opaqueToTheMind(id) {
-  return isReferentId(id) || /^(affordance|agency-intent|agency-outcome|ideomotor|facet|percept)[-:]/.test(id);
-}
-
 // src/cognition/agency/execution.primitives.ts
 var COMM_SCHEMAS = /* @__PURE__ */ new Set(["reach-out", "talk", "text", "broadcast", "gesture"]);
 function modeOf(schema) {
@@ -26996,7 +26850,7 @@ function modeOf(schema) {
 function enact(ctx) {
   const mode = modeOf(ctx.schema);
   if (mode === "communicate") {
-    const name = str6(ctx.parameters["targetEntityName"]) ?? ctx.targetEntityId ?? "them";
+    const name = str5(ctx.parameters["targetEntityName"]) ?? "someone";
     return {
       mode,
       success: true,
@@ -27058,11 +26912,230 @@ function syncStance(ctx) {
 function sync(outcomeQuality, valence, description) {
   return { mode: "sync", success: true, outcomeQuality: clamp019(outcomeQuality), valence, description };
 }
-function str6(v) {
+function str5(v) {
   return typeof v === "string" ? v : void 0;
 }
 function clamp019(n) {
   return n < 0 ? 0 : n > 1 ? 1 : n;
+}
+
+// src/cognition/agency/engines/deliberation.engine.ts
+var DELIBERATION_INSTRUCTIONS = 'Automatic action-selection was uncertain or the stakes were high. From the candidate actions listed above, choose the ONE that best fits who I am and my situation. Do not invent actions that are not listed. Put my chosen action as my single action; its "type" must be exactly one of the candidate names, and its "args" carry any specifics it needs and, for speaking, what I mean to say.';
+var DeliberationEngine = class {
+  name = "deliberation";
+  _provider = null;
+  _handle = null;
+  _bus = null;
+  _willName = "the mind";
+  _deliberations = 0;
+  attachBus(bus) {
+    this._bus = bus;
+  }
+  /**
+   * Attach the executive (facet provider). Absent ⇒ the engine confirms the
+   * substrate's winner (System 1) — used at basic tier where no LLM runs.
+   */
+  attachExecutive(provider) {
+    this._provider = provider;
+  }
+  setWillName(name) {
+    this._willName = name;
+  }
+  publishes() {
+    return [{ type: "agency.deliberated", version: 1, validate: () => null }];
+  }
+  subscribes() {
+    return [];
+  }
+  onCognitiveEvent() {
+  }
+  snapshot() {
+    return { deliberations: this._deliberations };
+  }
+  async react(_delta, tick, state, _context) {
+    const revoked = revokedIntentIds(state.entities, tick);
+    const del = expiredSettlementIds(state.entities, tick);
+    let target = null;
+    for (const [id2, e] of state.entities) {
+      if (e.type !== "agency.intent") continue;
+      if (str6(e.metadata?.["status"]) !== "deliberating") continue;
+      if (revoked.has(id2)) {
+        del.push(id2, revocationId(id2));
+        continue;
+      }
+      const meta4 = e.metadata ?? {};
+      if (!target || id2 < target.id) target = { id: id2, meta: meta4 };
+    }
+    if (!target) return del.length > 0 ? { commands: { delete: del } } : { commands: {} };
+    const { id, meta: meta3 } = target;
+    const provisional = str6(meta3["schema"]) ?? "wait";
+    const candidates = Array.isArray(meta3["candidates"]) ? meta3["candidates"] : [];
+    if (!this._provider)
+      return { commands: {
+        set: [this._commit(id, meta3, { chosen: provisional }, candidates, "no-executive")],
+        ...del.length > 0 ? { delete: del } : {}
+      } };
+    const decided = await this._deliberate(state, candidates, provisional, meta3);
+    const chosen = decided.chosen;
+    this._deliberations++;
+    if (this._bus) {
+      try {
+        this._bus.publish({
+          type: "agency.deliberated",
+          version: 1,
+          sourceEngine: this.name,
+          salience: 0.6,
+          payload: { intentId: id, chosen, tick }
+        });
+      } catch {
+      }
+    }
+    return {
+      commands: {
+        set: [
+          this._commit(id, meta3, decided, candidates, "facet"),
+          // The verdict's trace in the field it was called in to resolve.
+          // Written ONLY here, on the path where System 2 actually thought —
+          // the no-executive path below confirms the substrate's winner without
+          // reaching a conclusion, and a mind should not be held to a verdict it
+          // never formed.
+          this._settle(chosen, candidates, tick)
+        ],
+        ...del.length > 0 ? { delete: del } : {},
+        metrics: [["agency.deliberation.count", 1]]
+      }
+    };
+  }
+  // ── internals ─────────────────────────────────────────────────
+  /** Run one unified-inference deliberation. Returns the chosen act (or the provisional winner on any failure). */
+  async _deliberate(state, candidates, provisional, meta3) {
+    try {
+      if (!this._handle) {
+        const spawned = this._provider.spawnFacet("deliberation");
+        if (spawned.attention === "full" || !spawned.handle) {
+          logger.info("[deliberation] facet budget full \u2014 confirming substrate winner");
+          return { chosen: provisional };
+        }
+        this._handle = spawned.handle;
+      }
+      let capturedDecision = void 0;
+      const unsub = this._handle.subscribe((d) => {
+        capturedDecision = d.decision;
+      });
+      this._handle.setFocus({
+        title: "Deliberation",
+        function: "deliberation",
+        content: this._buildFocusContent(state, candidates, meta3),
+        instructions: DELIBERATION_INSTRUCTIONS
+      });
+      await this._handle.report({ type: "deliberation", payload: { candidateSchemas: candidates.map((c) => c.schema) } });
+      unsub();
+      return extractChosen(capturedDecision, candidates) ?? { chosen: provisional };
+    } catch (err) {
+      this._handle = null;
+      logger.warn(`[deliberation] facet unavailable, confirming winner: ${err instanceof Error ? err.message : String(err)}`);
+      return { chosen: provisional };
+    }
+  }
+  /**
+   * Record that this contest was weighed and settled.
+   *
+   * Keyed on what WON, not on the rival set, so a slightly differently-framed
+   * contest still meets a verdict the mind has already reached — the rivals ride
+   * along as the introspectable reason rather than as a matching key.
+   */
+  _settle(chosen, candidates, tick) {
+    const cand = candidates.find((c) => c.schema === chosen);
+    const over = candidates.filter((c) => c.schema !== chosen).map((c) => c.schema);
+    return settlementEntity({
+      schema: chosen,
+      targetEntityId: cand?.targetEntityId,
+      ...over.length > 0 ? { over } : {},
+      tick,
+      expiresAt: tick + SETTLEMENT_TTL_TICKS
+    });
+  }
+  /**
+   * Write the deliberating intent back as 'selected' with the chosen action —
+   * and with what the facet wrote for it. It kept only the NAME: a report a
+   * facet put in `args.content` while choosing `reach-out` vanished, and so did
+   * the owner and repo it gave a read. What it wrote rides over the candidate's
+   * own. Choosing to speak, its words become the outreach's `gist`, as the
+   * master's do; any other act keeps its args whole — a tool's own `body` is
+   * the tool's, not something to say.
+   */
+  _commit(id, meta3, decided, candidates, via) {
+    const { chosen } = decided;
+    const cand = candidates.find((c) => c.schema === chosen);
+    const kind = INNATE_SCHEMA_BY_ID.get(chosen);
+    const own = kind && modeOf(kind) === "communicate" ? splitDecidedArgs(decided.args) : { parameters: isRecord2(decided.args) ? decided.args : {} };
+    return {
+      id,
+      type: "agency.intent",
+      metadata: {
+        ...meta3,
+        schema: chosen,
+        targetEntityId: cand?.targetEntityId ?? meta3["targetEntityId"],
+        parameters: {
+          ...meta3["parameters"] ?? {},
+          ...cand?.parameters ?? {},
+          ...own.parameters,
+          ...own.said ? { gist: own.said } : {}
+        },
+        status: "selected",
+        deliberated: true,
+        deliberatedVia: via
+      }
+    };
+  }
+  /** The deliberation focus body — the candidate actions the substrate surfaced. */
+  _buildFocusContent(state, candidates, meta3) {
+    const lines = [];
+    const calls = callsOf(state.entities);
+    const preemptedFrom = str6(meta3["preemptedFrom"]);
+    const revokedBy = str6(meta3["revokedBy"]);
+    if (revokedBy)
+      lines.push(`Something in my situation just shifted and I let go of what I was weighing ("${revokedBy}"). Decide afresh what to do now:`);
+    else if (preemptedFrom)
+      lines.push(`I just broke off a pending action ("${preemptedFrom}") because something more pressing pulled at me. Decide what to do now:`);
+    else
+      lines.push("My automatic action-selection was uncertain. Candidate actions:");
+    candidates.forEach((c, i) => {
+      const to = (() => {
+        const id = c.targetEntityId;
+        if (!id) return "";
+        const named = calls.get(id);
+        if (named) return ` toward ${named}`;
+        return opaqueToTheMind(id) ? "" : ` toward ${id}`;
+      })();
+      const what = c.description ? ` \u2014 ${c.description}` : "";
+      const plan = c.fromPlan ? " (my current plan's next step)" : "";
+      lines.push(`${i + 1}. ${c.schema}${to}${what}${plan}`);
+    });
+    return lines.join("\n");
+  }
+};
+function extractChosen(decision, candidates) {
+  if (!decision || typeof decision !== "object") return void 0;
+  const actions = decision["actions"];
+  if (!Array.isArray(actions)) return void 0;
+  const valid = new Set(candidates.map((c) => c.schema));
+  for (const a of actions) {
+    const act = a ?? {};
+    const type = act["type"];
+    if (typeof type === "string" && valid.has(type))
+      return { chosen: type, ...act["args"] !== void 0 ? { args: act["args"] } : {} };
+  }
+  return void 0;
+}
+function str6(v) {
+  return typeof v === "string" ? v : void 0;
+}
+function opaqueToTheMind(id) {
+  return isReferentId(id) || /^(affordance|agency-intent|agency-outcome|ideomotor|facet|percept)[-:]/.test(id);
+}
+function isRecord2(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
 // src/cognition/agency/engines/motor.schema.executor.ts
@@ -27127,6 +27200,13 @@ var MotorSchemaExecutor = class {
    * looked. See `situationMoved`.
    */
   _composedAt = /* @__PURE__ */ new Map();
+  /**
+   * Outreach requests no pass ran for — turned away because one for the same
+   * person was already in flight. Both ends promised such a request "comes back
+   * round"; nothing ever asked again, and it sat until the clock wrote it off as
+   * a FAILED time-out. Asked again on a later tick, once nothing is in flight.
+   */
+  _deferred = /* @__PURE__ */ new Set();
   constructor(schemas = INNATE_SCHEMAS) {
     for (const s of schemas) this._schemas.set(s.id, s);
   }
@@ -27227,6 +27307,8 @@ var MotorSchemaExecutor = class {
       if (!state.entities.has(id)) this._withheld.delete(id);
     for (const id of this._composedAt.keys())
       if (!state.entities.has(id)) this._composedAt.delete(id);
+    for (const id of this._deferred)
+      if (!state.entities.has(id)) this._deferred.delete(id);
     for (const [id, e] of state.entities) {
       if (e.type !== "agency.intent" || str7(e.metadata?.["status"]) !== "awaiting") continue;
       if (spokeThisTick.has(id)) continue;
@@ -27308,6 +27390,14 @@ var MotorSchemaExecutor = class {
       );
       logger.info(`[motor] \u23F1 "${intent.schema}" timed out after ${tick - dispatchedAt} ticks`);
     }
+    const leaving = new Set(del);
+    for (const id of [...this._deferred].sort()) {
+      const e = state.entities.get(id);
+      if (!e || leaving.has(id) || str7(e.metadata?.["status"]) !== "awaiting") continue;
+      if (this._authoring.has(id) || this._authored.has(id) || this._withheld.has(id)) continue;
+      this._deferred.delete(id);
+      this._requestAuthoring(id, readIntent(id, e.metadata), tick);
+    }
     const selected = [...state.entities.entries()].filter(([, e]) => e.type === "agency.intent" && str7(e.metadata?.["status"]) === "selected").sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
     let enactedCount = 0;
     for (const [id, e] of selected) {
@@ -27324,7 +27414,14 @@ var MotorSchemaExecutor = class {
         expectedReward: intent.expectedReward,
         expectedValence: intent.expectedValence
       };
-      const enaction = schema ? enact({ schema, parameters: intent.parameters, targetEntityId: intent.targetEntityId, energy, stress }) : {
+      const missing = schema ? missingRequired(schema, intent.parameters) : [];
+      const enaction = missing.length > 0 ? {
+        mode: "sync",
+        success: false,
+        outcomeQuality: 0,
+        valence: -0.05,
+        description: `"${intent.schema}" needs ${missing.join(", ")} \u2014 I reached for it without ${missing.length > 1 ? "them" : "it"}.`
+      } : schema ? enact({ schema, parameters: intent.parameters, targetEntityId: intent.targetEntityId, energy, stress }) : {
         mode: "external",
         success: true,
         outcomeQuality: 0.5,
@@ -27600,7 +27697,7 @@ var MotorSchemaExecutor = class {
    */
   _requestAuthoring(id, intent, tick) {
     if (!this._author || this._authoring.has(id)) return;
-    const name = str7(intent.parameters["targetEntityName"]) ?? intent.targetEntityId ?? "them";
+    const name = str7(intent.parameters["targetEntityName"]) ?? "someone";
     this._authoring.add(id);
     this._composedAt.set(id, tick);
     const run = this._author.authorOutreach(intent.targetEntityId ?? "", name, str7(intent.parameters["gist"])).then((result) => {
@@ -27612,15 +27709,16 @@ var MotorSchemaExecutor = class {
         return;
       }
       if (declared) {
-        this._withheld.set(id, "I considered speaking and chose not to.");
+        this._withheld.set(id, `I considered ${meaning(intent)} and chose not to.`);
         logger.debug(`[motor] "${intent.schema}" withheld \u2014 the facet chose silence`);
         return;
       }
       if (answered) {
-        this._withheld.set(id, "I turned it over and came back with no words.");
+        this._withheld.set(id, `I turned over ${meaning(intent)} and came back with no words.`);
         logger.info(`[motor] "${intent.schema}" withheld \u2014 the pass produced no words`);
         return;
       }
+      if (!Array.isArray(result) && result.deferred === true) this._deferred.add(id);
       logger.warn(`[motor] outreach authoring never ran for "${intent.schema}"`);
     }).catch((err) => {
       logger.warn(`[motor] outreach authoring failed: ${errMsg(err)}`);
@@ -27805,6 +27903,11 @@ function readIntent(id, m) {
     planStepId: str7(meta3["stepId"]),
     evokedBy: str7(meta3["evokedBy"])
   };
+}
+function meaning(intent) {
+  const gist = str7(intent.parameters["gist"])?.replace(/\s+/g, " ").trim();
+  if (!gist) return "speaking";
+  return `saying "${gist.length > 160 ? `${gist.slice(0, 157)}\u2026` : gist}"`;
 }
 function str7(v) {
   return typeof v === "string" ? v : void 0;
@@ -32002,8 +32105,8 @@ var EscalationLifecycle = class {
   }
 };
 function escalationAsk(schema, reasonCode) {
-  const meaning = ESCALATION_MEANINGS[reasonCode] ?? "I need your approval before I can do this";
-  return `I want to ${schema}, but ${meaning}. May I go ahead?`;
+  const meaning2 = ESCALATION_MEANINGS[reasonCode] ?? "I need your approval before I can do this";
+  return `I want to ${schema}, but ${meaning2}. May I go ahead?`;
 }
 var ESCALATION_MEANINGS = {
   APPROVAL_REQUIRED: "I need your approval before I can on my own",
