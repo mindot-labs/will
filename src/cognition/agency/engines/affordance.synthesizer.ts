@@ -497,6 +497,8 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     const idTag  = ctx.source && ctx.source !== schema.source ? `-${ ctx.source }` : ''
 
     const parameters = { ...( skill?.paramPriors ?? {} ), ...( ctx.parameters ?? {} ) }
+    const met        = this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) )
+    const lacking    = missingRequired( schema, parameters )
 
     return {
       id:              `affordance-${ tick }-${ schema.id }-${ key }${ idTag }`,
@@ -512,8 +514,8 @@ export class AffordanceSynthesizer implements CognitiveEngine {
       // An act lacking what it cannot be done without is not one the body can
       // take, whichever source built it. A plan step with no args used to win at
       // willed salience and go out empty, then fail, then be retried empty.
-      available:       this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) )
-                         && missingRequired( schema, parameters ).length === 0,
+      available:       met && lacking.length === 0,
+      ...( met && lacking.length > 0 ? { lacking } : {} ),
       tags:            schema.tags ?? [],
       ...( schema.description ? { description: schema.description } : {} ),
       ...( availability < 1 ? { availability } : {} ),
@@ -543,6 +545,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         cost:            a.cost,
         habitStrength:   a.habitStrength,
         available:       a.available,
+        ...( a.lacking ? { lacking: a.lacking } : {} ),
         tags:            a.tags,
         description:     a.description,
         ...( a.availability !== undefined ? { availability: a.availability } : {} ),

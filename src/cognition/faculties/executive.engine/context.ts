@@ -397,7 +397,9 @@ export function extractAbilities( state: ReadonlySimulationState ): ExecutiveCon
     const name = typeof m['schema'] === 'string' ? m['schema'] as string : undefined
     if( !name ) continue
     const a = entry( name, typeof m['description'] === 'string' ? m['description'] as string : undefined )
-    if( m['available'] === false ){ if( !a.offered ) a.unavailable = true; continue }
+    // Lacking only its specifics is not unavailable: she supplies them by willing it.
+    const lacking = Array.isArray( m['lacking'] ) && m['lacking'].length > 0
+    if( m['available'] === false && !lacking ){ if( !a.offered ) a.unavailable = true; continue }
     a.offered = true
     delete a.unavailable
     const params = m['parameters'] as Record<string, unknown> | undefined

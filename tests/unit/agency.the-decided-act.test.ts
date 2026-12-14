@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest'
 import type { ReadonlySimulationState, SimulationContext, EntityInput, StateCommands } from '#core/types'
 import { buildStateCommands, type CommandDependencies } from '#faculties/executive.engine/commands'
-import { buildExecutiveContext } from '#faculties/executive.engine/context'
+import { buildExecutiveContext, extractAbilities } from '#faculties/executive.engine/context'
 import { buildUserMessage } from '#faculties/executive.engine/prompt.factory'
 import { actionRecordEntity } from '#faculties/executive.engine/action.record'
 import type { ExecutiveContext, ExecutiveOutputFull } from '#faculties/executive.engine/types'
@@ -100,11 +100,28 @@ describe('a plan step carries what its act needs', () => {
       const repertoire = new SchemaRepertoire(); repertoire.registerExternal( READ )
       const synth = new AffordanceSynthesizer( repertoire.schemas() ); synth.attachRepertoire( repertoire )
       return ( await synth.react( 0 as never, 2 as never, frozen( s ), CTX ) ).commands!.set!
-        .find( e => e.type === 'affordance' && e.metadata!['schema'] === 'list_commits')!.metadata!['available']
+        .find( e => e.type === 'affordance' && e.metadata!['schema'] === 'list_commits')!.metadata!
     }
-    expect( await field( { owner: 'mindot-labs' } ) ).toBe( false )
-    expect( await field( { owner: 'mindot-labs', repo: ' ' } ) ).toBe( false )
-    expect( await field( { owner: 'mindot-labs', repo: 'will' } ) ).toBe( true )
+    const lacking = await field( { owner: 'mindot-labs' } )
+    expect( lacking['available'] ).toBe( false )
+    expect( lacking['lacking'] ).toEqual( [ 'repo' ] )
+    expect( ( await field( { owner: 'mindot-labs', repo: ' ' } ) )['available'] ).toBe( false )
+    const whole = await field( { owner: 'mindot-labs', repo: 'will' } )
+    expect( whole['available'] ).toBe( true )
+    expect( whole['lacking'] ).toBeUndefined()
+  } )
+
+  it('lacking only its specifics, an ability is still one she has — not "not available"', () => {
+    const offer = ( available: boolean, extra: Record<string, unknown> = {} ) => {
+      const s = fresh()
+      s.entities.set('agency-schema-warn', { id: 'agency-schema-warn', type: 'agency.schema',
+        metadata: { id: 'warn', kind: 'primitive', source: 'external', description: 'Warn someone.', binds: 'someone' } } )
+      s.entities.set('aff-warn', { id: 'aff-warn', type: 'affordance',
+        metadata: { schema: 'warn', source: 'external', available, parameters: {}, targetEntityId: 'ke:ada', ...extra } } )
+      return extractAbilities( frozen( s ) )!.find( a => a.name === 'warn')!
+    }
+    expect( offer( false, { lacking: [ 'reason' ] } ).unavailable ).toBeUndefined()
+    expect( offer( false ).unavailable ).toBe( true )
   } )
 
   it('the body will not send it either — it fails at once, naming what was missing', async () => {
@@ -146,6 +163,17 @@ describe('what a deliberating facet wrote for its choice is kept', () => {
     const intent = ( await eng.react( 0, 1, frozen( s ), CTX ) ).commands!.set!.find( e => e.type === 'agency.intent')!
     expect( intent.metadata!['schema'] ).toBe('reach-out')
     expect( intent.metadata!['parameters'] ).toEqual( { targetEntityName: 'Fabrice', gist: '[Report] three PRs merged', tone: 'brief' } )
+  } )
+
+  it('any other act keeps its args whole — a tool\'s own body is not something to say', async () => {
+    const eng = new DeliberationEngine()
+    eng.attachExecutive( choosing( { type: 'create_issue', args: { repo: 'will', body: 'Steps to reproduce' } } ) )
+    const s = fresh()
+    s.entities.set('agency-intent-1', { id: 'agency-intent-1', type: 'agency.intent', createdAt: 0, updatedAt: 0,
+      metadata: { status: 'deliberating', schema: 'reflect', parameters: {}, candidates: [
+        { schema: 'create_issue', parameters: { owner: 'mindot-labs' } }, { schema: 'reflect' } ] } } )
+    const intent = ( await eng.react( 0, 1, frozen( s ), CTX ) ).commands!.set!.find( e => e.type === 'agency.intent')!
+    expect( intent.metadata!['parameters'] ).toEqual( { owner: 'mindot-labs', repo: 'will', body: 'Steps to reproduce' } )
   } )
 } )
 

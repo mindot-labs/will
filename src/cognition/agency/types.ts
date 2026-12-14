@@ -211,8 +211,14 @@ export interface Affordance {
   cost:            number
   /** Proceduralization 0..1 of the underlying schema (0 = deliberate, 1 = habit). */
   habitStrength:   number
-  /** Preconditions satisfied in the current state. */
+  /** Preconditions satisfied in the current state, and nothing it requires lacking. */
   available:       boolean
+  /**
+   * What it requires that this offer does not hold — set only when that is the
+   * one thing keeping it from being taken. Not "unavailable" to the mind: it can
+   * will the act with the specifics; the field just cannot take it without them.
+   */
+  lacking?:        string[]
   /** Schema tags, carried so selection can route drives/risk without the registry. */
   tags:            string[]
   /** The ability's declared meaning (external effectors) — what it is for. */

@@ -34,6 +34,8 @@ import { revokedIntentIds, revocationId } from '#agency/revocation'
 import { settlementEntity, expiredSettlementIds, SETTLEMENT_TTL_TICKS } from '#agency/settlement'
 import { callsOf, isReferentId } from '#cognition/social.identity'
 import { splitDecidedArgs } from '#agency/types'
+import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
+import { modeOf } from '#agency/execution.primitives'
 
 // ── Minimal structural view of the executive's facet machinery ───────────────
 // Kept structural (not an import of the executive engine) so the agency module
@@ -225,7 +227,9 @@ export class DeliberationEngine implements CognitiveEngine {
    * and with what the facet wrote for it. It kept only the NAME: a report a
    * facet put in `args.content` while choosing `reach-out` vanished, and so did
    * the owner and repo it gave a read. What it wrote rides over the candidate's
-   * own; its words become the outreach's `gist`, as the master's do.
+   * own. Choosing to speak, its words become the outreach's `gist`, as the
+   * master's do; any other act keeps its args whole — a tool's own `body` is
+   * the tool's, not something to say.
    */
   private _commit(
     id:         string,
@@ -236,7 +240,10 @@ export class DeliberationEngine implements CognitiveEngine {
   ): EntityInput {
     const { chosen } = decided
     const cand = candidates.find( c => c.schema === chosen )
-    const own  = splitDecidedArgs( decided.args )
+    const kind = INNATE_SCHEMA_BY_ID.get( chosen )
+    const own  = kind && modeOf( kind ) === 'communicate'
+      ? splitDecidedArgs( decided.args )
+      : { parameters: isRecord( decided.args ) ? decided.args : {} } as { said?: string; parameters: Record<string, unknown> }
     return {
       id, type: 'agency.intent',
       metadata: {
@@ -351,4 +358,8 @@ function str( v: unknown ): string | undefined {
 function opaqueToTheMind( id: string ): boolean {
   return isReferentId( id )
     || /^(affordance|agency-intent|agency-outcome|ideomotor|facet|percept)[-:]/.test( id )
+}
+
+function isRecord( v: unknown ): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray( v )
 }
