@@ -681,6 +681,27 @@ without `requires`; aimed at a thing, it is called with the arguments read from 
 and the mind's own beside them; its result carries what `about` said, and a throwing `about`
 loses nothing else. Each rule line mutated. *Then* a live host (§6, P6).
 
+**What the live host found (2026-12-14, Lora runs 5 and 6).** The seam held: 48 GitHub
+reads aimed at `mindot-labs/ripplix`, their arguments read from its id, none refused for
+want of one; the repository, its commits and their author arrived as things of the kinds she
+was told. `will.world()` showed two older faults, both outside the seam:
+
+- **A fused record came back on every wake.** A woken snapshot wins and the artifact fills
+  only what it lacks (`PMALoader.load`, LOSSLESS P3). A record the snapshot fused away
+  (`kea-<id>` held, `ke-<id>` deleted) is exactly what it lacks, so the artifact's older copy
+  was seeded back beside its alias, and the snapshot saved after carried both: one person
+  listed twice, and a "reach out" offered toward the absorbed one. *Fix:* the loader seeds
+  nothing of a relationship whose id the woken state holds as an alias of another, and the
+  tracker's restore drops a record whose id is an alias, which repairs a snapshot that
+  already carries one. *Check:* a woken state with the fusion, given the artifact from
+  before it, holds one record; a state holding both restores to one; each line mutated.
+- **What her own acts sensed became things.** A result comes in as `system:<schema>`,
+  reafferent: she caused it. The tracker bound every percept's source as something met, so
+  `system:check-time` and `system:list_commits` were things in her world. *Fix:* a reafferent
+  percept's source is herself acting, as `agent-self` is; what it found is its `about`, which
+  is met as before. *Check:* a reafferent result meets its `about` and mints nothing for its
+  source; a host signal (exafferent) still does.
+
 ### 4.5 Declared and learned are never mixed
 
 The host may say how its world is. The mind may find it otherwise. **Neither ever

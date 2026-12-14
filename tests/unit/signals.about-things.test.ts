@@ -225,8 +225,8 @@ function tracking( saved: EntityInput[] = [] ){
     sm,
     tell:   ( ...told: Told ) => { for( const u of told ) t.onCognitiveEvent( { type: 'known.entity.learned', salience: 0.4, payload: u } as never ) },
     /** A signal from a source, about these. */
-    signal: ( about: SignalReferent[], from = 'system:feed' ) => t.onCognitiveEvent( { type: 'senses.somatosensation.percept', salience: 0.5,
-      payload: { domain: 'somatosensation', sourceEntityId: from, raw: {}, about } } as never ),
+    signal: ( about: SignalReferent[], from = 'system:feed', provenance?: string ) => t.onCognitiveEvent( { type: 'senses.somatosensation.percept', salience: 0.5,
+      payload: { domain: 'somatosensation', sourceEntityId: from, raw: {}, about, ...( provenance ? { provenance } : {} ) } } as never ),
     hear:   ( from: string, name?: string, about?: SignalReferent[], raw: object = {} ) => t.onCognitiveEvent( { type: 'senses.audition.percept', salience: 0.5,
       payload: { domain: 'audition', sourceEntityId: from, raw: { ...( name ? { speakerName: name } : {} ), ...raw }, ...( about ? { about } : {} ) } } as never ),
     hold:   ( ref: string, kind: string ) => sm.applyCommands( { set: [ { id: `is-${ ref }-${ kind }`, type: 'belief',
@@ -261,6 +261,12 @@ describe('meeting things', () => {
     expect( t.of('erp:D-1').encounterCount ).toBe( 2 )
     expect( t.of('web:ada') ).toMatchObject( { encounterCount: 1, minds: true, name: 'Ada' } )
     expect( t.of('web:yard').encounterCount ).toBe( 1 )
+  } )
+
+  it('what its own act found is met, and the act is not: a host\'s signal still is', async () => {
+    const t = tracking()
+    t.signal( [ D( 1 ) ], 'system:list_commits', 'reafferent' ); t.signal( [ D( 2 ) ], 'system:feed', 'exafferent' ); await t.ticks()
+    expect( [ t.of('erp:D-1')?.encounterCount, t.of('system:list_commits'), t.of('system:feed')?.encounterCount ] ).toEqual( [ 1, undefined, 1 ] )
   } )
 
   it('a signal about nothing is what it always was', async () => {
@@ -374,6 +380,18 @@ describe('two ids are two things', () => {
     expect( was[ 0 ] ).not.toBe( was[ 1 ] )
     t.wake(); t.signal( [ { id: 'costarring' }, { id: 'liquid' } ] ); await t.ticks()
     expect( [ t.of('liquid'), t.of('costarring') ].map( d => [ d.keid, d.name, d.encounterCount ] ) ).toEqual( [ [ was[ 0 ], 'A', 2 ], [ was[ 1 ], 'B', 2 ] ] )
+  } )
+
+  it('a record saved beside its own fusion wakes as the one it was fused into, and the state is repaired', async () => {
+    const [ gone, kept ] = [ mintReferentId('discord:1'), mintReferentId('discord:2') ]
+    const t = tracking( [
+      { id: `ke-${ gone }`, type: 'known-entity', metadata: { keid: gone, name: 'Fabrice', encounterCount: 2 } },
+      { id: `ke-${ kept }`, type: 'known-entity', metadata: { keid: kept, name: 'fabrice8', encounterCount: 5 } },
+      { id: `kea-${ gone }`, type: 'known-entity-alias', metadata: { aliasKeid: gone, canonicalKeid: kept } },
+    ] )
+    await t.ticks()
+    expect( t.saved('known-entity').map( d => d.keid ) ).toEqual( [ kept ] )
+    expect( t.of( gone ) ).toMatchObject( { keid: kept, name: 'fabrice8', encounterCount: 5 } )
   } )
 
   it('and one saved before its address was kept is found by it still', async () => {
