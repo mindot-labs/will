@@ -173,7 +173,7 @@ export interface ExecutivePlanOutput {
   /** Concrete description of what successful completion looks like */
   expectedOutcome?: string
   /** The steps — mirrors PlanStep structure from PlanningEngine */
-  steps: Array<Pick<PlanStep, 'action' | 'description' | 'expectedOutcome' | 'estimatedDuration' | 'prerequisites'>>
+  steps: Array<Pick<PlanStep, 'action' | 'description' | 'expectedOutcome' | 'estimatedDuration' | 'prerequisites' | 'args'>>
   estimatedCost: number
   feasibility: number
 }
@@ -382,6 +382,8 @@ export interface ExecutiveContext {
     outcome: string
     /** planId if this action came from a plan step */
     planId?: string
+    /** Whom it was toward, by the name the mind learned — never an id */
+    toward?: string
   }>
   /**
    * What the mind has said to people lately, and who has answered.

@@ -1,0 +1,103 @@
+# The decided act
+
+> Found live: Lora on DeepSeek, three runs on 2026-12-14 (Will `main` with
+> ONTOLOGY P0–P5). Nothing here comes from P0–P5; each gap is older. Each is a
+> decision the mind made that never became the act it decided, and in every case
+> the mind was not told. This doc is the design; the fixes ship in one PR.
+
+The common shape: a decided act travels executive → (ideomotor | plan | deliberation)
+→ affordance field → selector → motor → host or audition. Four hops on that road
+dropped part of the decision silently. A mind reasons from what it is told came of
+its acts (`## What Became Of What I Did`), so a silent drop is worse than a refusal:
+she plans on top of an act that never happened.
+
+## 1. An innate stance the mind names is never willed
+
+**Seen.** She decided `check-time` 14 times in run 3 (8 in run 2) and it never
+reached the host. "check-time has been in my plans six times and never dispatched."
+
+**Cause.** `buildIdeomotorIntents` (`executive.engine/commands.ts`) wills only
+host abilities (`source: 'external'`). Every innate name hits
+`if( !INNATE_SCHEMA_BY_ID.has( t ) ) unresolved.add(…); continue` — no intent, no
+report. 4c9e37b (v0.9.0) named the stances in the output schema so the mind could
+use them, and kept them out of `unresolved`, but never made naming one do
+anything. The floor copy of `check-time` competes unwilled, and one winner per
+tick goes to the willed GitHub reads.
+
+**Fix.** An innate stance the executive names is willed like a host ability: an
+`ideomotor.intent` for that schema. One that binds anything (`inspect` binds a
+percept) needs a target the mind knows, as `towardReferent` already demands of
+host abilities; willed toward nothing it is reported, never enacted blind.
+It still only enters the competition — the selector decides.
+
+## 2. A plan step cannot carry its arguments
+
+**Seen.** 7 GitHub calls in run 3 went out as `list_commits (no args)` and failed
+on missing owner/repo. Every one was plan-1's frontier step.
+
+**Cause.** `PlanStep` has no args; the planning engine copies named fields and
+drops anything else; `plan.frontier.ts` writes `parameters: {}`. A plan prior is
+admitted at willed salience and weighted like will (`plan: 0.30, will: 0.30`), so
+an empty step can beat the willed intent that has the args. Its failure feeds the
+plan's retry, which re-projects the same empty step.
+
+**Fix, root.** `PlanStep.args`: the executive may give a step its args exactly as
+it gives an action its args; the planning engine keeps them (create, revise,
+persist, restore); the prior carries them. The `[PLANS]` format shows `args`.
+
+**Fix, the check.** An affordance whose schema `requires` specifics its
+parameters do not hold is not `available` (synthesizer `_build`). Whatever
+source built it — plan, ideomotor, entity-bound — it cannot win the selector.
+The motor refuses the same thing at dispatch, as a failed outcome that names
+what was missing, because a composite's sub-intents never pass the selector.
+Test: if either broke, an act would reach a host without what it cannot be done
+without.
+
+## 3. A deliberating facet's words are dropped
+
+**Seen.** Run 3, t162: facet-1 deliberated, was offered `reach-out` toward
+Fabrice, chose it, and wrote the full dated report in `args.content`. Nothing was
+sent. The outreach pass, given no gist, saw "Okay" and said "Nothing to add".
+
+**Cause.** `extractChosen` (`agency/engines/deliberation.engine.ts`) keeps only
+the action `type`; `_commit` takes parameters from the candidate. The facet's
+args — words or ability args — never reach the intent.
+
+**Fix.** Deliberation keeps the chosen act's args. Words become `gist` (the
+master's rule: the outreach pass authors in the conversation's voice; what the
+deciding mind wrote is its direction, `commands.ts` "it lands in `gist`, never
+`content`"). Other args merge over the candidate's parameters.
+
+## 4. An outreach turned away is never asked again
+
+**Seen.** Run 3, 14:22:00: `already composing an outreach to ke:1sqlkux — not
+opening a second`, then `[motor] outreach authoring never ran for "reach-out"`.
+
+**Cause.** The audition's in-flight guard returns `{ bubbles: [] }` with neither
+`answered` nor `withheld`. The motor logs and holds the intent `awaiting`, but
+`_deliver` only runs for `selected` intents or ones with authored words, so
+nothing asks again — although both comments promise it "comes back round". After
+15 ticks the sweep writes it as a **failed** time-out.
+
+**Fix.** The motor remembers a deferred request and asks again on a later tick
+once no pass for it is in flight. Bounded by the existing await timeout.
+
+## 5. "I chose not to" does not say what
+
+**Seen.** The withheld record reads `⊘ chose not to **reach-out** — I considered
+speaking and chose not to.` No one, no words. Beside her own earlier reasoning
+("[Report] …"), she concluded "The report to Fabrice is out… Delivered".
+
+**Fix.** A recent act names whom it was toward (the name the mind learned, never
+an id), and a withheld outreach says what was on her mind. The section stays a
+statement of fact, no instruction (build cogs, not behaviours).
+
+## Not in scope
+
+- Learned composites can still expand an external step with empty parameters;
+  the motor check (§2) now refuses it with a reason. Binding step params is
+  separate work.
+- `paramPriors` are never learned (no writer of `agency.outcome.params`).
+- The host's `inspect` sees only Discord; the mind aims it at GitHub entities.
+- A described world for Lora (home channel, the team) — a host change.
+- Two known-entities for one person (`Fabrice`, `fabrice8`).

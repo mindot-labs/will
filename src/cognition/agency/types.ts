@@ -138,6 +138,48 @@ export type EffectorDeclaration =
       requires?:      string[]
     }
 
+/**
+ * The specifics a schema `requires` that these parameters do not hold.
+ *
+ * One rule for every place an act is weighed or sent: the field will not offer
+ * it (`AffordanceSynthesizer`) and the motor will not dispatch it. An empty
+ * string is not a specific — a mind that wrote `"repo": ""` has not named one.
+ */
+export function missingRequired(
+  schema:     Pick<MotorSchema, 'requires'>,
+  parameters: Readonly<Record<string, unknown>> | undefined,
+): string[] {
+  return ( schema.requires ?? [] ).filter( k => {
+    const v = parameters?.[ k ]
+    return v === undefined || v === null || ( typeof v === 'string' && v.trim().length === 0 )
+  } )
+}
+
+/** Arg keys a mind uses for the words themselves — what it means to say. */
+const WORDS_ARG_KEYS   = new Set([ 'content', 'message', 'text', 'body' ])
+/** Arg keys naming the addressee — resolved into `targetEntityId`, never parameters. */
+const ADDRESS_ARG_KEYS = new Set([ 'to', 'recipient', 'target', 'targetEntityId', 'entityId' ])
+
+/**
+ * A decided act's args, split the one way every decider uses: the words it wrote
+ * (`said`, which becomes the outreach's `gist` — direction for the pass that
+ * speaks, never sent verbatim) and the specifics the act itself takes.
+ *
+ * The master did this inline; the deliberation facet kept nothing, so a report a
+ * facet wrote into `args.content` while choosing `reach-out` was never seen by
+ * the pass that went on to decide there was "nothing to add".
+ */
+export function splitDecidedArgs( args: unknown ): { said?: string; parameters: Record<string, unknown> } {
+  const a = ( args && typeof args === 'object' && !Array.isArray( args ) ? args : {} ) as Record<string, unknown>
+  const said = [ ...WORDS_ARG_KEYS ]
+    .map( k => a[ k ] )
+    .find( v => typeof v === 'string' && v.trim().length > 0 ) as string | undefined
+  const parameters: Record<string, unknown> = {}
+  for( const [ k, v ] of Object.entries( a ) )
+    if( !WORDS_ARG_KEYS.has( k ) && !ADDRESS_ARG_KEYS.has( k ) ) parameters[ k ] = v
+  return { ...( said ? { said } : {} ), parameters }
+}
+
 /** The effector name of a declaration, whichever form it takes. */
 export function effectorName( d: EffectorDeclaration ): string {
   return typeof d === 'string' ? d : d.name

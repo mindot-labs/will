@@ -229,7 +229,17 @@ export async function buildExecutiveContext(
   // across every prompt a live COO ever received, while `## What I've Said
   // Lately` rendered in all of them — the mind could see what it had said and
   // never what it had done. See `action.record.ts` for what that cost.
-  const recentActionsCapped = recentActionRecords( state.entities as never )
+  // Each act names whom it was toward, by the name I learned (never an id): a
+  // withheld outreach that named no one read as nothing, beside a facet's own
+  // "I'm sending the report", and the report was written off as delivered.
+  const recentActionsCapped = recentActionRecords( state.entities as never ).map( r => {
+    const toward = r.targetEntityId ? names.get( who( r.targetEntityId ) ?? r.targetEntityId ) : undefined
+    return {
+      type: r.type, status: r.status, tick: r.tick, outcome: r.outcome,
+      ...( r.planId ? { planId: r.planId } : {} ),
+      ...( toward ? { toward } : {} ),
+    }
+  } )
 
   // What the mind has said to people lately, and who answered. Newest first,
   // capped — this is a reminder, not a transcript; the conversation itself lives

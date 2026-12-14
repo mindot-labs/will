@@ -50,6 +50,13 @@ export interface PlanStep {
   status: 'pending' | 'active' | 'completed' | 'failed' | 'skipped'
   /** Optional entity the step's action is directed at — biases goal-relevance + binds the affordance. */
   targetEntityId?: string
+  /**
+   * The specifics the step's act needs (`owner`, `repo`, a query), given exactly
+   * as an action's `args` are. Without them a step naming a host ability projected
+   * a prior with no parameters, which won the field and went out empty — seven
+   * GitHub reads in one live run, each refused for the owner and repo it lacked.
+   */
+  args?: Record<string, unknown>
   /** Optional schema tags to route the prior (currently unused by projection; reserved). */
   tags?: string[]
   /** Re-attempt count (the `retry` directive); capped by maxStepRetries. */

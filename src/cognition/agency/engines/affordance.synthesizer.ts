@@ -35,7 +35,7 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { Affordance, AffordanceSource, MotorSchema, LearnedSkill, SchemaPrecondition } from '#agency/types'
 import type { SchemaRepertoire } from '#agency/schemas/repertoire'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
-import { bindsReferent } from '#agency/types'
+import { bindsReferent, missingRequired } from '#agency/types'
 import { CURIOUS_RESOLVED } from '#faculties/known.entity.tracker'
 import { collectGoalTargets } from '#agency/selection.scoring'
 import { readEffectiveParams } from '#cognition/persona.prior'
@@ -496,18 +496,24 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     // with a same-schema/target candidate evoked from another source (e.g. entity-bound).
     const idTag  = ctx.source && ctx.source !== schema.source ? `-${ ctx.source }` : ''
 
+    const parameters = { ...( skill?.paramPriors ?? {} ), ...( ctx.parameters ?? {} ) }
+
     return {
       id:              `affordance-${ tick }-${ schema.id }-${ key }${ idTag }`,
       schema:          schema.id,
       source,
-      parameters:      { ...( skill?.paramPriors ?? {} ), ...( ctx.parameters ?? {} ) },
+      parameters,
       targetEntityId:  ctx.targetEntityId,
       evokedBy:        ctx.evokedBy,
       expectedValence,
       expectedReward,
       cost,
       habitStrength,
-      available:       this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) ),
+      // An act lacking what it cannot be done without is not one the body can
+      // take, whichever source built it. A plan step with no args used to win at
+      // willed salience and go out empty, then fail, then be retried empty.
+      available:       this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) )
+                         && missingRequired( schema, parameters ).length === 0,
       tags:            schema.tags ?? [],
       ...( schema.description ? { description: schema.description } : {} ),
       ...( availability < 1 ? { availability } : {} ),

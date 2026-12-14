@@ -788,7 +788,7 @@ Include only blocks that have meaningful content:
   "action": "execute",
   "expectedOutcome": "Concrete description of what success looks like — used to evaluate whether the plan is working.",
   "steps": [
-    {"action": "...", "description": "...", "expectedOutcome": "...", "estimatedDuration": N, "prerequisites": [...]}
+    {"action": "...", "args": {...}, "description": "...", "expectedOutcome": "...", "estimatedDuration": N, "prerequisites": [...]}
   ],
   "estimatedCost": N,
   "feasibility": 0.8
@@ -1492,7 +1492,8 @@ ${recent.map( ( t, i ) => `${i + 1}. ${t}`).join(' → ')}${warning}
       const age     = currentTick - a.tick
       const planCtx = a.planId ? ` [plan: ${a.planId}]` : ''
       const outcome = a.outcome ? ` — ${a.outcome}` : ''
-      return `- ${badge} **${a.type}** (tick ${a.tick}, ${age} ticks ago${planCtx})${outcome}`
+      const toward  = a.toward ? ` toward ${ a.toward }` : ''
+      return `- ${badge} **${a.type}**${toward} (tick ${a.tick}, ${age} ticks ago${planCtx})${outcome}`
     } )
 
     // A note that can actually fire. The one here before keyed on a `timed_out`

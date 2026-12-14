@@ -1037,7 +1037,7 @@ export class AuditionEngine extends BaseSenseEngine {
     // had a chance to read it, which is the outcome we want anyway.
     if( this._outreachInFlight.has( entityId ) ){
       logger.info(`[audition-engine] already composing an outreach to ${ entityId } — not opening a second`)
-      return { bubbles: [] }
+      return { bubbles: [], deferred: true }
     }
 
     // Already talking to them? Then this is not a second thread — it is a thing to

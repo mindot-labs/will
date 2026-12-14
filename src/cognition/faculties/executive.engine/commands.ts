@@ -12,7 +12,7 @@ import type { SemanticIntegrator } from '#faculties/semantic.engine/integrator'
 import { ANSWERS_FOR, IS, isOfKind, subjectsOf, wordingOf, type Belief } from '#faculties/semantic.engine/types'
 import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
 import { SCHEMA_ENTITY_TYPE } from '#agency/schemas/repertoire'
-import { bindsReferent } from '#agency/types'
+import { bindsReferent, readBinding, splitDecidedArgs } from '#agency/types'
 import { logger } from '#core/logger'
 import { conceptIdOf, oneLine, resolveKeid, resolveSubjects, SELF_ID, subjectResolverOf, type Resolver } from '#cognition/social.identity'
 import { foundHere } from '#cognition/my.place'
@@ -328,11 +328,6 @@ export const COMMUNICATE_ACTION_TYPES = new Set([
   'communicate', 'speak', 'initiate_conversation', 'reach-out', 'reach_out', 'talk', 'text', 'message',
 ])
 
-/** Arg keys a mind uses for the words themselves — folded into `gist` (see below). */
-const WORDS_ARG_KEYS   = new Set([ 'content', 'message', 'text', 'body' ])
-/** Arg keys naming the addressee — already resolved into `targetEntityId`. */
-const ADDRESS_ARG_KEYS = new Set([ 'to', 'recipient', 'target', 'targetEntityId', 'entityId' ])
-
 // ── What a cycle learned ──────────────────────────────────────
 
 /** A list the model was asked for: it may come back as one item, or not at all. */
@@ -569,12 +564,7 @@ function buildIdeomotorIntents(
       // with someone a conversation facet may already be talking to — one mind
       // holding two threads with one person about one thing. `gist` was read in
       // three places and written nowhere; this is what writes it.
-      const said = [ ...WORDS_ARG_KEYS ]
-        .map( k => args[ k ] )
-        .find( v => typeof v === 'string' && v.trim().length > 0 ) as string | undefined
-      const parameters: Record<string, unknown> = {}
-      for( const [ k, v ] of Object.entries( args ) )
-        if( !WORDS_ARG_KEYS.has( k ) && !ADDRESS_ARG_KEYS.has( k ) ) parameters[ k ] = v
+      const { said, parameters } = splitDecidedArgs( args )
       if( said ) parameters['gist'] = said
       const targetName = knownEntityName( keid, state )
       if( targetName ) parameters['targetEntityName'] = targetName
@@ -603,17 +593,25 @@ function buildIdeomotorIntents(
       continue
     }
 
-    // A host ability the executive imagines enacting, with its conscious args.
-    const schema = externalBySchema.get( t )
+    // A host ability the executive imagines enacting, with its conscious args —
+    // or one of its own stances. Naming a stance used to `continue` here: kept
+    // out of `unresolved`, and never willed either, so `check-time` was decided
+    // fourteen times in one live run and never once reached the clock. A stance
+    // the mind names enters the competition exactly as an ability does.
+    const innate = INNATE_SCHEMA_BY_ID.get( t )
+    const schema = externalBySchema.get( t ) ?? innate?.id
     if( !schema ){
       // The name resolves to NOTHING: not a communicate type, not an innate
       // stance, not an ability the field affords. Record it so the mind can find
       // out. Silence here is what let a Will spend eleven consecutive actions on
       // an invented `query`, observe that nothing ever came of them, and conclude
       // its MEMORY was broken — the one explanation that was not true.
-      if( !INNATE_SCHEMA_BY_ID.has( t ) ) unresolved.add( action.type )
+      unresolved.add( action.type )
       continue
     }
+    // A stance that acts ON something (`inspect`) needs the thing, as an ability
+    // toward someone does; willed toward nothing it is reported, not enacted blind.
+    if( innate && readBinding( innate.binds ) !== 'none') towardReferent.add( schema )
     if( seen.has(`ability:${ schema }`) ) continue
     seen.add(`ability:${ schema }`)
     const keid = action.target ? resolveKnownEntity( action.target, state ) : undefined
