@@ -94,7 +94,7 @@ off on time.
 ## Checks
 
 `tests/unit/agency.the-decided-act.test.ts` (and `outreach.duplication` for the
-audition's flag). Every rule line was mutated in a worktree; all 29 mutants
+audition's flag). Every rule line was mutated in a worktree; all 40 mutants
 killed. One clause with no rule behind it (`isArgs` refusing an empty object)
 was removed rather than tested.
 
@@ -107,6 +107,23 @@ speaking and chose not to.` No one, no words. Beside her own earlier reasoning
 **Fix.** A recent act names whom it was toward (the name the mind learned, never
 an id), and a withheld outreach says what was on her mind. The section stays a
 statement of fact, no instruction (build cogs, not behaviours).
+
+## Found on the live run that checked these (run 4)
+
+Run 4 (same host, same model, this branch) showed every fix above land:
+`check-time` chosen 20 times and reconciled, no GitHub call without its args (7
+in run 3), the dated report sent to Fabrice, turned-away outreach asked again
+and never stranded. It also surfaced two older faults, fixed here:
+
+- **An introspection block read whole.** DeepSeek left `identifiedBiases` out;
+  the parser handed the block on as it came and `introspection.engine.ts` threw
+  on `.length`. The parser now reads it into the shape its type promises (lists
+  of text, a one-string answer as a list, an absent explanation as `''`).
+- **Her own anchor offered as a name.** The synthesizer fell back from a learned
+  name to the mind's anchor (`ke:1nfojcb`), and the motor and `enact` did the
+  same — the outreach pass was told to reach out to "ke:1nfojcb". A name is now
+  the learned one, else the host's own id (ONTOLOGY P3), else "someone"; the
+  anchor travels as the target, never as what to call them.
 
 ## Not in scope
 
