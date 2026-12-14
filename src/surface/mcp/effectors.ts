@@ -28,6 +28,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Will, EffectorHandler, EffectorResult } from '#surface/sdk/will'
+import type { DeclaredBinding } from '#agency/types'
+import type { SignalReferent } from '#senses/index'
+import { logger } from '#core/logger'
 
 /** Where the tools live: spawn a local server, reach a remote one, or bring a connected client. */
 export type McpToolsSource =
@@ -40,7 +43,31 @@ export interface McpEffectorsOptions {
   cost?: number
   /** Prefix for the ability names (e.g. 'fs_') — avoids collisions across servers. */
   prefix?: string
+  /** Per tool, by the tool's own name: what it is for (ONTOLOGY §4.4, P6). */
+  tools?:  Record<string, McpToolUse>
+  /**
+   * What a result is about, by your own ids (`EffectorResult.about`). You read your own
+   * payload: the engine never guesses which field is an id. Asked on a result that is not
+   * an error; one that throws leaves the observation about nothing, and is logged.
+   */
+  about?:  McpAbout
 }
+
+/** What one tool is for, as the host says. */
+export interface McpToolUse {
+  /** The kinds of thing it is for, in your own words — as `EffectorSpec.of`. */
+  of?:    string[]
+  /** What it is aimed at — as `EffectorSpec.binds`. Goes with `of`. */
+  binds?: DeclaredBinding
+  /**
+   * Its arguments, read from the addresses of the thing it is aimed at (your own id among
+   * them). They fill what the mind did not give and never overwrite what it did. A tool
+   * with a reader declares no `requires`: the thing aimed at supplies them.
+   */
+  args?:  ( addresses: readonly string[] ) => Record<string, unknown> | undefined
+}
+
+export type McpAbout = ( tool: string, observation: string, args: Record<string, unknown> ) => SignalReferent[] | undefined
 
 /** Minimal structural view of an MCP tool (the SDK's zod-inferred type, loosened). */
 export interface McpToolInfo {
@@ -77,13 +104,23 @@ export function describeMcpTool( tool: McpToolInfo ): string {
  * enacted without its needed articulation fails informatively — reafference
  * learns from it), calls the tool, and maps the result onto EffectorResult.
  */
-export function buildMcpHandler( client: Client, tool: McpToolInfo ): EffectorHandler {
-  return async ( args ): Promise<EffectorResult> => {
+export function buildMcpHandler(
+  client: Client,
+  tool:   McpToolInfo,
+  say:    { args?: McpToolUse['args']; about?: McpAbout } = {},
+): EffectorHandler {
+  return async ( args, ctx ): Promise<EffectorResult> => {
     const props = tool.inputSchema?.properties
+    // What the thing aimed at supplies, under what the mind said itself: an empty
+    // or absent value of its own is no value, and is filled.
+    const aimed = say.args && ctx?.targetAddresses?.length ? say.args( ctx.targetAddresses ) ?? {} : {}
+    const given: Record<string, unknown> = { ...aimed }
+    for( const [ k, v ] of Object.entries( args ?? {} ) )
+      if( v !== undefined && v !== '') given[ k ] = v
     // Only pass keys the tool declares — invocation params can carry situation
     // extras (targetEntityName, learned priors) the tool never asked for.
     const filtered: Record<string, unknown> = {}
-    for( const [ k, v ] of Object.entries( args ?? {} ) )
+    for( const [ k, v ] of Object.entries( given ) )
       if( !props || k in props ) filtered[ k ] = v
 
     const missing = ( tool.inputSchema?.required ?? [] ).filter(
@@ -110,9 +147,11 @@ export function buildMcpHandler( client: Client, tool: McpToolInfo ): EffectorHa
       //
       // `description` now carries what it is for: how the call went. Short by
       // nature, because a fate is short.
+      const about = !res.isError && say.about ? heard( say.about, tool.name, text, filtered ) : undefined
       return {
         success:     !res.isError,
         description: res.isError ? `${ tool.name } reported an error.` : `${ tool.name } ran.`,
+        ...( about?.length ? { about } : {} ),
         // Whatever it said — including what it said when it failed. An error
         // message is information about the world too, and cutting it or folding
         // it into the fate is how a mind ends up knowing that something went
@@ -123,6 +162,15 @@ export function buildMcpHandler( client: Client, tool: McpToolInfo ): EffectorHa
     catch( err ){
       return { success: false, description: `${ tool.name } failed: ${ err instanceof Error ? err.message : String( err ) }` }
     }
+  }
+}
+
+/** What the host says a result is about; nothing, if its reader fails, and the rest arrives. */
+function heard( about: McpAbout, tool: string, text: string, args: Record<string, unknown> ): SignalReferent[] | undefined {
+  try { return about( tool, text, args ) }
+  catch( err ){
+    logger.warn(`[mcp] what ${ tool }'s result is about could not be read, so it is about nothing: ${ err instanceof Error ? err.message : String( err ) }`)
+    return undefined
   }
 }
 
@@ -158,17 +206,28 @@ export async function connectMcpEffectors(
   const names: string[] = []
   for( const tool of tools ){
     const name = `${ opts.prefix ?? '' }${ tool.name }`
+    const use  = opts.tools?.[ tool.name ]
     will.effector( name, {
       description: describeMcpTool( tool ),
       cost:        opts.cost ?? 0.2,
       tags:        [ 'mcp' ],
+      ...( use?.of?.length ? { of: use.of } : {} ),
+      ...( use?.binds ? { binds: use.binds } : {} ),
       // What it cannot run without. The handler refuses a call missing any of them;
-      // declared, the field never offers it without them in the first place.
-      ...( tool.inputSchema?.required?.length ? { requires: tool.inputSchema.required } : {} ),
-      handler:     buildMcpHandler( client, tool ),
+      // declared, the field never offers it without them in the first place. A tool
+      // whose arguments the thing aimed at supplies has none such.
+      ...( tool.inputSchema?.required?.length && !use?.args ? { requires: tool.inputSchema.required } : {} ),
+      handler:     buildMcpHandler( client, tool, {
+        ...( use?.args ? { args: use.args } : {} ),
+        ...( opts.about ? { about: opts.about } : {} ),
+      } ),
     } )
     names.push( name )
   }
+  // A use said of a tool the server does not have is a host's mistake that would do nothing.
+  const served = new Set( tools.map( t => t.name ) )
+  const unknown = Object.keys( opts.tools ?? {} ).filter( t => !served.has( t ) )
+  if( unknown.length ) logger.warn(`[mcp] said what ${ unknown.join(', ') } ${ unknown.length > 1 ? 'are' : 'is' } for, but the server has no such tool`)
 
   return { names, close: async () => { if( owned ) await client.close() } }
 }

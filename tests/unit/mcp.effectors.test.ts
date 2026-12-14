@@ -15,7 +15,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { z } from 'zod'
-import { Will } from '#surface/sdk/will'
+import { Will, type EffectorHandler } from '#surface/sdk/will'
 import { connectMcpEffectors, describeMcpTool, buildMcpHandler, type McpToolInfo } from '#surface/mcp/effectors'
 import { setLogger, resetLogger } from '#core/logger'
 
@@ -135,3 +135,79 @@ describe('connectMcpEffectors — tools become the Will\'s abilities', () => {
     finally { await will.stop() }
   }, 30_000 )
 } )
+
+// ── a host says what a tool is for, and what it found (ONTOLOGY P6) ──
+
+describe('an MCP host says what its tools are for and what they found', () => {
+  const searchTool: McpToolInfo = {
+    name: 'search_docs',
+    inputSchema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: [ 'query' ] },
+  }
+  const ctx = ( targetAddresses?: string[] ) => ( { reasoning: '', intentId: 'i-test', ...( targetAddresses ? { targetAddresses } : {} ) } )
+  const fromTarget = ( addresses: readonly string[] ) => ( { query: `about ${ addresses[ 0 ] }`, limit: 5 } )
+
+  it('fills the arguments from the thing aimed at, under the ones the mind gave', async () => {
+    const handler = buildMcpHandler( client, searchTool, { args: fromTarget } )
+    await handler( { query: '', limit: 3, targetEntityName: 'Ada' }, ctx( [ 'docs:tick-loop' ] ) )
+    expect( calls.at( -1 ) ).toEqual( { tool: 'search_docs', query: 'about docs:tick-loop' } )
+    await handler( { query: 'mine' }, ctx( [ 'docs:tick-loop' ] ) )
+    expect( calls.at( -1 ) ).toEqual( { tool: 'search_docs', query: 'mine' } )
+
+    const read: unknown[] = []
+    const aimless = buildMcpHandler( client, searchTool, { args: a => { read.push( a ); return {} } } )
+    expect( await aimless( {}, ctx() ) ).toMatchObject( { success: false, description: expect.stringContaining('needs query') } )
+    expect( read ).toEqual( [] )
+  } )
+
+  it('says what a result is about as the host reads it, and nothing of an error', async () => {
+    const asked: unknown[][] = []
+    const about = ( tool: string, text: string, args: Record<string, unknown> ) => {
+      asked.push( [ tool, text, args ] ); return [ { id: 'docs:tick-loop', is: 'page', name: 'The tick loop' } ]
+    }
+    expect( await buildMcpHandler( client, searchTool, { about } )( { query: 'tick', targetEntityName: 'Ada' }, ctx() ) )
+      .toMatchObject( { success: true, about: [ { id: 'docs:tick-loop', is: 'page', name: 'The tick loop' } ] } )
+    expect( asked ).toEqual( [ [ 'search_docs', '3 results for "tick"', { query: 'tick' } ] ] )
+
+    const failed = await buildMcpHandler( client, { name: 'always_fails' }, { about } )( {}, ctx() )
+    expect( failed ).not.toHaveProperty('about')
+    expect( asked ).toHaveLength( 1 )
+  } )
+
+  it('a reader that throws loses the about and nothing else, and says so', async () => {
+    const warned: string[] = []
+    setLogger( { debug: () => {}, info: () => {}, warn: ( m: string ) => { warned.push( m ) }, error: () => {} } as never )
+    try {
+      const res = await buildMcpHandler( client, searchTool, { about: () => { throw new Error('bad page') } } )( { query: 'x' }, ctx() )
+      expect( res ).toEqual( { success: true, description: 'search_docs ran.', observation: '3 results for "x"' } )
+      expect( warned ).toEqual( [ expect.stringContaining('bad page') ] )
+    }
+    finally { setLogger( { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } ) }
+  } )
+
+  it('declares what a tool is for, with no requires where the thing aimed at supplies them', async () => {
+    const warned: string[] = []
+    setLogger( { debug: () => {}, info: () => {}, warn: ( m: string ) => { warned.push( m ) }, error: () => {} } as never )
+    const will = await Will.create( { name: 'Toolsmith', identity: { prompt: 'I use tools.' },
+      llm: 'mock', anatomy: 'mind', tickMs: 10, seed: 5 } )
+    try {
+      await connectMcpEffectors( will, { client }, { prefix: 'p6_',
+        tools: { search_docs: { of: [ 'page' ], binds: 'something', args: fromTarget }, ping: { of: [ 'service' ], binds: 'something' }, nope: { of: [ 'x' ] } },
+        about: tool => [ { id: `docs:${ tool }` } ] } )
+      const enact = ( will as unknown as { _effectors: Map<string, EffectorHandler> } )._effectors.get('p6_search_docs')!
+      expect( await enact( {}, ctx( [ 'docs:tick-loop' ] ) ) ).toMatchObject( { success: true, about: [ { id: 'docs:search_docs' } ] } )
+      expect( calls.at( -1 ) ).toEqual( { tool: 'search_docs', query: 'about docs:tick-loop' } )
+      const repertoire = ( will.stem.getWillCognition( will.id ) as unknown as
+        { schemaRepertoire: { getSchema( id: string ): { of?: string[]; binds?: string; requires?: string[] } | undefined } } ).schemaRepertoire
+      expect( repertoire.getSchema('p6_search_docs') ).toMatchObject( { of: [ 'page' ], binds: 'something' } )
+      expect( repertoire.getSchema('p6_search_docs')?.requires ).toBeUndefined()
+      expect( repertoire.getSchema('p6_ping') ).toMatchObject( { of: [ 'service' ], binds: 'something' } )
+      expect( repertoire.getSchema('p6_always_fails')?.of ).toBeUndefined()
+      expect( warned.filter( w => w.includes('[mcp]') ) ).toEqual( [ expect.stringContaining('nope is for, but the server has no such tool') ] )
+
+      await connectMcpEffectors( will, { client }, { prefix: 'p6b_' } )
+      expect( repertoire.getSchema('p6b_search_docs')?.requires ).toEqual( [ 'query' ] )
+    }
+    finally { await will.stop(); setLogger( { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } ) }
+  }, 30_000 )
+} )
+

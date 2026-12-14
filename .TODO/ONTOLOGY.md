@@ -1,6 +1,6 @@
 # ONTOLOGY — how a mind comes to know what kind of world it is in
 
-> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; all of it landed, P0 to P5. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); all of §3 is fixed, and §4 and §5 exist in the engine
+> **Standing:** DESIGNED · 2026-12-10 · amended 2026-12-11; P0 to P5 landed; P6 (an MCP host says what its tools are for and what they found) designed 2026-12-14. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); all of §3 is fixed, and §4 and §5 exist in the engine
 
 > An ontology is three questions: **what kinds of thing are there, how do they
 > stand to each other, and what do they mean to me?** Every mind answers them.
@@ -648,6 +648,39 @@ Each of these was left open above, or was found to be wrong while building it.
 - **A malformed entry is dropped, and said so in the log.** One without an id names
   nothing. The signal itself is never refused for it.
 
+#### A host whose abilities come over MCP (P6)
+
+Found 2026-12-14, giving Lora a world before 0.12.0: a host that registers its abilities
+with `connectMcpEffectors` could say neither of the two things above. Every tool became an
+ability with no `of`, and every result an observation about nothing, so a host on MCP got
+none of P3. The bridge now takes both, from the host, and reads no payload itself:
+
+```ts
+connectMcpEffectors( will, source, {
+  tools: { pull_request_read: { of: [ 'pull request' ], binds: 'something',
+                                args: addresses => ( { method: 'get', ...prOf( addresses ) } ) } },
+  about: ( tool, observation, args ) => referentsIn( tool, observation ),   // the host's own reader
+} )
+```
+
+- **`tools[ name ]`** says, per tool by its own name, what an act is for: `of` and `binds`,
+  as on any ability. `args` reads the tool's arguments from the addresses of the thing it is
+  aimed at (the host's own id among them, `ctx.targetAddresses`). They fill what the mind
+  did not give, and never overwrite what it did.
+- **A tool with an `args` reader declares no `requires`.** `requires` means no situation
+  supplies those arguments, and the thing aimed at now does. A call that still lacks one is
+  refused by the handler, as before, and says which.
+- **`about`** is the host reading its own payload: it knows GitHub's shape, the engine does
+  not (§7, *a payload reader that guesses which field is the id*). It is asked on a result
+  that is not an error. What it returns goes to `EffectorResult.about`, and from there as
+  any `about` does. If it throws, the observation still arrives, about nothing, and the log
+  says why.
+
+*Check:* a fixture server's tool, given `of` and an `args` reader, is declared with them and
+without `requires`; aimed at a thing, it is called with the arguments read from its address
+and the mind's own beside them; its result carries what `about` said, and a throwing `about`
+loses nothing else. Each rule line mutated. *Then* a live host (§6, P6).
+
 ### 4.5 Declared and learned are never mixed
 
 The host may say how its world is. The mind may find it otherwise. **Neither ever
@@ -856,6 +889,7 @@ Each lands alone, leaves the suite green, and is useful if the next never comes.
 | **P3** ✓ | **Signals about things (§4.4).** Landed 2026-12-11, with the fusing and forgetting rules in the same change, and `of` on abilities | §3.5 as a passing test, and the volume test |
 | **P4** ✓ | **The door and the position (§4.5, §4.6, §4.7).** Landed 2026-12-11. `world` at creation, resume and wake, `describe()` while running; `## My Place Here`, attention and a duty found | Both worlds described. A position changed while running. One worked example |
 | **P5** ✓ | **The view back to the host (§5).** Landed 2026-12-11. `will.world()`, `GET /world`, `will://world` | A host reads a disagreement between its record and the mind |
+| **P6** | **An MCP host says it too (§4.4).** Designed 2026-12-14. `tools` and `about` on `connectMcpEffectors` | Lora, described as Mindot's COO with GitHub's repositories, pull requests, issues, commits and people, runs live: what she reads is about things, `pull_request_read` is offered on pull requests, and `will.world()` shows what she made of them |
 
 P0 depended on nothing here and went first, then P1. P3 must
 not ship before P2: without kinds, every object that passes becomes something to
