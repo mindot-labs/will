@@ -56,7 +56,7 @@ export function enact( ctx: EnactionContext ): Enaction {
   const mode = modeOf( ctx.schema )
 
   if( mode === 'communicate'){
-    const name = str( ctx.parameters['targetEntityName'] ) ?? ctx.targetEntityId ?? 'them'
+    const name = str( ctx.parameters['targetEntityName'] ) ?? 'someone'
     return {
       mode, success: true, outcomeQuality: 0.7, valence: 0.1,
       description: `I reach toward ${ name }. The words are sent; their effect is not yet known.`,

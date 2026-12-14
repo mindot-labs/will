@@ -830,7 +830,8 @@ export class MotorSchemaExecutor implements CognitiveEngine {
   private _requestAuthoring( id: string, intent: Intent, tick: Tick ): void {
     if( !this._author || this._authoring.has( id ) ) return
 
-    const name = str( intent.parameters['targetEntityName'] ) ?? intent.targetEntityId ?? 'them'
+    // A learned name or none — never an id offered as one (the id travels apart).
+    const name = str( intent.parameters['targetEntityName'] ) ?? 'someone'
     this._authoring.add( id )
     this._composedAt.set( id, tick )
     const run: Promise<void> = this._author

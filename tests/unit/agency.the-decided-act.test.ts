@@ -29,6 +29,9 @@ import type { OutreachAuthor, OutreachResult } from '#agency/engines/motor.schem
 import { SchemaRepertoire } from '#agency/schemas/repertoire'
 import { externalSchemas } from '#agency/schemas/external'
 import { missingRequired } from '#agency/types'
+import { INNATE_SCHEMAS } from '#agency/schemas/innate'
+import { parseResponse } from '#faculties/executive.engine/parser'
+import { enact } from '#agency/execution.primitives'
 
 const CTX = {} as unknown as SimulationContext
 type Mut = { tick: number; time: number; entities: Map<string, any>; metrics: Map<string, number> }
@@ -218,6 +221,41 @@ describe('"I chose not to" says what, and toward whom', () => {
       { workingMemory: null, goalManager: null, episodicConsolidator: null, semanticIntegrator: null } )
     expect( ctx.recentActions[ 0 ]!.toward ).toBe('Ada')
     expect( render( s, ctx.recentActions ) ).toContain('- ⊘ chose not to **reach-out** toward Ada (tick 1')
+  } )
+} )
+
+// ── found on the live run that checked these ─────────────────
+
+describe('what run 4 turned up', () => {
+  it('an introspection block with a list left out is read whole, never trusted whole', () => {
+    const tagged = '\n[INTROSPECTION]\n' + JSON.stringify( { introspection: {
+      explanation: 'I kept re-reading', lessonsLearned: 'one lesson, not a list', recommendations: [ 'ask', 3, '' ] } } ) + '\n[/INTROSPECTION]'
+    const out = parseResponse( JSON.stringify( { actions: [], confidence: 0.8, reasoning: 'r' + tagged } ), frozen( fresh() ), [] )
+    expect( out.introspection ).toEqual( { explanation: 'I kept re-reading',
+      identifiedBiases: [], lessonsLearned: [ 'one lesson, not a list' ], recommendations: [ 'ask' ] } )
+  } )
+
+  it('someone unnamed is "someone", never her own anchor for them', async () => {
+    const s = fresh()
+    s.entities.set('ke-x', { id: 'ke-x', type: 'known-entity', metadata: { keid: 'ke:x', familiarity: 0.9, minds: true } } )
+    const synth = new AffordanceSynthesizer( INNATE_SCHEMAS ); synth.attachRepertoire( new SchemaRepertoire() )
+    const toward = ( await synth.react( 0 as never, 2 as never, frozen( s ), CTX ) ).commands!.set!
+      .filter( e => e.type === 'affordance' && e.metadata!['targetEntityId'] === 'ke:x')
+    expect( toward.length ).toBeGreaterThan( 0 )
+    for( const a of toward ) expect( JSON.stringify( a.metadata!['parameters'] ) ).not.toContain('ke:x')
+
+    const author = scripted( [ { bubbles: [ 'Hi.' ] } ] )
+    const named: string[] = []
+    const exec = outreach( { authorOutreach: async ( _id: string, name: string ) => { named.push( name ); return author.authorOutreach( _id, name ) } } as never )
+    const t = fresh()
+    t.entities.set('intent-1', { id: 'intent-1', type: 'agency.intent', createdAt: 0, updatedAt: 0,
+      metadata: { schema: 'reach-out', status: 'selected', targetEntityId: 'ke:x', parameters: {}, expectedReward: 0.6, expectedValence: 0.2 } } )
+    await run( t, exec, 2 )
+    expect( named ).toEqual( [ 'someone' ] )
+
+    const reach = INNATE_SCHEMAS.find( x => x.id === 'reach-out')!
+    expect( enact( { schema: reach, parameters: {}, targetEntityId: 'ke:x', energy: 80, stress: 10 } ).description )
+      .toBe('I reach toward someone. The words are sent; their effect is not yet known.')
   } )
 } )
 

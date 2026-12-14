@@ -272,7 +272,12 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         const val  = num( m?.['valence'], 0 )
         const res  = num( m?.['resolutionConfidence'], 0 )
         const salience = fam * 0.6 + Math.max( 0, val ) * 0.3 + res * 0.1 + ( goalTargets.get( keid ) ?? 0 )
-        const name     = str( m?.['name'] ) ?? vouched[ 0 ]?.id ?? keid
+        // The name she learned, else the host's own id for it (ONTOLOGY P3: how
+        // two things called alike are told apart) — never her own anchor. That
+        // fallback put `ke:1nfojcb` where a name belongs, and the outreach pass was
+        // told to reach out to "ke:1nfojcb". Unnamed, it says so ("someone").
+        const name     = str( m?.['name'] ) ?? vouched[ 0 ]?.id
+        const named    = name ? { targetEntityName: name } : {}
 
         for( const { schema } of applicable )
           candidates.push({
@@ -280,7 +285,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
             build: () => this._build( schema, tick, state, valence, energyLow, skills, {
               evokedBy:       id,
               targetEntityId: keid,
-              parameters:     { targetEntityName: name },
+              parameters:     { ...named },
             } ),
           })
 
@@ -311,7 +316,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
               build: () => this._build( perceptSchema, tick, state, valence, energyLow, skills, {
                 evokedBy:       id,
                 targetEntityId: keid,
-                parameters:     { focus: name, targetEntityName: name },
+                parameters:     name ? { focus: name, ...named } : {},
               } ),
             })
         }
