@@ -308,7 +308,9 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     const p = e.payload as Percept | undefined
     const keid  = p?.sourceEntityId
     const about = aboutOf( { about: p?.about } )
-    if( !keid || keid === 'agent-self'){
+    // A reafferent percept is what her own act sensed: its source is herself acting
+    // (`system:<schema>`), not something met. What it found is its `about`.
+    if( !keid || keid === 'agent-self' || p!.provenance === 'reafferent'){
       if( about ) this._pendingEncounters.push({ about })
       return
     }
@@ -347,7 +349,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     // Rehydrate from persisted known-entity dossiers on the first tick after a
     // snapshot/PMA restore — parity with attachment/reputation/theory-of-mind.
     if( !this._restored ){
-      this._restoreFromState( state )
+      this._restoreFromState( state, commands )
       this._restored = true
     }
 
@@ -1038,7 +1040,7 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
     return d
   }
 
-  private _restoreFromState( state: ReadonlySimulationState ): void {
+  private _restoreFromState( state: ReadonlySimulationState, commands: StateCommands ): void {
     // Recognised aliases first, so incoming references redirect to the canonical referent.
     for( const entity of state.entities.values() )
       if( entity.type === 'known-entity-alias'){
@@ -1057,6 +1059,9 @@ export class KnownEntityTracker implements SimulationEngine, CognitiveEngine {
       const m    = entity.metadata ?? {}
       const keid = m['keid'] as string | undefined
       if( !keid || this._dossiers.has( keid ) ) continue
+      // Its id is an alias: it was fused into another, which already holds what it was.
+      // A state saved with both (an artifact seeded beside the fusion) is repaired here.
+      if( canonicalOf( this._aliases, keid ) !== keid ){ commands.delete!.push( entity.id ); continue }
 
       // Saved before what settled it was kept: it was decided by the sense alone.
       const minds = mindsOf( m )

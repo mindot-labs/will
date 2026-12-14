@@ -15292,9 +15292,9 @@ function resolveReplyExpectations(entities, tick, windowTicks = DEFAULT_REPLY_WI
   const unanswered = [];
   for (const t of turns) {
     if (t.isAck || t.answeredAt !== void 0) continue;
-    const heard = lastHeard.get(t.targetEntityId);
-    if (heard !== void 0 && heard.tick > t.tick) {
-      answered.push({ turn: t, at: heard.tick, with: heard.text });
+    const heard2 = lastHeard.get(t.targetEntityId);
+    if (heard2 !== void 0 && heard2.tick > t.tick) {
+      answered.push({ turn: t, at: heard2.tick, with: heard2.text });
       continue;
     }
     if (t.unansweredAt !== void 0) continue;
@@ -16506,8 +16506,8 @@ function knownLine(s, facts = true) {
   const ids = s.ids?.join(", ");
   const who = s.name ? `${s.name} (${ids ? `${ids}, ` : ""}${being(s.minds)})` : ids ? `${ids} (${being(s.minds)})` : being(s.minds);
   const where = (s.handles ?? []).map((h) => {
-    const heard = h.private === void 0 ? "somewhere" : h.private ? "privately" : "where others can hear";
-    return `${heard}${h.place ? `, in ${h.place}` : ""} (${h.keid})${h.metAgo === void 0 ? "" : ` \u2014 last spoke to me there ${h.metAgo} ticks ago`}`;
+    const heard2 = h.private === void 0 ? "somewhere" : h.private ? "privately" : "where others can hear";
+    return `${heard2}${h.place ? `, in ${h.place}` : ""} (${h.keid})${h.metAgo === void 0 ? "" : ` \u2014 last spoke to me there ${h.metAgo} ticks ago`}`;
   });
   const reach = where.length ? `
   reachable: ${where.join("; ")}` : "";
@@ -23900,7 +23900,7 @@ var KnownEntityTracker = class {
     const p = e.payload;
     const keid = p?.sourceEntityId;
     const about = aboutOf({ about: p?.about });
-    if (!keid || keid === "agent-self") {
+    if (!keid || keid === "agent-self" || p.provenance === "reafferent") {
       if (about) this._pendingEncounters.push({ about });
       return;
     }
@@ -23918,7 +23918,7 @@ var KnownEntityTracker = class {
     const commands = { set: [], metrics: [], delete: [] };
     this._readConfigFromState(state);
     if (!this._restored) {
-      this._restoreFromState(state);
+      this._restoreFromState(state, commands);
       this._restored = true;
     }
     this._heldTo = this._readHeldTo(state);
@@ -24460,7 +24460,7 @@ var KnownEntityTracker = class {
     this._dossiers.set(anchor, d);
     return d;
   }
-  _restoreFromState(state) {
+  _restoreFromState(state, commands) {
     for (const entity of state.entities.values())
       if (entity.type === "known-entity-alias") {
         const a = entity.metadata?.["aliasKeid"];
@@ -24477,6 +24477,10 @@ var KnownEntityTracker = class {
       const m = entity.metadata ?? {};
       const keid = m["keid"];
       if (!keid || this._dossiers.has(keid)) continue;
+      if (canonicalOf(this._aliases, keid) !== keid) {
+        commands.delete.push(entity.id);
+        continue;
+      }
       const minds = mindsOf(m);
       this._dossiers.set(keid, {
         keid,
@@ -27926,8 +27930,8 @@ function errMsg(err) {
 }
 function situationMoved(state, targetEntityId, composedAt) {
   if (composedAt === void 0 || !targetEntityId) return null;
-  const heard = lastAnsweredByEntity(state.entities).get(targetEntityId);
-  if (heard !== void 0 && heard > composedAt)
+  const heard2 = lastAnsweredByEntity(state.entities).get(targetEntityId);
+  if (heard2 !== void 0 && heard2 > composedAt)
     return "They said something after I composed this, so it is an answer to a moment that has passed.";
   const spoke = spokenAtByEntity(state.entities).get(targetEntityId);
   if (spoke !== void 0 && spoke > composedAt)
@@ -30618,7 +30622,9 @@ var PMALoader = class {
       seed({ id, type: CONCEPT_TYPE, createdAt: now, updatedAt: now, metadata: kind });
       alsoKnownAs(id, aliases);
     }
+    const fused = readAliases(held);
     for (const rel of pma.relationships) {
+      if (canonicalOf(fused, rel.keid) !== rel.keid) continue;
       if (rel.attachment) {
         seed({
           id: `bond-${rel.keid}`,
@@ -34304,11 +34310,15 @@ function describeMcpTool(tool) {
   const hint = argHints.length > 0 ? ` (args \u2014 ${argHints.join("; ")})` : "";
   return `${base}${hint}`;
 }
-function buildMcpHandler(client, tool) {
-  return async (args) => {
+function buildMcpHandler(client, tool, say = {}) {
+  return async (args, ctx) => {
     const props = tool.inputSchema?.properties;
-    const filtered = {};
+    const aimed = say.args && ctx?.targetAddresses?.length ? say.args(ctx.targetAddresses) ?? {} : {};
+    const given = { ...aimed };
     for (const [k, v] of Object.entries(args ?? {}))
+      if (v !== void 0 && v !== "") given[k] = v;
+    const filtered = {};
+    for (const [k, v] of Object.entries(given))
       if (!props || k in props) filtered[k] = v;
     const missing = (tool.inputSchema?.required ?? []).filter(
       (k) => filtered[k] === void 0 || filtered[k] === ""
@@ -34321,9 +34331,11 @@ function buildMcpHandler(client, tool) {
     try {
       const res = await client.callTool({ name: tool.name, arguments: filtered });
       const text = (res.content ?? []).filter((c) => c.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n").trim() || (res.isError ? "The tool reported an error." : "Done (no output).");
+      const about = !res.isError && say.about ? heard(say.about, tool.name, text, filtered) : void 0;
       return {
         success: !res.isError,
         description: res.isError ? `${tool.name} reported an error.` : `${tool.name} ran.`,
+        ...about?.length ? { about } : {},
         // Whatever it said — including what it said when it failed. An error
         // message is information about the world too, and cutting it or folding
         // it into the fate is how a mind ends up knowing that something went
@@ -34334,6 +34346,14 @@ function buildMcpHandler(client, tool) {
       return { success: false, description: `${tool.name} failed: ${err instanceof Error ? err.message : String(err)}` };
     }
   };
+}
+function heard(about, tool, text, args) {
+  try {
+    return about(tool, text, args);
+  } catch (err) {
+    logger.warn(`[mcp] what ${tool}'s result is about could not be read, so it is about nothing: ${err instanceof Error ? err.message : String(err)}`);
+    return void 0;
+  }
 }
 async function connect(source) {
   if ("client" in source) return { client: source.client, owned: false };
@@ -34355,17 +34375,27 @@ async function connectMcpEffectors(will, source, opts = {}) {
   const names2 = [];
   for (const tool of tools) {
     const name = `${opts.prefix ?? ""}${tool.name}`;
+    const use = opts.tools?.[tool.name];
     will.effector(name, {
       description: describeMcpTool(tool),
       cost: opts.cost ?? 0.2,
       tags: ["mcp"],
+      ...use?.of?.length ? { of: use.of } : {},
+      ...use?.binds ? { binds: use.binds } : {},
       // What it cannot run without. The handler refuses a call missing any of them;
-      // declared, the field never offers it without them in the first place.
-      ...tool.inputSchema?.required?.length ? { requires: tool.inputSchema.required } : {},
-      handler: buildMcpHandler(client, tool)
+      // declared, the field never offers it without them in the first place. A tool
+      // whose arguments the thing aimed at supplies has none such.
+      ...tool.inputSchema?.required?.length && !use?.args ? { requires: tool.inputSchema.required } : {},
+      handler: buildMcpHandler(client, tool, {
+        ...use?.args ? { args: use.args } : {},
+        ...opts.about ? { about: opts.about } : {}
+      })
     });
     names2.push(name);
   }
+  const served = new Set(tools.map((t) => t.name));
+  const unknown = Object.keys(opts.tools ?? {}).filter((t) => !served.has(t));
+  if (unknown.length) logger.warn(`[mcp] said what ${unknown.join(", ")} ${unknown.length > 1 ? "are" : "is"} for, but the server has no such tool`);
   return { names: names2, close: async () => {
     if (owned) await client.close();
   } };

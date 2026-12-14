@@ -1090,7 +1090,14 @@ export class PMALoader {
       alsoKnownAs( id, aliases )
     }
 
+    // A relationship the woken state has fused into another is not seeded as its own.
+    // The fusion is the snapshot's: it deleted the record and kept its alias, and an
+    // absent record is exactly what "fill what it lacks" fills. The artifact's older
+    // copy came back beside its alias, one person twice, every wake (ONTOLOGY §4.4).
+    const fused = readAliases( held as never )
+
     for( const rel of pma.relationships ){
+      if( canonicalOf( fused, rel.keid ) !== rel.keid ) continue
       if( rel.attachment ){
         seed({
           id:        `bond-${rel.keid}`,

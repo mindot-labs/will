@@ -132,6 +132,17 @@ describe('waking onto a snapshot keeps the snapshot', () => {
     expect( sm.getEntity('tom-alice')!.metadata!['beliefCount'] ).toBe( 5 )
   } )
 
+  it('one it fused into another stays fused: the artifact from before does not bring it back', () => {
+    const dossier = { minds: true, familiarity: 0.8, valence: 0, reliability: 0.5, encounterCount: 9, resolutionConfidence: 0.9 }
+    const { sm } = wake(
+      [ ent('ke-bob', 'known-entity', { keid: 'bob', minds: true, name: 'bob8' } ),
+        ent('kea-alice', 'known-entity-alias', { aliasKeid: 'alice', canonicalKeid: 'bob' } ) ],
+      artifact( { relationships: [
+        { keid: 'alice', agentName: 'Alice', dossier: { ...dossier, name: 'Alice' }, mentalModel: { modelConfidence: 0.7, dominantIntention: null, estimatedEmotion: 'neutral' } },
+        { keid: 'bob',   agentName: 'bob8',  dossier: { ...dossier, name: 'bob8' } } ] } ) )
+    expect( [ 'ke-alice', 'tom-alice', 'ke-bob' ].map( id => !!sm.getEntity( id ) ) ).toEqual( [ false, false, true ] )
+  } )
+
   it('does not remember the last conversation twice', () => {
     const { sm } = wake(
       [ ent('episodic-40-0', 'episodic_memory', { sourceType: 'conversation.exchange',
