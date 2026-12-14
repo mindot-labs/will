@@ -22517,7 +22517,7 @@ var KnownEntityTracker = class {
     const p = e.payload;
     const keid = p?.sourceEntityId;
     const about = aboutOf({ about: p?.about });
-    if (!keid || keid === "agent-self") {
+    if (!keid || keid === "agent-self" || p.provenance === "reafferent") {
       if (about) this._pendingEncounters.push({ about });
       return;
     }
@@ -22535,7 +22535,7 @@ var KnownEntityTracker = class {
     const commands = { set: [], metrics: [], delete: [] };
     this._readConfigFromState(state);
     if (!this._restored) {
-      this._restoreFromState(state);
+      this._restoreFromState(state, commands);
       this._restored = true;
     }
     this._heldTo = this._readHeldTo(state);
@@ -23077,7 +23077,7 @@ var KnownEntityTracker = class {
     this._dossiers.set(anchor, d);
     return d;
   }
-  _restoreFromState(state) {
+  _restoreFromState(state, commands) {
     for (const entity of state.entities.values())
       if (entity.type === "known-entity-alias") {
         const a = entity.metadata?.["aliasKeid"];
@@ -23094,6 +23094,10 @@ var KnownEntityTracker = class {
       const m = entity.metadata ?? {};
       const keid = m["keid"];
       if (!keid || this._dossiers.has(keid)) continue;
+      if (canonicalOf(this._aliases, keid) !== keid) {
+        commands.delete.push(entity.id);
+        continue;
+      }
       const minds = mindsOf(m);
       this._dossiers.set(keid, {
         keid,
@@ -31139,7 +31143,9 @@ var PMALoader = class {
       seed({ id, type: CONCEPT_TYPE, createdAt: now, updatedAt: now, metadata: kind });
       alsoKnownAs(id, aliases);
     }
+    const fused = readAliases(held);
     for (const rel of pma.relationships) {
+      if (canonicalOf(fused, rel.keid) !== rel.keid) continue;
       if (rel.attachment) {
         seed({
           id: `bond-${rel.keid}`,
