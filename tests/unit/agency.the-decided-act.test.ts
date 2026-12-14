@@ -233,6 +233,10 @@ describe('what run 4 turned up', () => {
     const out = parseResponse( JSON.stringify( { actions: [], confidence: 0.8, reasoning: 'r' + tagged } ), frozen( fresh() ), [] )
     expect( out.introspection ).toEqual( { explanation: 'I kept re-reading',
       identifiedBiases: [], lessonsLearned: [ 'one lesson, not a list' ], recommendations: [ 'ask' ] } )
+
+    const bare = '\n[INTROSPECTION]\n' + JSON.stringify( { introspection: { identifiedBiases: [ 'haste' ] } } ) + '\n[/INTROSPECTION]'
+    expect( parseResponse( JSON.stringify( { actions: [], confidence: 0.8, reasoning: 'r' + bare } ), frozen( fresh() ), [] )
+      .introspection!.explanation ).toBe('')
   } )
 
   it('someone unnamed is "someone", never her own anchor for them', async () => {
