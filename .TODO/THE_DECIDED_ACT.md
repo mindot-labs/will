@@ -1,5 +1,7 @@
 # The decided act
 
+> **Standing:** DESIGNED · 2026-12-14 · all five fixes and the two run-4 faults built in will#226, unreleased; gated by tests, every rule line mutation-checked; seen working on one live run (Lora, DeepSeek, n=1)
+
 > Found live: Lora on DeepSeek, three runs on 2026-12-14 (Will `main` with
 > ONTOLOGY P0–P5). Nothing here comes from P0–P5; each gap is older. Each is a
 > decision the mind made that never became the act it decided, and in every case
