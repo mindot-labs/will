@@ -34,6 +34,7 @@ import type { ProactiveCommunicator } from '#agency/proactive.communicator'
 import type { SchemaRepertoire } from '#agency/schemas/repertoire'
 import type { SessionLogger } from '#stem/tracts/session.logger'
 import type { MotorSchema, EfferenceCopy } from '#agency/types'
+import { missingRequired } from '#agency/types'
 import type { AccessGrants } from '#agency/access.grants'
 import type { ActionRequest, ActionResult } from '#types'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
@@ -113,6 +114,12 @@ export interface OutreachResult {
    * she had decided to contact never heard from her.
    */
   answered?: boolean
+  /**
+   * No pass ran because one toward the same person is in flight. The one case
+   * worth asking again for, and the only one that says so: a dead author or a
+   * full budget asked again every tick is the nineteen-pass loop above.
+   */
+  deferred?: boolean
 }
 
 /** Authors the words for a self-initiated communicate the agency selected (no inbound triggered it). */
@@ -182,6 +189,13 @@ export class MotorSchemaExecutor implements CognitiveEngine {
    * looked. See `situationMoved`.
    */
   private _composedAt = new Map<string, Tick>()
+  /**
+   * Outreach requests no pass ran for — turned away because one for the same
+   * person was already in flight. Both ends promised such a request "comes back
+   * round"; nothing ever asked again, and it sat until the clock wrote it off as
+   * a FAILED time-out. Asked again on a later tick, once nothing is in flight.
+   */
+  private _deferred = new Set<string>()
 
   constructor( schemas: MotorSchema[] = INNATE_SCHEMAS ){
     for( const s of schemas ) this._schemas.set( s.id, s )
@@ -316,6 +330,9 @@ export class MotorSchemaExecutor implements CognitiveEngine {
       if( !state.entities.has( id ) ) this._withheld.delete( id )
     for( const id of this._composedAt.keys() )
       if( !state.entities.has( id ) ) this._composedAt.delete( id )
+    for( const id of this._deferred )
+      if( !state.entities.has( id ) ) this._deferred.delete( id )
+
 
     // ── Timeout stranded async intents ───────────────────────────
     // An 'awaiting' intent whose host/delivery never returned would block the
@@ -425,6 +442,18 @@ export class MotorSchemaExecutor implements CognitiveEngine {
       logger.info(`[motor] ⏱ "${ intent.schema }" timed out after ${ tick - dispatchedAt } ticks`)
     }
 
+    // Asked again: an awaiting outreach turned away while another toward the same
+    // person was in flight. After the await clock, never before it — asked first,
+    // it would always be in flight when the clock looked, and never run out.
+    const leaving = new Set( del )
+    for( const id of [ ...this._deferred ].sort() ){
+      const e = state.entities.get( id )
+      if( !e || leaving.has( id ) || str( e.metadata?.['status'] ) !== 'awaiting') continue
+      if( this._authoring.has( id ) || this._authored.has( id ) || this._withheld.has( id ) ) continue
+      this._deferred.delete( id )
+      this._requestAuthoring( id, readIntent( id, e.metadata ), tick )
+    }
+
     // Process committed intents in a stable order (determinism / replay).
     const selected = [ ...state.entities.entries() ]
       .filter( ( [ , e ] ) => e.type === 'agency.intent' && str( e.metadata?.['status'] ) === 'selected')
@@ -452,7 +481,14 @@ export class MotorSchemaExecutor implements CognitiveEngine {
         expectedValence: intent.expectedValence,
       }
 
-      const enaction: Enaction = schema
+      // Never sent without what it cannot be done without. The field already
+      // refuses to offer such an act; a composite's steps skip the field, so the
+      // refusal lives here too, worded so the mind can see what it left out.
+      const missing  = schema ? missingRequired( schema, intent.parameters ) : []
+      const enaction: Enaction = missing.length > 0
+        ? { mode: 'sync', success: false, outcomeQuality: 0, valence: -0.05,
+            description: `"${ intent.schema }" needs ${ missing.join(', ') } — I reached for it without ${ missing.length > 1 ? 'them' : 'it' }.` }
+        : schema
         ? enact({ schema, parameters: intent.parameters, targetEntityId: intent.targetEntityId, energy, stress })
         : { mode: 'external', success: true, outcomeQuality: 0.5, valence: 0,
             description: `Unknown schema "${ intent.schema }" routed to the host.` }
@@ -794,7 +830,8 @@ export class MotorSchemaExecutor implements CognitiveEngine {
   private _requestAuthoring( id: string, intent: Intent, tick: Tick ): void {
     if( !this._author || this._authoring.has( id ) ) return
 
-    const name = str( intent.parameters['targetEntityName'] ) ?? intent.targetEntityId ?? 'them'
+    // A learned name or none — never an id offered as one (the id travels apart).
+    const name = str( intent.parameters['targetEntityName'] ) ?? 'someone'
     this._authoring.add( id )
     this._composedAt.set( id, tick )
     const run: Promise<void> = this._author
@@ -809,7 +846,7 @@ export class MotorSchemaExecutor implements CognitiveEngine {
         // Not a warning: the facet was asked and answered. Choosing not to speak
         // is a decision the mind is entitled to make.
         if( declared ){
-          this._withheld.set( id, 'I considered speaking and chose not to.')
+          this._withheld.set( id, `I considered ${ meaning( intent ) } and chose not to.` )
           logger.debug(`[motor] "${ intent.schema }" withheld — the facet chose silence`)
           return
         }
@@ -822,14 +859,15 @@ export class MotorSchemaExecutor implements CognitiveEngine {
         // and nothing should be taught about being bad at speaking — the #123
         // regression. The reason is worded for what actually happened.
         if( answered ){
-          this._withheld.set( id, 'I turned it over and came back with no words.')
+          this._withheld.set( id, `I turned over ${ meaning( intent ) } and came back with no words.` )
           logger.info(`[motor] "${ intent.schema }" withheld — the pass produced no words`)
           return
         }
 
         // No pass ran at all — a dead author, a full budget, or one deferring to
         // a pass already in flight. Keep holding: the clock is the right judge of
-        // those, and the deferring case wants to come back round.
+        // those. Only the deferring one is asked again, once the other has landed.
+        if( !Array.isArray( result ) && result.deferred === true ) this._deferred.add( id )
         logger.warn(`[motor] outreach authoring never ran for "${ intent.schema }"`)
       } )
       .catch( err => { logger.warn(`[motor] outreach authoring failed: ${ errMsg( err ) }`) } )
@@ -1030,6 +1068,20 @@ function readIntent( id: string, m: ReadonlyMap<string, unknown> | Record<string
     planStepId:      str( meta['stepId'] ),
     evokedBy:        str( meta['evokedBy'] ),
   }
+}
+
+/**
+ * What an outreach was about, for the record of not sending it.
+ *
+ * "I considered speaking and chose not to" named no one and nothing. Beside a
+ * facet's own earlier reasoning ("I'm sending the dated report"), that line
+ * could not contradict it, and she went on to write the report off as
+ * delivered. Nothing was sent; the record now says what was not.
+ */
+function meaning( intent: Intent ): string {
+  const gist = str( intent.parameters['gist'] )?.replace( /\s+/g, ' ').trim()
+  if( !gist ) return 'speaking'
+  return `saying "${ gist.length > 160 ? `${ gist.slice( 0, 157 ) }…` : gist }"`
 }
 
 // ─── primitives ──────────────────────────────────────────────────────────────

@@ -304,8 +304,19 @@ function parseTaggedBlocks(
 
   // Introspection
   try {
-    const introspectionData = parseJsonBlock('INTROSPECTION') as { introspection?: ExecutiveOutputFull['introspection'] } | null
-    if( introspectionData?.introspection ) full.introspection = introspectionData.introspection
+    // Read into the shape the type promises, here and once. A model left out
+    // `identifiedBiases` on a live run and the introspection engine threw on
+    // `.length` — every reader trusted the block whole.
+    const raw = ( parseJsonBlock('INTROSPECTION') as { introspection?: unknown } | null )?.introspection
+    if( raw && typeof raw === 'object' && !Array.isArray( raw ) ){
+      const r = raw as Record<string, unknown>
+      full.introspection = {
+        explanation:      typeof r['explanation'] === 'string' ? r['explanation'] : '',
+        identifiedBiases: texts( r['identifiedBiases'] ),
+        lessonsLearned:   texts( r['lessonsLearned'] ),
+        recommendations:  texts( r['recommendations'] ),
+      }
+    }
   }
   catch { /* ignore */ }
 
@@ -485,4 +496,10 @@ export function buildFallbackOutput(
       : 'Heuristic fallback — my reasoning did not come back, and nothing about my state is pressing. I intend nothing in particular; my body goes on choosing.',
     confidence: 0.4
   }
+}
+
+/** A list of text the model was asked for: it may come back as one string, or not at all. */
+function texts( v: unknown ): string[] {
+  const all = Array.isArray( v ) ? v : v === undefined || v === null ? [] : [ v ]
+  return all.filter( ( x ): x is string => typeof x === 'string' && x.trim().length > 0 )
 }

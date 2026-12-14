@@ -74,7 +74,7 @@ export function projectFrontier(
           stepId:         step.id,
           planBias:       strength,
           targetEntityId: step.targetEntityId,
-          parameters:     {},
+          parameters:     { ...( step.args ?? {} ) },
           tick,
         },
       })

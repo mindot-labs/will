@@ -4826,6 +4826,13 @@ interface PlanStep {
     status: 'pending' | 'active' | 'completed' | 'failed' | 'skipped';
     /** Optional entity the step's action is directed at — biases goal-relevance + binds the affordance. */
     targetEntityId?: string;
+    /**
+     * The specifics the step's act needs (`owner`, `repo`, a query), given exactly
+     * as an action's `args` are. Without them a step naming a host ability projected
+     * a prior with no parameters, which won the field and went out empty — seven
+     * GitHub reads in one live run, each refused for the owner and repo it lacked.
+     */
+    args?: Record<string, unknown>;
     /** Optional schema tags to route the prior (currently unused by projection; reserved). */
     tags?: string[];
     /** Re-attempt count (the `retry` directive); capped by maxStepRetries. */
@@ -5332,7 +5339,7 @@ interface ExecutivePlanOutput {
     /** Concrete description of what successful completion looks like */
     expectedOutcome?: string;
     /** The steps — mirrors PlanStep structure from PlanningEngine */
-    steps: Array<Pick<PlanStep, 'action' | 'description' | 'expectedOutcome' | 'estimatedDuration' | 'prerequisites'>>;
+    steps: Array<Pick<PlanStep, 'action' | 'description' | 'expectedOutcome' | 'estimatedDuration' | 'prerequisites' | 'args'>>;
     estimatedCost: number;
     feasibility: number;
 }
@@ -8420,6 +8427,12 @@ interface OutreachResult {
      * she had decided to contact never heard from her.
      */
     answered?: boolean;
+    /**
+     * No pass ran because one toward the same person is in flight. The one case
+     * worth asking again for, and the only one that says so: a dead author or a
+     * full budget asked again every tick is the nineteen-pass loop above.
+     */
+    deferred?: boolean;
 }
 /** Authors the words for a self-initiated communicate the agency selected (no inbound triggered it). */
 interface OutreachAuthor {
@@ -8481,6 +8494,13 @@ declare class MotorSchemaExecutor implements CognitiveEngine {
      * looked. See `situationMoved`.
      */
     private _composedAt;
+    /**
+     * Outreach requests no pass ran for — turned away because one for the same
+     * person was already in flight. Both ends promised such a request "comes back
+     * round"; nothing ever asked again, and it sat until the clock wrote it off as
+     * a FAILED time-out. Asked again on a later tick, once nothing is in flight.
+     */
+    private _deferred;
     constructor(schemas?: MotorSchema[]);
     attachBus(bus: CognitiveBus): void;
     /** Resolve schemas (incl. learned composites) from the live repertoire first. */
@@ -9101,7 +9121,7 @@ declare class DeliberationEngine implements CognitiveEngine {
     onCognitiveEvent(): void;
     snapshot(): Record<string, unknown>;
     react(_delta: Duration, tick: Tick, state: ReadonlySimulationState, _context: SimulationContext): Promise<EngineResult>;
-    /** Run one unified-inference deliberation. Returns the chosen schema (or the provisional winner on any failure). */
+    /** Run one unified-inference deliberation. Returns the chosen act (or the provisional winner on any failure). */
     private _deliberate;
     /**
      * Record that this contest was weighed and settled.
@@ -9111,7 +9131,15 @@ declare class DeliberationEngine implements CognitiveEngine {
      * along as the introspectable reason rather than as a matching key.
      */
     private _settle;
-    /** Write the deliberating intent back as 'selected' with the chosen action. */
+    /**
+     * Write the deliberating intent back as 'selected' with the chosen action —
+     * and with what the facet wrote for it. It kept only the NAME: a report a
+     * facet put in `args.content` while choosing `reach-out` vanished, and so did
+     * the owner and repo it gave a read. What it wrote rides over the candidate's
+     * own. Choosing to speak, its words become the outreach's `gist`, as the
+     * master's do; any other act keeps its args whole — a tool's own `body` is
+     * the tool's, not something to say.
+     */
     private _commit;
     /** The deliberation focus body — the candidate actions the substrate surfaced. */
     private _buildFocusContent;

@@ -35,7 +35,7 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { Affordance, AffordanceSource, MotorSchema, LearnedSkill, SchemaPrecondition } from '#agency/types'
 import type { SchemaRepertoire } from '#agency/schemas/repertoire'
 import { INNATE_SCHEMAS } from '#agency/schemas/innate'
-import { bindsReferent } from '#agency/types'
+import { bindsReferent, missingRequired } from '#agency/types'
 import { CURIOUS_RESOLVED } from '#faculties/known.entity.tracker'
 import { collectGoalTargets } from '#agency/selection.scoring'
 import { readEffectiveParams } from '#cognition/persona.prior'
@@ -272,7 +272,12 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         const val  = num( m?.['valence'], 0 )
         const res  = num( m?.['resolutionConfidence'], 0 )
         const salience = fam * 0.6 + Math.max( 0, val ) * 0.3 + res * 0.1 + ( goalTargets.get( keid ) ?? 0 )
-        const name     = str( m?.['name'] ) ?? vouched[ 0 ]?.id ?? keid
+        // The name she learned, else the host's own id for it (ONTOLOGY P3: how
+        // two things called alike are told apart) — never her own anchor. That
+        // fallback put `ke:1nfojcb` where a name belongs, and the outreach pass was
+        // told to reach out to "ke:1nfojcb". Unnamed, it says so ("someone").
+        const name     = str( m?.['name'] ) ?? vouched[ 0 ]?.id
+        const named    = name ? { targetEntityName: name } : {}
 
         for( const { schema } of applicable )
           candidates.push({
@@ -280,7 +285,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
             build: () => this._build( schema, tick, state, valence, energyLow, skills, {
               evokedBy:       id,
               targetEntityId: keid,
-              parameters:     { targetEntityName: name },
+              parameters:     { ...named },
             } ),
           })
 
@@ -311,7 +316,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
               build: () => this._build( perceptSchema, tick, state, valence, energyLow, skills, {
                 evokedBy:       id,
                 targetEntityId: keid,
-                parameters:     { focus: name, targetEntityName: name },
+                parameters:     name ? { focus: name, ...named } : {},
               } ),
             })
         }
@@ -496,18 +501,26 @@ export class AffordanceSynthesizer implements CognitiveEngine {
     // with a same-schema/target candidate evoked from another source (e.g. entity-bound).
     const idTag  = ctx.source && ctx.source !== schema.source ? `-${ ctx.source }` : ''
 
+    const parameters = { ...( skill?.paramPriors ?? {} ), ...( ctx.parameters ?? {} ) }
+    const met        = this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) )
+    const lacking    = missingRequired( schema, parameters )
+
     return {
       id:              `affordance-${ tick }-${ schema.id }-${ key }${ idTag }`,
       schema:          schema.id,
       source,
-      parameters:      { ...( skill?.paramPriors ?? {} ), ...( ctx.parameters ?? {} ) },
+      parameters,
       targetEntityId:  ctx.targetEntityId,
       evokedBy:        ctx.evokedBy,
       expectedValence,
       expectedReward,
       cost,
       habitStrength,
-      available:       this._available( schema.preconditions, ( k ) => metric( state, k, 0 ) ),
+      // An act lacking what it cannot be done without is not one the body can
+      // take, whichever source built it. A plan step with no args used to win at
+      // willed salience and go out empty, then fail, then be retried empty.
+      available:       met && lacking.length === 0,
+      ...( met && lacking.length > 0 ? { lacking } : {} ),
       tags:            schema.tags ?? [],
       ...( schema.description ? { description: schema.description } : {} ),
       ...( availability < 1 ? { availability } : {} ),
@@ -537,6 +550,7 @@ export class AffordanceSynthesizer implements CognitiveEngine {
         cost:            a.cost,
         habitStrength:   a.habitStrength,
         available:       a.available,
+        ...( a.lacking ? { lacking: a.lacking } : {} ),
         tags:            a.tags,
         description:     a.description,
         ...( a.availability !== undefined ? { availability: a.availability } : {} ),

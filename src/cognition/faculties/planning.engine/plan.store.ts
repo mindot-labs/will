@@ -189,6 +189,7 @@ export class PlanStore {
             id: s.id, order: s.order, action: s.action,
             description: s.description, expectedOutcome: s.expectedOutcome,
             prerequisites: s.prerequisites, estimatedDuration: s.estimatedDuration,
+            ...( s.args ? { args: s.args } : {} ),
             status: s.status, outcome: s.outcome,
           } ) ),
           estimatedCost: plan.estimatedCost, confidence: plan.confidence,

@@ -480,6 +480,7 @@ export class PlanningEngine implements SimulationEngine, CognitiveEngine {
             expectedOutcome: s.expectedOutcome,
             prerequisites: s.prerequisites ?? ( i > 0 ? [`step-${i - 1}`] : [] ),
             estimatedDuration: s.estimatedDuration,
+            ...( isArgs( s.args ) ? { args: s.args } : {} ),
             status: 'pending' as const,
           } ) )
           // Re-arm so the revised steps actually dispatch. An in-flight plan stays
@@ -529,6 +530,7 @@ export class PlanningEngine implements SimulationEngine, CognitiveEngine {
       expectedOutcome: s.expectedOutcome,
       prerequisites: s.prerequisites ?? ( i > 0 ? [`step-${i - 1}`] : [] ),
       estimatedDuration: s.estimatedDuration,
+      ...( isArgs( s.args ) ? { args: s.args } : {} ),
       status: 'pending' as const,
     } ) )
 
@@ -893,4 +895,9 @@ export class PlanningEngine implements SimulationEngine, CognitiveEngine {
 
     return () => this._bus?.unsubscribe( subId )
   }
+}
+
+/** A step's args as the mind wrote them — an object of specifics, never a list or a scalar. */
+function isArgs( v: unknown ): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray( v )
 }

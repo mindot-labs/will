@@ -4,12 +4,12 @@
 > document in this folder and the release headers in `CHANGELOG.md`.
 > Do not edit by hand — edit the document, then re-emit.
 
-Day zero is **2026-05-28**. 51 documents, 9 releases.
+Day zero is **2026-05-28**. 52 documents, 9 releases.
 What each level means, and what it may be cited for, is [STANDING.md](STANDING.md).
 
 - **SHIPPED** · 32 — in the engine, gated by CI, carried by a release
 - **OBSERVED** · 8 — true of the real system at a moment, established by looking
-- **DESIGNED** · 9 — reasoned to a plan of record — intent, not capability
+- **DESIGNED** · 10 — reasoned to a plan of record — intent, not capability
 - **SPECULATIVE** · 2 — a hypothesis the project is holding
 
 > Dates before 2026-07-02 predate this repository — `will` was split out and
@@ -257,4 +257,8 @@ released in v0.11.0 · designed 2026-07-08 and settled against the engine 2026-1
 **2026-12-10 · DESIGNED** · [ONTOLOGY — how a mind comes to know what kind of world it is in](ONTOLOGY.md)
 
 amended 2026-12-11; all of it landed, P0 to P5. §2 and §3 were read from `main` at 1fa2ac8, with the faults in §3 measured there (§3.8 and §3.9 at 6f53f29); all of §3 is fixed, and §4 and §5 exist in the engine
+
+**2026-12-14 · DESIGNED** · [The decided act](THE_DECIDED_ACT.md)
+
+all five fixes and the two run-4 faults built in will#226, unreleased; gated by tests, every rule line mutation-checked; seen working on one live run (Lora, DeepSeek, n=1)
 

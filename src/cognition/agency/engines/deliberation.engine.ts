@@ -33,6 +33,9 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { revokedIntentIds, revocationId } from '#agency/revocation'
 import { settlementEntity, expiredSettlementIds, SETTLEMENT_TTL_TICKS } from '#agency/settlement'
 import { callsOf, isReferentId } from '#cognition/social.identity'
+import { splitDecidedArgs } from '#agency/types'
+import { INNATE_SCHEMA_BY_ID } from '#agency/schemas/innate'
+import { modeOf } from '#agency/execution.primitives'
 
 // ── Minimal structural view of the executive's facet machinery ───────────────
 // Kept structural (not an import of the executive engine) so the agency module
@@ -63,7 +66,8 @@ const DELIBERATION_INSTRUCTIONS =
   'Automatic action-selection was uncertain or the stakes were high. From the candidate actions ' +
   'listed above, choose the ONE that best fits who I am and my situation. Do not invent ' +
   'actions that are not listed. Put my chosen action as my single action; its "type" must be ' +
-  'exactly one of the candidate names.'
+  'exactly one of the candidate names, and its "args" carry any specifics it needs and, for ' +
+  'speaking, what I mean to say.'
 
 export class DeliberationEngine implements CognitiveEngine {
   readonly name = 'deliberation'
@@ -122,11 +126,12 @@ export class DeliberationEngine implements CognitiveEngine {
 
     // No executive → confirm the substrate's winner (graceful System-1).
     if( !this._provider )
-      return { commands: { set: [ this._commit( id, meta, provisional, candidates, 'no-executive') ],
+      return { commands: { set: [ this._commit( id, meta, { chosen: provisional }, candidates, 'no-executive') ],
         ...( del.length > 0 ? { delete: del } : {} ) } }
 
     // Deliberate through a UNIFIED facet (same persona/context as the master).
-    const chosen = await this._deliberate( state, candidates, provisional, meta )
+    const decided = await this._deliberate( state, candidates, provisional, meta )
+    const chosen  = decided.chosen
 
     this._deliberations++
     if( this._bus ){
@@ -142,7 +147,7 @@ export class DeliberationEngine implements CognitiveEngine {
     return {
       commands: {
         set: [
-          this._commit( id, meta, chosen, candidates, 'facet'),
+          this._commit( id, meta, decided, candidates, 'facet'),
           // The verdict's trace in the field it was called in to resolve.
           // Written ONLY here, on the path where System 2 actually thought —
           // the no-executive path below confirms the substrate's winner without
@@ -158,19 +163,19 @@ export class DeliberationEngine implements CognitiveEngine {
 
   // ── internals ─────────────────────────────────────────────────
 
-  /** Run one unified-inference deliberation. Returns the chosen schema (or the provisional winner on any failure). */
+  /** Run one unified-inference deliberation. Returns the chosen act (or the provisional winner on any failure). */
   private async _deliberate(
     state:       ReadonlySimulationState,
     candidates:  Candidate[],
     provisional: string,
     meta:        Record<string, unknown>,
-  ): Promise<string> {
+  ): Promise<Decided> {
     try {
       if( !this._handle ){
         const spawned = this._provider!.spawnFacet('deliberation')
         if( spawned.attention === 'full' || !spawned.handle ){
           logger.info('[deliberation] facet budget full — confirming substrate winner')
-          return provisional
+          return { chosen: provisional }
         }
         this._handle = spawned.handle
       }
@@ -187,15 +192,14 @@ export class DeliberationEngine implements CognitiveEngine {
       await this._handle.report({ type: 'deliberation', payload: { candidateSchemas: candidates.map( c => c.schema ) } })
       unsub()
 
-      const picked = extractChosen( capturedDecision, candidates )
-      return picked ?? provisional
+      return extractChosen( capturedDecision, candidates ) ?? { chosen: provisional }
     }
     catch( err ){
       // Director/state not ready (e.g. executive hasn't run yet) or LLM failure →
       // fall back to the substrate winner. Drop a possibly-dead handle.
       this._handle = null
       logger.warn(`[deliberation] facet unavailable, confirming winner: ${ err instanceof Error ? err.message : String( err ) }`)
-      return provisional
+      return { chosen: provisional }
     }
   }
 
@@ -218,22 +222,40 @@ export class DeliberationEngine implements CognitiveEngine {
     })
   }
 
-  /** Write the deliberating intent back as 'selected' with the chosen action. */
+  /**
+   * Write the deliberating intent back as 'selected' with the chosen action —
+   * and with what the facet wrote for it. It kept only the NAME: a report a
+   * facet put in `args.content` while choosing `reach-out` vanished, and so did
+   * the owner and repo it gave a read. What it wrote rides over the candidate's
+   * own. Choosing to speak, its words become the outreach's `gist`, as the
+   * master's do; any other act keeps its args whole — a tool's own `body` is
+   * the tool's, not something to say.
+   */
   private _commit(
     id:         string,
     meta:       Record<string, unknown>,
-    chosen:     string,
+    decided:    Decided,
     candidates: Candidate[],
     via:        string,
   ): EntityInput {
+    const { chosen } = decided
     const cand = candidates.find( c => c.schema === chosen )
+    const kind = INNATE_SCHEMA_BY_ID.get( chosen )
+    const own  = kind && modeOf( kind ) === 'communicate'
+      ? splitDecidedArgs( decided.args )
+      : { parameters: isRecord( decided.args ) ? decided.args : {} } as { said?: string; parameters: Record<string, unknown> }
     return {
       id, type: 'agency.intent',
       metadata: {
         ...meta,
         schema:         chosen,
         targetEntityId: cand?.targetEntityId ?? meta['targetEntityId'],
-        parameters:     { ...( ( meta['parameters'] as Record<string, unknown> ) ?? {} ), ...( cand?.parameters ?? {} ) },
+        parameters:     {
+          ...( ( meta['parameters'] as Record<string, unknown> ) ?? {} ),
+          ...( cand?.parameters ?? {} ),
+          ...own.parameters,
+          ...( own.said ? { gist: own.said } : {} ),
+        },
         status:         'selected',
         deliberated:    true,
         deliberatedVia: via,
@@ -303,15 +325,20 @@ export class DeliberationEngine implements CognitiveEngine {
 
 // ─── decoding ────────────────────────────────────────────────────────────────
 
-/** Pull the chosen schema from a facet decision, validated against the candidates. */
-function extractChosen( decision: unknown, candidates: Candidate[] ): string | undefined {
+/** What a deliberation settled on: the act, and what the facet wrote for it. */
+interface Decided { chosen: string; args?: unknown }
+
+/** Pull the chosen act from a facet decision, validated against the candidates. */
+function extractChosen( decision: unknown, candidates: Candidate[] ): Decided | undefined {
   if( !decision || typeof decision !== 'object') return undefined
   const actions = ( decision as Record<string, unknown> )['actions']
   if( !Array.isArray( actions ) ) return undefined
   const valid = new Set( candidates.map( c => c.schema ) )
   for( const a of actions ){
-    const type = ( a as Record<string, unknown> )?.['type']
-    if( typeof type === 'string' && valid.has( type ) ) return type
+    const act  = ( a ?? {} ) as Record<string, unknown>
+    const type = act['type']
+    if( typeof type === 'string' && valid.has( type ) )
+      return { chosen: type, ...( act['args'] !== undefined ? { args: act['args'] } : {} ) }
   }
   return undefined
 }
@@ -331,4 +358,8 @@ function str( v: unknown ): string | undefined {
 function opaqueToTheMind( id: string ): boolean {
   return isReferentId( id )
     || /^(affordance|agency-intent|agency-outcome|ideomotor|facet|percept)[-:]/.test( id )
+}
+
+function isRecord( v: unknown ): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray( v )
 }
