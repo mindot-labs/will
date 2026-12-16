@@ -13,7 +13,8 @@
   stay out of state. The bands are options (`budget.bands`); `budget.low`,
   `budget.spent` and `budget.restored` come on the event bus. The pace is a
   third term of `readEffectiveParams`, written into neither the base nor the
-  persona prior.
+  persona prior. The budget's metrics have one writer: an
+  effector's ack that names one is refused.
 - **The executive interval is read where it is set.** `isFresh`, the stall
   warning and inhibition read the effective interval each tick; they kept the
   constructor's.
