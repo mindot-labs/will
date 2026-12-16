@@ -884,7 +884,9 @@ export class MotorSchemaExecutor implements CognitiveEngine {
     try {
       this._bus.publish({
         type: 'agency.enacted', version: 1, sourceEngine: this.name,
-        salience: Math.min( 1, 0.4 + surprise ),
+        // The act is news by its surprise alone: one that went as predicted
+        // stays out of the workspace (GWT gate item 6b).
+        salience: surprise,
         payload: { schema: intent.schema, success: enaction.success, outcomeQuality: enaction.outcomeQuality, surprise, tick },
       })
     }

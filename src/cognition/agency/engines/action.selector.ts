@@ -122,6 +122,11 @@ const STABILITY_EPSILON = 1e-4
 /** How many ticks a revocation stays "recent" enough to flavor the next
  *  deliberation formed in its wake (Channel-B hint); after this it's forgotten. */
 const REVOKE_HINT_WINDOW = 8
+/** `agency.selection.made` for a routine choice: below the workspace threshold
+ *  (0.4), so a reflex act does not wake the executive. An ambiguous choice
+ *  publishes `agency.selection.ambiguous`, a preemption `agency.action.preempted`,
+ *  each above it (GWT gate item 6b). */
+export const ROUTINE_SELECTION_SALIENCE = 0.3
 
 export class ActionSelector implements CognitiveEngine {
   readonly name = 'action-selector'
@@ -633,7 +638,9 @@ export class ActionSelector implements CognitiveEngine {
           type:         'agency.selection.made',
           version:      1,
           sourceEngine: this.name,
-          salience:     0.6,
+          // A routine choice stays below the workspace threshold; an ambiguous
+          // one says so below (GWT gate item 6b).
+          salience:     ROUTINE_SELECTION_SALIENCE,
           payload:      { schema: winner.affordance.schema, activation: winner.activation, entropy, tick },
         })
 

@@ -418,14 +418,17 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
         })
       }
 
-    // Phase C: publish cognitive event
+    // Phase C: publish cognitive event — on prediction error, as every faculty
+    // does. A count that holds is no news: publishing it every tick at the
+    // workspace threshold kept the buffer charged (GWT gate item 6a).
     const _bus = this._bus
-    if( _bus && activeGoals.length >= 0 )
+    const countErr = this._model.observe('goal.active_count', activeGoals.length )
+    if( _bus && !countErr.gated )
       _bus.publish({
         type: 'goal.state.changed',
         version: 1,
         sourceEngine: this.name,
-        salience: Math.max( 0.4, this._model.observe('goal.active_count', activeGoals.length ).salience ),
+        salience: countErr.salience,
         payload: { activeCount: activeGoals.length }
       })
 

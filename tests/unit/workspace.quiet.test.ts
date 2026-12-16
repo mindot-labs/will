@@ -1,0 +1,133 @@
+// ─────────────────────────────────────────────────────────────
+// tests/unit/workspace.quiet.test.ts
+// ─────────────────────────────────────────────────────────────
+// GWT gate item 6a–6c: what holds still is not news. Three faculties published
+// a level every tick at or above the workspace threshold (0.4), so the
+// executive's buffer was charged at every cooldown's end and the interval paced
+// nothing (devspace `__GWT_GATE.md` item 6). Each publishes on change now. The
+// bus still carries every event to the faculties; only the workspace admission
+// moves.
+
+import { describe, it, expect } from 'vitest'
+import type { ReadonlySimulationState, SimulationContext } from '#core/types'
+import { GoalManager } from '#faculties/goal.manager'
+import { AestheticEvaluator, DRIVE_CHANGE_STEP } from '#faculties/aesthetic.evaluator'
+import { ActionSelector, ROUTINE_SELECTION_SALIENCE } from '#agency/engines/action.selector'
+import { MotorSchemaExecutor } from '#agency/engines/motor.schema.executor'
+import { WORKSPACE_THRESHOLD } from '#faculties/executive.engine/config'
+
+const CTX = {} as unknown as SimulationContext
+
+interface Published { type: string; salience: number; payload: Record<string, unknown> }
+function busSpy(): { bus: never; events: Published[] } {
+  const events: Published[] = []
+  return {
+    bus:    { publish: ( e: Published ) => events.push( e ), subscribe: () => () => {} } as never,
+    events,
+  }
+}
+
+function state( tick: number, metrics: Record<string, number> = {}, entities: Array<{ id: string; type: string; metadata?: Record<string, unknown> }> = [] ): ReadonlySimulationState {
+  const em = new Map<string, unknown>()
+  for( const e of entities ) em.set( e.id, { id: e.id, type: e.type, createdAt: 0, updatedAt: 0, metadata: e.metadata } )
+  return { tick, time: 0, entities: em, metrics: new Map( Object.entries( metrics ) ) } as unknown as ReadonlySimulationState
+}
+
+// ── 6a. goal.state.changed on prediction error ───────────────────────────────
+
+describe('GoalManager — the goal count is news when it changes (6a)', () => {
+  it('a count that holds publishes nothing; a goal added publishes, admitted', async () => {
+    const gm = new GoalManager(); const spy = busSpy(); gm.attachBus( spy.bus )
+    const changed = () => spy.events.filter( e => e.type === 'goal.state.changed')
+
+    for( let t = 1; t <= 100; t++ ) await gm.react( 1000 as never, t as never, state( t ), CTX )
+    expect( changed() ).toHaveLength( 0 )
+
+    // The seek-engagement drive forms a goal: the count moves 0 → 1.
+    await gm.react( 1000 as never, 101 as never, state( 101, { 'drive.seek_engagement': 0.8, 'emotion.boredom': 0.7 } ), CTX )
+    expect( gm.getActiveGoals() ).toHaveLength( 1 )
+    expect( changed() ).toHaveLength( 1 )
+    expect( changed()[0]!.payload['activeCount'] ).toBe( 1 )
+    expect( changed()[0]!.salience ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+  })
+})
+
+// ── 6b. a routine act is not news ───────────────────────────────────────────
+
+describe('agency — a routine act stays out of the workspace (6b)', () => {
+  it('a routine selection publishes below the threshold', async () => {
+    const sel = new ActionSelector(); const spy = busSpy(); sel.attachBus( spy.bus )
+    await sel.react( 0, 1, state( 1, {}, [
+      { id: 'a1', type: 'affordance', metadata: { schema: 'rest', source: 'innate', parameters: {}, expectedValence: 0, expectedReward: 0.3, cost: 0.05, habitStrength: 0, available: true, tags: [], tick: 1 } },
+    ] ), CTX )
+    const made = spy.events.filter( e => e.type === 'agency.selection.made')
+    expect( made ).toHaveLength( 1 )
+    expect( made[0]!.salience ).toBe( ROUTINE_SELECTION_SALIENCE )
+    expect( ROUTINE_SELECTION_SALIENCE ).toBeLessThan( WORKSPACE_THRESHOLD )
+  })
+
+  it('an enacted act carries its surprise as its salience, no floor', async () => {
+    for( const expectedReward of [ 0, 0.5, 1 ] ){
+      const exec = new MotorSchemaExecutor(); const spy = busSpy(); exec.attachBus( spy.bus )
+      await exec.react( 0, 7, state( 7, {}, [
+        { id: 'intent-1', type: 'agency.intent', metadata: { status: 'selected', schema: 'rest', parameters: {}, expectedReward } },
+      ] ), CTX )
+      const enacted = spy.events.filter( e => e.type === 'agency.enacted')
+      expect( enacted ).toHaveLength( 1 )
+      expect( enacted[0]!.salience ).toBe( enacted[0]!.payload['surprise'] )
+    }
+  })
+})
+
+// ── 6c. boredom on onset and change ─────────────────────────────────────────
+
+describe('AestheticEvaluator — the seek-engagement drive is published on change (6c)', () => {
+  const drives = ( events: Published[] ) => events.filter( e => e.type === 'drive.seek_engagement')
+  const tick = async ( ae: AestheticEvaluator, t: number, percepts?: number ) => {
+    if( percepts != null )
+      ae.onCognitiveEvent( { type: 'percept.category.updated', version: 1, sourceEngine: 'test', salience: 0, payload: { category: 'thing', count: percepts } } as never )
+    return ae.react( 1000 as never, t as never, state( t ), CTX )
+  }
+  const driveOf = ( r: { commands?: { metrics?: Array<[ string, number ]> } } ) =>
+    ( r.commands?.metrics ?? [] ).find( m => m[0] === 'drive.seek_engagement')?.[1] ?? 0
+
+  it('a Will bored for an hour publishes the onset and the moves only', async () => {
+    const ae = new AestheticEvaluator(); const spy = busSpy(); ae.attachBus( spy.bus )
+    let driving = 0
+    for( let t = 1; t <= 3600; t++ ) if( driveOf( await tick( ae, t ) ) > 0 ) driving++
+
+    // The level is still a metric every tick the drive holds…
+    expect( driving ).toBeGreaterThan( 3000 )
+    // …and the event marks the onset and each move of a step or more.
+    const published = drives( spy.events )
+    expect( published.length ).toBeGreaterThanOrEqual( 1 )
+    expect( published.length ).toBeLessThanOrEqual( 5 )
+    for( let i = 1; i < published.length; i++ ){
+      const step = Math.abs( ( published[i]!.payload['boredom'] as number ) - ( published[i - 1]!.payload['boredom'] as number ) ) * 1.2
+      expect( step ).toBeGreaterThanOrEqual( DRIVE_CHANGE_STEP - 1e-9 )
+    }
+  })
+
+  it('a drive that lapses and returns publishes its onset again, however close the level', async () => {
+    const ae = new AestheticEvaluator(); const spy = busSpy(); ae.attachBus( spy.bus )
+    let t = 0
+    while( drives( spy.events ).length === 0 && t < 1000 ) await tick( ae, ++t )
+    const first = drives( spy.events )[0]!
+
+    // Varied stimulus lifts the boredom below the cut-off: the drive lapses.
+    let lapsed = false
+    for( let i = 0; i < 200 && !lapsed; i++ ) lapsed = driveOf( await tick( ae, ++t, i % 2 === 0 ? 0 : 20 ) ) === 0
+    expect( lapsed ).toBe( true )
+
+    // Quiet again: boredom climbs back over the cut-off and the drive returns.
+    let back = false
+    for( let i = 0; i < 400 && !back; i++ ) back = driveOf( await tick( ae, ++t, 0 ) ) > 0
+    expect( back ).toBe( true )
+
+    const all = drives( spy.events )
+    expect( all ).toHaveLength( 2 )
+    const second = all[1]!
+    // Close to the first level: only the lapse makes it news.
+    expect( Math.abs( ( second.payload['boredom'] as number ) - ( first.payload['boredom'] as number ) ) * 1.2 ).toBeLessThan( DRIVE_CHANGE_STEP )
+  })
+})
