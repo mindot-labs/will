@@ -35,6 +35,7 @@ import { OpenAICompatibleEmbedder, MockEmbedder } from '#memory/vector.embedder'
 import type { VectorMemoryAdapter } from '#memory/vector.adapter'
 import type { ExternalTransport } from '#stem/tracts/transport'
 import type { AnchoringOptions } from '#stem/tracts/anchor.controller'
+import type { WillBudget } from '#stem/tracts/budget.meter'
 import type { Cognition, OutboxMessage } from '#types'
 import type { StorageAdapter } from '#core/abstracts'
 import '#stem/profiles/built-in'
@@ -464,6 +465,15 @@ export interface WillConfig {
    * touches state, logs, or the PMA.
    */
   llm?: WillLLMConfig
+
+  /**
+   * A day's budget in dollars, the day UTC's (model-gateway §7.5, F1). The stem
+   * meters each priced call against it; from 80% spent the Will deliberates
+   * less, from 90% it also thinks half as often, and at 100% it makes no call
+   * until 00:00 UTC. The mind is told how spent it is, never how much. Absent,
+   * the Will paces nothing.
+   */
+  budget?: WillBudget
 
   /** Whether to persist snapshots between restarts. */
   persistentMemory: boolean

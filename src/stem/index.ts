@@ -37,6 +37,7 @@ import { PMAController } from '#stem/tracts/pma.controller'
 import { OutboxController } from '#stem/tracts/outbox.controller'
 import { TransportController } from '#stem/tracts/transport.controller'
 import { InboundQueue } from '#stem/tracts/inbound.queue'
+import { BudgetMeter, resolveBudget } from '#stem/tracts/budget.meter'
 import type { ExternalTransport } from '#stem/tracts/transport'
 import { effectorController } from '#stem/tracts/effector.controller'
 import type { EffectorAck } from '#stem/tracts/effector/types'
@@ -163,6 +164,8 @@ export interface WillInstance {
   _hostSeq:                  number
   /** Archiving has waited for all it will wait for: anything landing now is given up. */
   _settled:                  boolean
+  /** The day's spend against `config.budget`, or null with none (model-gateway §7.5). */
+  budget:                    BudgetMeter | null
   /** Timestamp when the Will was last paused — used to compute offline duration for the wake percept on resume. */
   pausedAt:                  Date | null
   /** Set of active LLM-chunk listeners (one per SSE connection). F3 word-level streaming. */
@@ -255,6 +258,7 @@ export class WillStem {
     if( this._wills.has( config.id ) )
       throw new Error(`Will already exists: ${config.id}`)
     if( config.anchoring ) checkAnchoring( config.anchoring )
+    if( config.budget ) resolveBudget( config.budget )   // refused before a mind is assembled
 
     const
     { simulation, cognition, outbox, world } = assembleMind( config.id, config )
@@ -370,6 +374,7 @@ export class WillStem {
       _hostWaits:                new Map(),
       _hostSeq:                  0,
       _settled:                  false,
+      budget:                    null,
       pausedAt:                  null,
       chunkListeners:            new Set(),
       sensoryChunkListeners:      new Map(),
@@ -404,6 +409,19 @@ export class WillStem {
     // transport is set; the dev file mirrors still happen inside the producers.
     this._bridgeSessionLog( instance, sessionLogger )
     cognition.tokenTracker.onRecord( record => this._transport.emitTokenReport( instance, record ) )
+
+    // The felt budget (model-gateway §7.5, F2): each priced call is counted to
+    // the UTC day, and the band, when it moves, goes through the door like any
+    // host input, so the mind reaches it on the replay tape. A day already part
+    // spent at launch is felt from the first tick.
+    if( config.budget ){
+      const meter = new BudgetMeter( config.budget, signal => {
+        void this._hostInput( instance, { channel: 'budget', correlationId: `budget-${instance._hostSeq + 1}`, ...signal } )
+      } )
+      instance.budget = meter
+      cognition.tokenTracker.onRecord( record => meter.spend( Number( record.costUsd ) ) )
+      meter.start()
+    }
 
     sessionLogger.write({
       type:       'session.start',
@@ -1323,6 +1341,9 @@ export class WillStem {
   /** One tick: everything the loop does between two sleeps. */
   private async _tick( instance: WillInstance ): Promise<void> {
     const id = instance.config.id
+
+    // At 00:00 UTC the day's spend starts again: the band it falls to goes in now.
+    instance.budget?.turn()
 
     // Apply all inbound external I/O at a fixed point BEFORE the step, stamped
     // to this tick — the simulation tick, the axis every record is on. Result-

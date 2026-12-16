@@ -55,6 +55,7 @@ import { isGenericStyle } from '#cognition/identity.entity'
 import { beingWord, oneLine } from '#cognition/social.identity'
 import { sayAbout, type SignalReferent } from '#senses/about'
 import { listing } from '#cognition/declared.world'
+import { readBudgetBand, budgetWords } from '#cognition/felt.budget'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
 /**
@@ -972,7 +973,7 @@ completionType guide:
     const energyGuidance = this._buildEnergyGuidance( energy )
     const stressGuidance = this._buildStressGuidance( stress )
     const sleepGuidance  = this._buildSleepGuidance( sleepPressure )
-    const energyBudget   = this._buildEnergyBudget( energy )
+    const energyBudget   = this._buildEnergyBudget( energy ) + this._buildDayReserve( state )
 
     // Tonic threat line — only when elevated. This keeps a sustained threat in
     // view even once its events have habituated out of the workspace (so
@@ -1332,6 +1333,18 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
       return `\n## Note: Sleep pressure is building (${sleepPressure.toFixed( 0 )}/100). I am functioning adequately but would benefit from rest.`
 
     return ''
+  }
+
+  /**
+   * How much of today is left to think with (model-gateway §7.5, F7), beside the
+   * energy, from the first band that runs low. In words, never a number: the
+   * mind knows how spent it is, not how much. It changes only at a crossing, so
+   * the prompt's cache holds between them.
+   */
+  private static _buildDayReserve( state: ReadonlySimulationState ): string {
+    const words = budgetWords( readBudgetBand( state ) )
+    if( !words ) return ''
+    return `\n## Today's Reserve\nI am ${words} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`
   }
 
   private static _buildEnergyBudget( energy: number ): string {

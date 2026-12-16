@@ -30,6 +30,7 @@
  */
 
 import type { ReadonlySimulationState } from '#core/types'
+import { applyBudgetTerm } from '#cognition/felt.budget'
 
 /** Entity id of the singleton persona-prior. */
 export const PERSONA_PRIOR_ID = 'persona-prior'
@@ -63,10 +64,13 @@ export function readPersonaPrior(
 }
 
 /**
- * Effective engine params = base `engine-config-*` params ⊕ persona-prior.
+ * Effective engine params = base `engine-config-*` params ⊕ persona-prior ⊕ the
+ * felt budget's pace (model-gateway §7.5, F4).
  *
  * Only numeric base params are adjusted, and only by numeric deltas; anything
- * else passes through untouched. Returns a fresh object — never mutates state.
+ * else passes through untouched. The budget's term is read from the band the
+ * mind holds today and is written into neither the base nor the prior: it comes
+ * back whole at the turn of the day. Returns a fresh object — never mutates state.
  */
 export function readEffectiveParams(
   state: ReadonlySimulationState,
@@ -80,6 +84,7 @@ export function readEffectiveParams(
     if( typeof out[ key ] === 'number' && typeof delta === 'number')
       out[ key ] = out[ key ] + delta
 
+  applyBudgetTerm( state, engineConfigId, out )
   return out
 }
 

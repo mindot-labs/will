@@ -35,6 +35,7 @@ import type { SensoryController } from './sensory.controller'
 import { AckReconciler } from './ack.reconciler'
 import { guardedWorld } from '../guards/world.guard'
 import { declareWorld } from '#cognition/declared.world'
+import { BUDGET_BAND, BUDGET_DELIBERATE_RISE, BUDGET_INTERVAL_FACTOR, budgetEventType } from '#cognition/felt.budget'
 
 /** Collaborators applyInbound() needs to route each inbound channel. */
 export interface InboundApplyDeps {
@@ -368,6 +369,30 @@ export class TransportController {
     }
   }
 
+  /**
+   * How spent the Will is, as the mind holds it (model-gateway §7.5, F2 and F8):
+   * the band and its pace into state, and the moment it moved onto the bus, for
+   * the host's `will.budget.*`. Checked here as well as where the meter made it:
+   * a peer may send this channel, and a recorded one is replayed through it.
+   */
+  private _feelBudget( instance: WillInstance, env: Extract<InboundEnvelope, { channel: 'budget' }> ): void {
+    const { band, deliberateRise, intervalFactor } = env
+    if( ![ 0, 1, 2, 3 ].includes( band ) || !( deliberateRise >= 0 ) || !( intervalFactor >= 1 ) ){
+      logger.warn(`[transport] budget refused: band ${band}, rise ${deliberateRise}, factor ${intervalFactor}`)
+      return
+    }
+
+    const sm   = instance.simulation.stateManager
+    const from = sm.getMetric( BUDGET_BAND ) ?? 0
+    sm.setMetric( BUDGET_BAND,            band )
+    sm.setMetric( BUDGET_DELIBERATE_RISE, deliberateRise )
+    sm.setMetric( BUDGET_INTERVAL_FACTOR, intervalFactor )
+
+    const type = budgetEventType( from, band )
+    if( type )
+      instance.simulation.eventBus.publish( { type, source: 'will-manager', payload: { band, from } }, instance.simulation.context, instance.simulation.clock.currentTick )
+  }
+
   private _dispatch( instance: WillInstance, env: InboundEnvelope, deps: InboundApplyDeps ): void {
     switch( env.channel ){
       case 'inbound_message': {
@@ -435,6 +460,10 @@ export class TransportController {
         declareWorld( instance.simulation.stateManager, guardedWorld( instance.config.id, env.world ), {
           left: words => instance.cognition.episodicConsolidator.remember( words ),
         } )
+        break
+
+      case 'budget':
+        this._feelBudget( instance, env )
         break
 
       case 'escalation':

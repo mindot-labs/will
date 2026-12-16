@@ -32,6 +32,7 @@ import type { SimulationEngine, EngineResult, CognitiveEngine } from '#cognition
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel } from '#cognition/generative.model'
+import { BUDGET_BAND, budgetWords } from '#cognition/felt.budget'
 
 export interface InteroceptionConfig {
   /** Metric keys to include in the interoceptive percept */
@@ -76,6 +77,7 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
       'circadian.mood_baseline',
       'attention.usage',
       'cognitive.load',
+      BUDGET_BAND,
     ]
     this._emitDetailEvent = config.emitDetailEvent ?? false
   }
@@ -220,6 +222,9 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
     for( const metric of this._monitoredMetrics ){
       const value = state.metrics.get( metric )
       if( value === undefined ) continue
+      // The felt budget is felt only once it runs low (§7.5, F7): a day well
+      // within its means, or no budget at all, changes nothing here.
+      if( metric === BUDGET_BAND && value < 1 ) continue
 
       const interpretation = this._interpret( metric, value )
       const intensity = this._computeIntensity( metric, value )
@@ -235,6 +240,9 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
    */
   private _interpret( metric: string, value: number ): string {
     switch( metric ){
+      case BUDGET_BAND:
+        return budgetWords( value ) ?? 'within my means'
+
       case 'energy.level':
         return value < 10 ? 'exhausted'
              : value < 30 ? 'tired'
@@ -321,6 +329,9 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
       case 'cognitive.load':
         return value
 
+      case BUDGET_BAND:
+        return value / 3
+
       default:
         return Math.min( 1, Math.abs( value ) )
     }
@@ -374,6 +385,7 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
       'circadian.mood_baseline': 0.10,
       'attention.usage':   0.05,
       'cognitive.load':    0.05,
+      [ BUDGET_BAND ]:     0.15,
     }
 
     let weightedComfort = 0
@@ -400,6 +412,7 @@ export class Interoception implements SimulationEngine, CognitiveEngine {
       case 'circadian.mood_baseline': return value
       case 'attention.usage':    return value > 0.8 ? 0.3 : value < 0.2 ? 0.4 : 0.8
       case 'cognitive.load':     return 1 - value
+      case BUDGET_BAND:          return 1 - value / 3
       default:                   return 0.5
     }
   }

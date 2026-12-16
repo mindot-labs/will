@@ -414,7 +414,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
 
   isFresh( currentTick: Tick ): boolean {
     return this._lastExecutiveOutput !== null
-            && ( currentTick - this._lastExecutiveTick ) < this._executiveInterval
+            && ( currentTick - this._lastExecutiveTick ) < this._gatingState.executiveInterval
   }
 
   // ── Facets ─────────────────────────────────────────────────
@@ -534,7 +534,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
      * person the mind is already talking to).
      */
     key?: string,
-  ): { attention: 'available' | 'full', handle?: ExecutiveFacetHandle } {
+  ): { attention: 'available' | 'full' | 'spent', handle?: ExecutiveFacetHandle } {
     void role
     // Delegate to FacetSupervisor (R5-g-3), passing the current engine
     // attachments. The supervisor owns the registry + attention budget and
@@ -931,7 +931,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       // Once per episode, not once at an exact tick: react() is not guaranteed to
       // be called on every tick, and an `=== threshold` test that the clock steps
       // over never fires at all — a silent warning about a silence.
-      if( !this._mutedWarned && tick - this._mutedSince >= this._executiveInterval * 3 ){
+      if( !this._mutedWarned && tick - this._mutedSince >= this._gatingState.executiveInterval * 3 ){
         this._mutedWarned = true
         logger.warn(
           `[executive] no cycle for ${ tick - this._mutedSince } ticks — a reasoning pass ` +

@@ -632,6 +632,7 @@ Traits seed the PersonaPrior as a *starting disposition*, not a fixed personalit
 | `initialGoals` | — | `[]` | Goals seeded before tick 1. Omit to let the Will derive its own |
 | `executiveInterval` | — | *(cadence preset)* | Ticks between LLM calls (responsive 30 / balanced 60 / economy 90), clamped to `minExecutiveInterval` |
 | `minExecutiveInterval` | — | — | Floor for `executiveInterval` (plan-enforced cadence cap) |
+| `budget` | — | — | A day's budget in dollars, the day UTC's: `{ usdPerDay, spentUsd?, bands? }`. The stem meters each priced call; from 80% spent the Will deliberates less, from 90% it also thinks half as often, and at 100% it makes no call, master or facet, until 00:00 UTC, while its senses go on. The mind is told how spent it is (`budget.band`, 0–3), never how much. `budget.low`, `budget.spent` and `budget.restored` come on the event bus. `spentUsd` is the day's spend so far, so a restart does not refill it |
 | `tickIntervalMs` | — | `1000` | Milliseconds between ticks |
 | `maxTicks` | — | `0` | Stop after N ticks. `0` = run forever |
 | `randomSeed` / `clock` | — | wall-time | Set both for deterministic record-and-replay runs |

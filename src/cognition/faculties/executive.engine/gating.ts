@@ -9,6 +9,7 @@ import {
   BUFFER_MAX_AGE_TICKS,
 } from '#faculties/executive.engine/config'
 import type { CognitiveEvent } from '#cognition/bus'
+import { isSpent } from '#cognition/felt.budget'
 
 /**
  * Something in the world is loud enough to wake a resting mind.
@@ -72,6 +73,17 @@ export function evaluateGating(
     return {
       shouldActivate: false,
       reason: 'hasPendingWork',
+      cleanedBuffer: gs.salienceBuffer
+    }
+
+  // ── Spent for the day (model-gateway §7.5, F6) ────────────
+  // No call until the UTC day turns. Nothing wakes it, not a crisis, not a
+  // voice: what is said is perceived and kept, and the host answers for it.
+  // A call already made finishes (above) and is counted.
+  if( isSpent( state ) )
+    return {
+      shouldActivate: false,
+      reason: 'spent',
       cleanedBuffer: gs.salienceBuffer
     }
 

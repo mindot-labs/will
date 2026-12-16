@@ -39,6 +39,7 @@ import { parseResponse, buildFallbackOutput } from '#faculties/executive.engine/
 import { selectProcess, ideationTemperature, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
 import { proposeCandidates } from '#faculties/executive.engine/deliberate.reasoning'
 import { readEffectiveParams } from '#cognition/persona.prior'
+import { isSpent } from '#cognition/felt.budget'
 import { publishLearned, type SelfAccount } from '#faculties/executive.engine/commands'
 import { callView, fitToBudget, estimateTokens, type CallView } from '#faculties/executive.engine/view'
 import { resolveRecall } from '#faculties/executive.engine/context'
@@ -325,6 +326,14 @@ export class ExecutiveFacet {
    * after the report that started it.
    */
   private _launchReason( report: FacetReport ): void {
+    // Spent for the day (model-gateway §7.5, F6): an open facet does not answer.
+    // What it was told is already perceived and kept; the host answers the
+    // speaker, and the report is not held over to the next day.
+    if( this._currentStateRef && isSpent( this._currentStateRef ) ){
+      logger.info(`[executive.facet] ${this.facetId} is spent for the day — ${report.type} not answered`)
+      return
+    }
+
     this._inflight++
     const run = this._reason( report )
       .catch( err => logger.error(`[executive.facet] ${this.facetId} reasoning error:`, err ) )

@@ -4,6 +4,7 @@
 
 import type { ReadonlySimulationState } from '#core/types'
 import type { ExecutiveEngineConfig } from '#faculties/executive.engine/types'
+import { readEffectiveParams } from '#cognition/persona.prior'
 
 // ── Constants ────────────────────────────────────────────────
 
@@ -21,23 +22,17 @@ export interface ExecutiveRuntimeConfig {
   cooldownTicks: number
 }
 
+/**
+ * The executive's pace this tick: its effective params (base ⊕ prior ⊕ the felt
+ * budget, F5), else the constructor's, else the defaults. Read each tick, so a
+ * band that stretches the interval reaches the gate, `isFresh` and the stall
+ * warning alike.
+ */
 export function readRuntimeConfig(
   state: ReadonlySimulationState,
   base: ExecutiveEngineConfig
 ): ExecutiveRuntimeConfig {
-  const cfg = state.entities.get('engine-config-executive')
-  if( !cfg )
-    return {
-      executiveInterval: base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,
-      cooldownTicks: base.cooldownTicks ?? DEFAULT_COOLDOWN_TICKS
-    }
-
-  const p = cfg.metadata?.params as Record<string, number> | undefined
-  if( !p )
-    return {
-      executiveInterval: base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,
-      cooldownTicks: base.cooldownTicks ?? DEFAULT_COOLDOWN_TICKS
-    }
+  const p = readEffectiveParams( state, 'engine-config-executive')
 
   return {
     executiveInterval: p.executiveInterval ?? base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,

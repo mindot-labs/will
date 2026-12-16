@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A Will feels its budget.** `budget: { usdPerDay, spentUsd? }` gives it a
+  day's dollars, the day UTC's. The stem counts each priced call to the day and
+  sends the band it reaches through its door, on a new `budget` channel, so it
+  is on the replay tape: from 80% the deliberate threshold rises by 0.15; from
+  90% by 0.3 and the executive interval doubles; at 100% no master's or facet's
+  call is made, an open conversation included, until 00:00 UTC. Regulation and
+  the senses go on, and the Will feels it ("running low", "nearly spent",
+  "spent") in interoception and in its prompt, in words and no number. Dollars
+  stay out of state. The bands are options (`budget.bands`); `budget.low`,
+  `budget.spent` and `budget.restored` come on the event bus. The pace is a
+  third term of `readEffectiveParams`, written into neither the base nor the
+  persona prior. The budget's metrics have one writer: an
+  effector's ack that names one is refused.
+- **The executive interval is read where it is set.** `isFresh`, the stall
+  warning and inhibition read the effective interval each tick; they kept the
+  constructor's.
 - **A provider of the host's own works without a key where it needs none.**
   An entry in `llm.providers` with no `apiKey` lost its `wire` and `baseUrl`
   too, so a test-mode or replay Will on such a provider failed every tick with
