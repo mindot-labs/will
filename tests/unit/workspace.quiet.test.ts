@@ -20,6 +20,7 @@ import { AffectiveBlender } from '#faculties/affective.blender'
 import { settlementEntity, settlementId } from '#agency/settlement'
 import { WorkingMemory } from '#faculties/working.memory'
 import { FrustrationEvaluator } from '#faculties/frustration.evaluator'
+import { StressRegulator } from '#faculties/stress.regulator'
 import { EARLY_IGNITION_SALIENCE } from '#faculties/executive.engine/config'
 
 const CTX = {} as unknown as SimulationContext
@@ -246,5 +247,21 @@ describe('a drive\'s goal given up is not taken straight back up (6e)', () => {
     for( let i = 0; i < 5; i++ ) await step( { 'drive.seek_engagement': 0.1, 'emotion.boredom': 0.95 } )
     await step( bored )
     expect( engaged( t ) ).toBe( 1 )               // eased and rose again: taken up anew
+  })
+})
+
+describe('a stress zone transition is said at the transition (6e)', () => {
+  it('a load held in distress publishes the transition once, not every tick', async () => {
+    const sr = new StressRegulator(); const spy = busSpy(); sr.attachBus( spy.bus )
+    let load = 45, high = 0
+    for( let t = 1; t <= 120; t++ ){
+      const r = await sr.react( 1000, t, state( t, { 'stress.load': load, 'deadline.nearest': 60 } ), CTX )
+      load = r.commands!.metrics!.find( ( [ k ] ) => k === 'stress.load' )![1]
+      if( load >= 50 ) high++
+    }
+    const zones = spy.events.filter( e => e.type === 'stress.zone.transition').map( e => e.payload['zone'] )
+    expect( high ).toBeGreaterThan( 20 )
+    expect( zones ).toEqual( [ ...new Set( zones ) ] )            // each zone said once, at its crossing
+    expect( zones.length ).toBeGreaterThan( 0 )
   })
 })

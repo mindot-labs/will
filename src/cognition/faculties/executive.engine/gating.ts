@@ -11,7 +11,6 @@ import {
 } from '#faculties/executive.engine/config'
 import type { CognitiveEvent } from '#cognition/bus'
 import { isSpent } from '#cognition/felt.budget'
-import { IDLE_RESTING } from '#cognition/idle.rest'
 
 /**
  * Something in the world is loud enough to wake a resting mind.
@@ -56,8 +55,6 @@ export interface GatingDependencies {
   hasPendingWork: boolean
   /** A facet's handoff waits for the seat, to be read at its next cycle. */
   hasPendingEscalation?: boolean
-  /** Something is owed beyond an obligation (a goal, an open conversation): it ends an idle rest (S3). */
-  idleOwed?: boolean
 }
 
 export interface SalienceBufferEntry {
@@ -149,11 +146,9 @@ export function evaluateGating(
   if( isResting > 0 || isSleeping > 0 ){
     const
     significantEvent = novelty > 0.8,
-    hasPending = obligationWaits( state, deps ),
-    // An idle rest also ends for a goal or a conversation (S3): it rested because nothing was owed.
-    idleEnds = ( state.metrics.get( IDLE_RESTING ) ?? 0 ) > 0 && deps.idleOwed === true
+    hasPending = obligationWaits( state, deps )
 
-    if( significantEvent || hasPending || idleEnds )
+    if( significantEvent || hasPending )
       return {
         shouldActivate: true,
         reason: `awakened_from_${isSleeping > 0 ? 'sleep' : 'rest'}`,

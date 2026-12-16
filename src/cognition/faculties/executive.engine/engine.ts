@@ -175,8 +175,6 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
   // ── Last output ────────────────────────────────────────────
   private _lastExecutiveOutput: ExecutiveOutputFull | null = null
   private _lastExecutiveTick: number = -100
-  /** What is owed this tick beyond an obligation, read by the gate to end an idle rest (S3). */
-  private _idleOwed: IdleWake | undefined
 
   // ── DeliberationCache (optional fast path) ─────────────────
   private _cache: DeliberationCache | null = null
@@ -751,10 +749,9 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     // the CompletionInbox drain in Phase 2. See .TODO/FACET_REPLAY_DETERMINISM.md.
     this._facetSupervisor.pump( state )
 
-    // Resting when nothing is owed (S3): counted before the gate reads it.
-    const owed = this._owed( state )
-    this._idleOwed = owed === 'an obligation' ? undefined : owed
-    const idle = idleRestStep( state, delta / 1000, owed )
+    // Resting when nothing is owed (S3). Something owed ends an idle rest here; an
+    // obligation also wakes the master at once, through the gate (E2).
+    const idle = idleRestStep( state, delta / 1000, this._owed( state ) )
 
     const result = await super.react( delta, tick, state, context )
 
@@ -948,8 +945,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     const gatingDeps: GatingDependencies = {
       generativeModel: this._generativeModel,
       hasPendingWork: this.hasPendingWork,
-      hasPendingEscalation: this._escalations.size > 0,
-      idleOwed: this._idleOwed !== undefined,
+      hasPendingEscalation: this._escalations.size > 0
     }
 
     const result = evaluateGating( state, tick, gatingDeps, this._gatingState )
