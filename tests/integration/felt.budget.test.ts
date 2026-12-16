@@ -235,17 +235,17 @@ describe('a spent Will', () => {
   })
 
   it('a host\'s ack cannot undo a spent day: the budget has one writer', async () => {
-    const w = await meteredWill('budget-ack', { budget: { usdPerDay: 1 } })
+    const w = await meteredWill('budget-ack', { budget: { usdPerDay: 1 }, energy: { body: { reserves: { battery: 0.5 } } } })
     await w.ticks( 1 )
     w.priced( 1_000_000 ); await w.ticks( 1 )
     expect( w.metric('budget.band') ).toBe( 3 )
 
     w.instance.simulation.stateManager.setEntity( { id: 'agency-intent-ack', type: 'agency.intent', createdAt: 0, updatedAt: 0, metadata: {} } as never )
     w.stem.confirmEffectorExecution('budget-ack', 'agency-intent-ack', {
-      success: true, description: 'done', metrics: { 'budget.band': 0, 'budget.interval_factor': 1, 'world.door': 1 },
+      success: true, description: 'done', metrics: { 'budget.band': 0, 'budget.interval_factor': 1, battery: 0.9 },
     } )
     await w.ticks( 1 )
-    expect( w.metric('world.door') ).toBe( 1 )         // the ack was taken in
+    expect( w.metric('body.battery') ).toBe( 0.9 )     // the ack was taken in
     expect( w.metric('budget.band') ).toBe( 3 )        // but not its budget
     expect( w.metric('budget.interval_factor') ).toBe( 2 )
     expect( w.events.map( e => e.type ) ).toEqual( [ 'budget.spent' ] )

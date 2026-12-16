@@ -30,6 +30,7 @@ const will = await Will.create({
   identity: { prompt: 'I am Sage — a warm, curious companion who helps people think things through.' },
   llm:    live ? 'anthropic' : 'mock',
   tickMs: live ? 400 : 40,
+  energy: { body: 'simulated' },   // a companion that tires and rests
 })
 
 // An ability the Will can choose to enact. Your handler runs with the arguments

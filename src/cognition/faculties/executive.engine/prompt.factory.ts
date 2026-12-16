@@ -56,6 +56,7 @@ import { beingWord, oneLine } from '#cognition/social.identity'
 import { sayAbout, type SignalReferent } from '#senses/about'
 import { listing } from '#cognition/declared.world'
 import { readBudgetBand, budgetWords } from '#cognition/felt.budget'
+import { bodyKind, lowestReserve } from '#cognition/felt.body'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
 /**
@@ -970,10 +971,10 @@ completionType guide:
     const threatLevel   = context.worldState.threatLevel
 
 
-    const energyGuidance = this._buildEnergyGuidance( energy )
+    const energyGuidance = this._buildEnergy( state, energy )
     const stressGuidance = this._buildStressGuidance( stress )
     const sleepGuidance  = this._buildSleepGuidance( sleepPressure )
-    const energyBudget   = this._buildEnergyBudget( energy ) + this._buildDayReserve( state )
+    const dayReserve     = this._buildDayReserve( state )
 
     // Tonic threat line — only when elevated. This keeps a sustained threat in
     // view even once its events have habituated out of the workspace (so
@@ -1023,7 +1024,7 @@ ${temporalLine( timeOfDay, circadian )}
 Cognitive capacity:${capacityNote}
 Epistemic uncertainty: ${( epistemicUncertainty * 100 ).toFixed( 0 )}%${uncertaintyLabel}
 Tick: ${state.tick}
-${energyGuidance}${stressGuidance}${sleepGuidance}${energyBudget}`
+${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}`
 
     const affectBlock =
 `## How I Feel
@@ -1302,17 +1303,29 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
 
   // ── Private builders ───────────────────────────────────────
 
-  private static _buildEnergyGuidance( energy: number ): string {
-    if( energy < 10 )
-      return `\n## ⚠️ CRITICAL: Energy is critically low (${energy.toFixed( 0 )}/100). I must only choose rest, sleep, or wait actions. All cognitively expensive actions are blocked by my body. Focus entirely on recovery. Do not attempt learn, predict, or any action costing more than 0.01 energy.`
+  /**
+   * What is true of the Will's energy, and only that (energy note, E4): its
+   * level, the reserve that sets it, and what restores it. No act carries a
+   * cost figure, for none is charged one. A Will with no body has nothing to
+   * say here.
+   */
+  private static _buildEnergy( state: ReadonlySimulationState, energy: number ): string {
+    const level = `${energy.toFixed( 0 )}/100`
+    const how   = energy < 10 ? 'critically low' : energy < 30 ? 'low' : null
 
-    if( energy < 30 )
-      return `\n## ⚠️ WARNING: Energy is low (${energy.toFixed( 0 )}/100). Prioritize rest or sleep. I may use observe or reflect (briefly) but avoid learn, predict, or any action costing more than 0.02 energy. If I have multiple goals, consider deferring non-urgent ones.`
-
-    if( energy < 50 )
-      return `\n## Note: Energy is moderate (${energy.toFixed( 0 )}/100). I can use most effectors but be mindful of cumulative costs. Do not chain more than 2 non-restorative actions.`
-
-    return ''
+    switch( bodyKind( state ) ){
+      case 'declared': {
+        const lowest = lowestReserve( state )!
+        return `\n## Energy\nMy energy is ${level}${ how ? `, ${how}` : '' }, set by my ${lowest.name} at ${( lowest.level * 100 ).toFixed( 0 )}%. ` +
+          `Resting does not restore it: my ${lowest.name} comes back when it is restored to me. Resting saves my effort meanwhile.`
+      }
+      case 'simulated':
+        return how
+          ? `\n## Energy\nMy energy is ${level}, ${how}. Resting restores it, and sleep restores it faster.`
+          : ''
+      default:
+        return ''
+    }
   }
 
   private static _buildStressGuidance( stress: number ): string {
@@ -1345,28 +1358,6 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     const words = budgetWords( readBudgetBand( state ) )
     if( !words ) return ''
     return `\n## Today's Reserve\nI am ${words} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`
-  }
-
-  private static _buildEnergyBudget( energy: number ): string {
-    const available = Math.max( 0, energy )
-
-    if( energy >= 70 )
-      return `\n## Energy Budget\nI have **${available.toFixed( 0 )} energy** — healthy. Avoid letting it drop below 10 after my actions.`
-
-    return `\n## Energy Budget
-I have **${available.toFixed( 0 )} energy** available. After all actions execute, I will have approximately:
-
-| Action | Remaining energy |
-|--------|-----------------|
-| rest (restores 0.05) | ~${( available + 0.05 ).toFixed( 0 )} |
-| sleep (restores 0.15) | ~${( available + 0.15 ).toFixed( 0 )} |
-| observe (costs 0.01) | ~${( available - 0.01 ).toFixed( 0 )} |
-| reflect (costs 0.03) | ~${( available - 0.03 ).toFixed( 0 )} |
-| meditate (costs 0.02) | ~${( available - 0.02 ).toFixed( 0 )} |
-| learn (costs 0.06) | ~${( available - 0.06 ).toFixed( 0 )} |
-| predict (costs 0.04) | ~${( available - 0.04 ).toFixed( 0 )} |
-
-Rest and sleep RESTORE energy. All other actions CONSUME energy. Do not let energy drop below 10.`
   }
 
   /**

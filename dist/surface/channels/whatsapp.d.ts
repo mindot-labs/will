@@ -1,5 +1,5 @@
-import { dq as Will } from '../../will-CDBru-UC.js';
-import { C as ChannelBridge } from '../../types-Cz7kB1Z9.js';
+import { W as Will } from '../../will-CE3RDeGR.js';
+import { C as ChannelBridge } from '../../types-B6F5lol6.js';
 
 interface WaLikeMessage {
     key: {

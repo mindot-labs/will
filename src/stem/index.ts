@@ -38,6 +38,7 @@ import { OutboxController } from '#stem/tracts/outbox.controller'
 import { TransportController } from '#stem/tracts/transport.controller'
 import { InboundQueue } from '#stem/tracts/inbound.queue'
 import { BudgetMeter, resolveBudget } from '#stem/tracts/budget.meter'
+import { resolveEnergy, refuseReading } from '#stem/tracts/body.door'
 import type { ExternalTransport } from '#stem/tracts/transport'
 import { effectorController } from '#stem/tracts/effector.controller'
 import type { EffectorAck } from '#stem/tracts/effector/types'
@@ -259,6 +260,7 @@ export class WillStem {
       throw new Error(`Will already exists: ${config.id}`)
     if( config.anchoring ) checkAnchoring( config.anchoring )
     if( config.budget ) resolveBudget( config.budget )   // refused before a mind is assembled
+    if( config.energy ) resolveEnergy( config.energy )
 
     const
     { simulation, cognition, outbox, world } = assembleMind( config.id, config )
@@ -422,6 +424,13 @@ export class WillStem {
       cognition.tokenTracker.onRecord( record => meter.spend( Number( record.costUsd ) ) )
       meter.start()
     }
+
+    // The body declared at launch (energy note, E7): its first reading goes
+    // through the door like every later one, so the mind's energy is on the
+    // replay tape from the first tick.
+    const body = config.energy?.body
+    if( body && body !== 'simulated')
+      void this._hostInput( instance, { channel: 'body', correlationId: `body-${instance._hostSeq + 1}`, reserves: { ...body.reserves } } )
 
     sessionLogger.write({
       type:       'session.start',
@@ -847,6 +856,19 @@ export class WillStem {
   describeWorld( id: string, world: WorldDescription ): void {
     const instance = this._get( id )
     void this._hostInput( instance, { channel: 'world', correlationId: `world-${instance._hostSeq + 1}`, world: guardedWorld( id, world ) } )
+  }
+
+  /**
+   * Say how the Will's body stands: a reading of the reserves it declared
+   * (`WillConfig.energy.body.reserves`), each 0 to 1, any of them. Its energy
+   * is the lowest reserve, from the next tick. Throws on a reserve it did not
+   * declare or a level out of range.
+   */
+  reportBody( id: string, reserves: Record<string, number> ): void {
+    const instance = this._get( id )
+    const refused  = refuseReading( instance.config.energy, reserves )
+    if( refused ) throw new Error(`reportBody: ${refused}`)
+    void this._hostInput( instance, { channel: 'body', correlationId: `body-${instance._hostSeq + 1}`, reserves: { ...reserves } } )
   }
 
   /**

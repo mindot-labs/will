@@ -27,12 +27,6 @@ export const BUDGET_DELIBERATE_RISE  = 'budget.deliberate_rise'
 /** By how much the band multiplies the executive's `executiveInterval`. */
 export const BUDGET_INTERVAL_FACTOR  = 'budget.interval_factor'
 
-/**
- * A metric of the felt budget. Only the stem's `budget` channel writes one: a
- * host's ack that names one is refused, or it could undo a spent day (F6).
- */
-export function isBudgetMetric( key: string ): boolean { return key.startsWith('budget.') }
-
 export type BudgetBand = 0 | 1 | 2 | 3
 
 export const SPENT: BudgetBand = 3

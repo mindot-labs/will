@@ -36,6 +36,8 @@ import { AckReconciler } from './ack.reconciler'
 import { guardedWorld } from '../guards/world.guard'
 import { declareWorld } from '#cognition/declared.world'
 import { BUDGET_BAND, BUDGET_DELIBERATE_RISE, BUDGET_INTERVAL_FACTOR, budgetEventType } from '#cognition/felt.budget'
+import { reserveMetric } from '#cognition/felt.body'
+import { refuseReading } from '#stem/tracts/body.door'
 
 /** Collaborators applyInbound() needs to route each inbound channel. */
 export interface InboundApplyDeps {
@@ -393,6 +395,24 @@ export class TransportController {
       instance.simulation.eventBus.publish( { type, source: 'will-manager', payload: { band, from } }, instance.simulation.context, instance.simulation.clock.currentTick )
   }
 
+  /**
+   * A reading of the body (energy note, E7): each declared reserve it names,
+   * into state, where the energy regulator takes the lowest. Checked here as
+   * well as at `reportBody`: a peer may send this channel, and a recorded one
+   * is replayed through it.
+   */
+  private _feelBody( instance: WillInstance, env: Extract<InboundEnvelope, { channel: 'body' }> ): void {
+    const refused = refuseReading( instance.config.energy, env.reserves ?? {} )
+    if( refused ){
+      logger.warn(`[transport] body reading refused: ${refused}`)
+      return
+    }
+
+    const sm = instance.simulation.stateManager
+    for( const [ name, level ] of Object.entries( env.reserves ) )
+      sm.setMetric( reserveMetric( name ), level )
+  }
+
   private _dispatch( instance: WillInstance, env: InboundEnvelope, deps: InboundApplyDeps ): void {
     switch( env.channel ){
       case 'inbound_message': {
@@ -464,6 +484,10 @@ export class TransportController {
 
       case 'budget':
         this._feelBudget( instance, env )
+        break
+
+      case 'body':
+        this._feelBody( instance, env )
         break
 
       case 'escalation':

@@ -325,7 +325,7 @@ A single LLM call (master) every N ticks synthesises all cognitive outputs into 
 | `[INTROSPECTION]` | Bias detection, lessons learned |
 | `[GOALS]` | Create, abandon, reprioritise goals |
 
-The executive fires **early** (bypassing the interval) when physiology is urgent — a sleep crisis, stress overload, energy critical, cognitive drift (goalless), or sustained low valence — so reflection tracks the body, not just the clock.
+The executive fires **early** (bypassing the interval) when physiology is urgent — a sleep crisis, stress overload, cognitive drift (goalless), or sustained low valence — so reflection tracks the body, not just the clock. Low energy is not one of them: a fall into critical is said once, on the bus and to the senses, and wins attention by its salience.
 
 ### Planning as a top-down prior
 
@@ -633,6 +633,7 @@ Traits seed the PersonaPrior as a *starting disposition*, not a fixed personalit
 | `executiveInterval` | — | *(cadence preset)* | Ticks between LLM calls (responsive 30 / balanced 60 / economy 90), clamped to `minExecutiveInterval` |
 | `minExecutiveInterval` | — | — | Floor for `executiveInterval` (plan-enforced cadence cap) |
 | `budget` | — | — | A day's budget in dollars, the day UTC's: `{ usdPerDay, spentUsd?, bands? }`. The stem meters each priced call; from 80% spent the Will deliberates less, from 90% it also thinks half as often, and at 100% it makes no call, master or facet, until 00:00 UTC, while its senses go on. The mind is told how spent it is (`budget.band`, 0–3), never how much. `budget.low`, `budget.spent` and `budget.restored` come on the event bus. `spentUsd` is the day's spend so far, so a restart does not refill it |
+| `energy` | — | — | What the Will's energy is: `{ body?, collapse? }`. `body: { reserves: { battery: 0.8 } }` declares the reserves of a machine body, each a level from 0 to 1; energy is 100 × the lowest, and moves only when the host reports one (`will.body({ battery: 0.6 })`, through the stem's door, on the replay tape). Resting saves its effort, but does not restore it. An effector's ack may name only a declared reserve. `body: 'simulated'` keeps the old countdown, which rest and sleep refill, and `collapse` (`true` by default, `false`, or `{ minGapSeconds }`) says whether it may collapse into forced rest. With no body declared, energy holds at full. |
 | `tickIntervalMs` | — | `1000` | Milliseconds between ticks |
 | `maxTicks` | — | `0` | Stop after N ticks. `0` = run forever |
 | `randomSeed` / `clock` | — | wall-time | Set both for deterministic record-and-replay runs |

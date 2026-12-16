@@ -31,9 +31,29 @@ function hasPendingInstructions( state: ReadonlySimulationState ): boolean {
   return false
 }
 
+/** Someone spoke to the Will itself: a social percept directed at it. */
+function hasMessageForSelf( state: ReadonlySimulationState ): boolean {
+  for( const entity of state.entities.values() )
+    if( entity.type === 'percept.social' && entity.metadata?.directedAtSelf === true ) return true
+
+  return false
+}
+
+/**
+ * An obligation waits (energy note, E2): a pending instruction, a message
+ * addressed to the Will, or one a facet handed up to the seat. Any of them
+ * wakes a resting mind, a forced rest included: a company does not accept
+ * "it ignored my instruction because it was unconscious".
+ */
+function obligationWaits( state: ReadonlySimulationState, deps: GatingDependencies ): boolean {
+  return deps.hasPendingEscalation === true || hasPendingInstructions( state ) || hasMessageForSelf( state )
+}
+
 export interface GatingDependencies {
   generativeModel: GenerativeModel
   hasPendingWork: boolean
+  /** A facet's handoff waits for the seat, to be read at its next cycle. */
+  hasPendingEscalation?: boolean
 }
 
 export interface SalienceBufferEntry {
@@ -114,19 +134,19 @@ export function evaluateGating(
   const totalSalience   = cleanedBuffer.reduce( ( s, e ) => s + ( e.event.salience ?? 0 ), 0 )
   const salienceCharged = totalSalience >= BUFFER_SALIENCE_TRIGGER
 
-  // ── Forced shutdown (energy < 1) ──────────────────────────
+  // ── Forced rest (a simulated body's collapse) ─────────────
+  // Yields to an obligation, as a chosen rest does (E2). The collapse is still
+  // recorded: the body's forced rest goes on, the master answers.
   if( isForcedRest > 0 )
-    return {
-      shouldActivate: false,
-      reason: 'forced_rest',
-      cleanedBuffer
-    }
+    return obligationWaits( state, deps )
+      ? { shouldActivate: true,  reason: 'awakened_from_forced_rest', cleanedBuffer }
+      : { shouldActivate: false, reason: 'forced_rest',               cleanedBuffer }
 
-  // ── Voluntary rest/sleep — wake on high novelty or pending instructions ─
+  // ── Voluntary rest/sleep — wake on high novelty or an obligation ─
   if( isResting > 0 || isSleeping > 0 ){
     const
     significantEvent = novelty > 0.8,
-    hasPending = hasPendingInstructions( state )
+    hasPending = obligationWaits( state, deps )
 
     if( significantEvent || hasPending )
       return {
@@ -154,9 +174,10 @@ export function evaluateGating(
   
   if( stressLoad > 75 )
     return { shouldActivate: true, reason: 'stress_overload', cleanedBuffer }
-  
-  if( energy < 15 )
-    return { shouldActivate: true, reason: 'energy_critical', cleanedBuffer }
+
+  // Low energy bypasses nothing (E5): a body crossing into critical says so
+  // once, by its salience, which the workspace above already weighs. A bypass
+  // here thought more often the weaker the body.
 
   // ── Normal interval scheduling ────────────────────────────
   if( tick - gs.lastExecutiveTick >= gs.executiveInterval ){

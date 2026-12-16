@@ -6907,6 +6907,35 @@ var GenerativeModel = class {
   }
 };
 
+// src/cognition/felt.body.ts
+var RESERVE_PREFIX = "body.";
+var REST_REMAINING = "state.rest_remaining";
+var SINCE_COLLAPSE = "energy.since_collapse";
+var DEFAULT_REST_SECONDS = 600;
+var DEFAULT_SLEEP_SECONDS = 900;
+var reserveMetric = (name) => `${RESERVE_PREFIX}${name}`;
+function readReserves(state) {
+  const out = [];
+  for (const [key, value] of state.metrics ?? [])
+    if (key.startsWith(RESERVE_PREFIX)) out.push([key.slice(RESERVE_PREFIX.length), value]);
+  return out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+}
+function lowestReserve(state) {
+  let lowest = null;
+  for (const [name, level] of readReserves(state))
+    if (!lowest || level < lowest.level) lowest = { name, level };
+  return lowest;
+}
+function restNeed(state) {
+  const params = state.entities?.get("engine-config-energy")?.metadata?.params, low = params?.lowEnergyThreshold ?? 30, critical = params?.criticalEnergyThreshold ?? 10, energy = state.metrics?.get("energy.level") ?? 100;
+  return Math.max(0, Math.min(1, (low - energy) / (low - critical)));
+}
+function bodyKind(state, simulatedUnseeded = false) {
+  if (readReserves(state).length > 0) return "declared";
+  const simulated = state.entities?.get("engine-config-energy")?.metadata?.params?.simulated;
+  return (simulated === void 0 ? simulatedUnseeded : simulated === 1) ? "simulated" : "none";
+}
+
 // src/cognition/faculties/energy.regulator.ts
 var LOAD_DECAY_GAIN = 0.5;
 var EFFORT_DECAY_GAIN = 1;
@@ -6920,6 +6949,9 @@ var EnergyRegulator = class {
   _criticalThreshold;
   _collapseThreshold;
   _recoveryThreshold;
+  _simulated;
+  _collapse;
+  _collapseMinGap;
   _bus = null;
   _model = new GenerativeModel();
   constructor(config = {}) {
@@ -6931,6 +6963,9 @@ var EnergyRegulator = class {
     this._criticalThreshold = config.criticalEnergyThreshold ?? 10;
     this._collapseThreshold = config.collapseThreshold ?? 1;
     this._recoveryThreshold = config.recoveryThreshold ?? 15;
+    this._simulated = config.simulated ?? false;
+    this._collapse = config.collapse ?? true;
+    this._collapseMinGap = config.collapseMinGapSeconds ?? 0;
   }
   attachBus(bus) {
     this._bus = bus;
@@ -6958,77 +6993,31 @@ var EnergyRegulator = class {
   }
   async react(delta, tick, state, context) {
     this._readConfigFromState(state);
-    const currentEnergy = state.metrics.get("energy.level") ?? this._maxEnergy, isResting = state.metrics.get("state.resting") ?? 0, isSleeping = state.metrics.get("state.sleeping") ?? 0, isForcedRest = state.metrics.get("state.forced_rest") ?? 0, cognitiveLoad = state.metrics.get("attention.usage") ?? 0, effort = state.metrics.get("attention.effort") ?? EFFORT_BASELINE, events = [], commands = { metrics: [] };
-    const activityMultiplier = Math.max(
-      0.5,
-      1 + cognitiveLoad * LOAD_DECAY_GAIN + (effort - EFFORT_BASELINE) * EFFORT_DECAY_GAIN
-    );
+    const seconds = delta / 1e3, kind = bodyKind(state, this._simulated), currentEnergy = state.metrics.get("energy.level") ?? this._maxEnergy, isForcedRest = state.metrics.get("state.forced_rest") ?? 0, restLeft = state.metrics.get(REST_REMAINING) ?? 0, events = [], commands = { metrics: [] };
+    if (restLeft > 0) {
+      const left = Math.max(0, restLeft - seconds);
+      commands.metrics.push([REST_REMAINING, left]);
+      if (left === 0)
+        commands.metrics.push(["state.sleeping", 0], ["state.resting", 0]);
+    }
     let newEnergy;
-    if (isForcedRest > 0 || currentEnergy < this._collapseThreshold) {
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * 1.5 * (delta / 1e3)
-      );
-      commands.metrics.push(["state.forced_rest", 1]);
-      commands.metrics.push(["state.resting", 1]);
-      if (newEnergy >= this._recoveryThreshold) {
+    if (kind === "simulated")
+      newEnergy = this._simulate(seconds, tick, state, currentEnergy, isForcedRest, events, commands);
+    else {
+      const lowest = lowestReserve(state);
+      newEnergy = lowest ? this._maxEnergy * Math.max(0, Math.min(1, lowest.level)) : this._maxEnergy;
+      if (isForcedRest > 0) {
         commands.metrics.push(["state.forced_rest", 0]);
         commands.metrics.push(["state.resting", 0]);
-        events.push({
-          type: "energy.consciousness_regained",
-          source: this.name,
-          payload: { energy: newEnergy, recoveryThreshold: this._recoveryThreshold }
-        });
       }
-      if (tick % 100 === 0) {
-        logger.info(`[energy] forced recovery \u2014 unconscious (energy=${newEnergy.toFixed(0)}, target=${this._recoveryThreshold})`);
-      }
-    } else if (isSleeping > 0) {
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * 2 * (delta / 1e3)
-      );
-      if (currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8)
-        events.push({
-          type: "energy.replenished",
-          source: this.name,
-          payload: { previous: currentEnergy, current: newEnergy }
-        });
-    } else if (isResting > 0) {
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * (delta / 1e3)
-      );
-      if (currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8)
-        events.push({
-          type: "energy.replenished",
-          source: this.name,
-          payload: { previous: currentEnergy, current: newEnergy }
-        });
-    } else {
-      const decay = this._baseDecayRate * activityMultiplier * (delta / 1e3);
-      const passiveRecovery = currentEnergy <= this._criticalThreshold ? this._baseDecayRate * 0.5 * (delta / 1e3) : 0;
-      newEnergy = Math.max(0, currentEnergy - decay + passiveRecovery);
-      if (currentEnergy > this._collapseThreshold && newEnergy <= this._collapseThreshold) {
-        events.push({
-          type: "energy.system_collapse",
-          source: this.name,
-          payload: {
-            energy: newEnergy,
-            reason: "Energy depleted below critical threshold. Body forcing recovery.",
-            collapseThreshold: this._collapseThreshold
-          }
-        });
-        commands.metrics.push(["state.forced_rest", 1]);
-        commands.metrics.push(["state.resting", 1]);
-      }
-      if (currentEnergy > this._criticalThreshold && newEnergy <= this._criticalThreshold)
-        events.push({
-          type: "energy.critical",
-          source: this.name,
-          payload: { level: newEnergy, threshold: this._criticalThreshold }
-        });
     }
+    const crossedIntoCritical = currentEnergy > this._criticalThreshold && newEnergy <= this._criticalThreshold;
+    if (crossedIntoCritical)
+      events.push({
+        type: "energy.critical",
+        source: this.name,
+        payload: { level: newEnergy, threshold: this._criticalThreshold }
+      });
     newEnergy = Math.max(0, Math.min(this._maxEnergy, newEnergy));
     commands.metrics.push(["energy.level", newEnergy]);
     const energyRatio = newEnergy / this._maxEnergy, intensity = 1 - energyRatio, urgency = newEnergy <= this._criticalThreshold ? 1 : newEnergy <= this._lowThreshold ? (this._lowThreshold - newEnergy) / (this._lowThreshold - this._criticalThreshold) : 0;
@@ -7061,7 +7050,7 @@ var EnergyRegulator = class {
       });
     }
     const _bus = this._bus;
-    if (_bus && newEnergy < 20)
+    if (_bus && crossedIntoCritical)
       _bus.publish({ type: "energy.level.critical", version: 1, sourceEngine: this.name, salience: Math.max(0.8, this._model.observe("energy.critical", 1 - newEnergy / 100).salience), payload: { level: newEnergy } });
     if (_bus) {
       const zoneCode = newEnergy < this._criticalThreshold ? 0 : newEnergy < this._lowThreshold ? 1 : 2;
@@ -7070,6 +7059,79 @@ var EnergyRegulator = class {
         _bus.publish({ type: "energy.state.changed", version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { level: newEnergy, zoneCode, stressLoad: state.metrics.get("stress.load") ?? 0, interoceptionComfort: state.metrics.get("interoception.comfort") ?? 0.5 } });
     }
     return { events: events.length > 0 ? events : void 0, commands };
+  }
+  // ── The simulated body ──────────────────────────────────
+  /**
+   * The countdown a host chose (`body: 'simulated'`): being awake drains,
+   * rest and sleep refill, and at the collapse threshold the body forces a
+   * rest, as the collapse policy allows (E3). Returns the new energy; pushes
+   * what it changes onto `events` and `commands`.
+   */
+  _simulate(seconds, tick, state, currentEnergy, isForcedRest, events, commands) {
+    const isResting = state.metrics.get("state.resting") ?? 0, isSleeping = state.metrics.get("state.sleeping") ?? 0, sinceCollapse = state.metrics.get(SINCE_COLLAPSE), mayCollapse = this._mayCollapse(sinceCollapse), cognitiveLoad = state.metrics.get("attention.usage") ?? 0, effort = state.metrics.get("attention.effort") ?? EFFORT_BASELINE;
+    if (sinceCollapse !== void 0) commands.metrics.push([SINCE_COLLAPSE, sinceCollapse + seconds]);
+    const activityMultiplier = Math.max(
+      0.5,
+      1 + cognitiveLoad * LOAD_DECAY_GAIN + (effort - EFFORT_BASELINE) * EFFORT_DECAY_GAIN
+    );
+    let newEnergy;
+    if (isForcedRest > 0 || mayCollapse && currentEnergy < this._collapseThreshold) {
+      newEnergy = Math.min(
+        this._maxEnergy,
+        currentEnergy + this._restReplenishRate * 1.5 * seconds
+      );
+      commands.metrics.push(["state.forced_rest", 1]);
+      commands.metrics.push(["state.resting", 1]);
+      if (newEnergy >= this._recoveryThreshold) {
+        commands.metrics.push(["state.forced_rest", 0]);
+        commands.metrics.push(["state.resting", 0]);
+        events.push({
+          type: "energy.consciousness_regained",
+          source: this.name,
+          payload: { energy: newEnergy, recoveryThreshold: this._recoveryThreshold }
+        });
+      }
+      if (tick % 100 === 0) {
+        logger.info(`[energy] forced rest (energy=${newEnergy.toFixed(0)}, until ${this._recoveryThreshold})`);
+      }
+    } else if (isSleeping > 0 || isResting > 0) {
+      newEnergy = Math.min(
+        this._maxEnergy,
+        currentEnergy + this._restReplenishRate * (isSleeping > 0 ? 2 : 1) * seconds
+      );
+      if (currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8)
+        events.push({
+          type: "energy.replenished",
+          source: this.name,
+          payload: { previous: currentEnergy, current: newEnergy }
+        });
+    } else {
+      const decay = this._baseDecayRate * activityMultiplier * seconds;
+      const passiveRecovery = currentEnergy <= this._criticalThreshold ? this._baseDecayRate * 0.5 * seconds : 0;
+      newEnergy = Math.max(0, currentEnergy - decay + passiveRecovery);
+      if (!mayCollapse)
+        newEnergy = Math.max(newEnergy, Math.min(currentEnergy, this._criticalThreshold));
+      else if (currentEnergy > this._collapseThreshold && newEnergy <= this._collapseThreshold) {
+        events.push({
+          type: "energy.system_collapse",
+          source: this.name,
+          payload: {
+            energy: newEnergy,
+            reason: "Energy depleted below critical threshold. Body forcing recovery.",
+            collapseThreshold: this._collapseThreshold
+          }
+        });
+        commands.metrics.push(["state.forced_rest", 1]);
+        commands.metrics.push(["state.resting", 1]);
+        commands.metrics.push([SINCE_COLLAPSE, 0]);
+      }
+    }
+    return newEnergy;
+  }
+  /** Whether the collapse policy lets the body collapse now (E3). */
+  _mayCollapse(sinceCollapse) {
+    if (!this._collapse) return false;
+    return this._collapseMinGap <= 0 || sinceCollapse === void 0 || sinceCollapse >= this._collapseMinGap;
   }
   // ── Config hot-reload ────────────────────────────────────
   _readConfigFromState(state) {
@@ -7083,6 +7145,8 @@ var EnergyRegulator = class {
     if (p.criticalEnergyThreshold != null) this._criticalThreshold = p.criticalEnergyThreshold;
     if (p.collapseThreshold != null) this._collapseThreshold = p.collapseThreshold;
     if (p.recoveryThreshold != null) this._recoveryThreshold = p.recoveryThreshold;
+    if (p.collapse != null) this._collapse = p.collapse === 1;
+    if (p.collapseMinGapSeconds != null) this._collapseMinGap = p.collapseMinGapSeconds;
   }
 };
 
@@ -7244,9 +7308,6 @@ var ACP_SELF_PRECISION = 0.35;
 var BUDGET_BAND = "budget.band";
 var BUDGET_DELIBERATE_RISE = "budget.deliberate_rise";
 var BUDGET_INTERVAL_FACTOR = "budget.interval_factor";
-function isBudgetMetric(key) {
-  return key.startsWith("budget.");
-}
 var SPENT = 3;
 function readBudgetBand(state) {
   return state.metrics?.get(BUDGET_BAND) ?? 0;
@@ -16799,10 +16860,10 @@ ${continuity}` : "";
     const circadian = context.worldState.circadianPhase;
     const timeOfDay = context.worldState.timeOfDay;
     const threatLevel = context.worldState.threatLevel;
-    const energyGuidance = this._buildEnergyGuidance(energy);
+    const energyGuidance = this._buildEnergy(state, energy);
     const stressGuidance = this._buildStressGuidance(stress);
     const sleepGuidance = this._buildSleepGuidance(sleepPressure);
-    const energyBudget = this._buildEnergyBudget(energy) + this._buildDayReserve(state);
+    const dayReserve = this._buildDayReserve(state);
     const threatLine = threatLevel > 0.4 ? `
 Threat level: ${threatLevel.toFixed(2)}/1 \u2014 sustained; stay aware even if it now feels familiar` : "";
     const capacityNote = qualityModulation < 0.5 ? ` ${(qualityModulation * 100).toFixed(0)}% \u2014 degraded, be conservative and prioritize essential outputs` : ` ${(qualityModulation * 100).toFixed(0)}%`;
@@ -16832,7 +16893,7 @@ ${temporalLine(timeOfDay, circadian)}
 Cognitive capacity:${capacityNote}
 Epistemic uncertainty: ${(epistemicUncertainty * 100).toFixed(0)}%${uncertaintyLabel}
 Tick: ${state.tick}
-${energyGuidance}${stressGuidance}${sleepGuidance}${energyBudget}`;
+${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}`;
     const affectBlock = `## How I Feel
 Dominant emotion: ${context.affect.dominantEmotion}
 Valence: ${context.affect.valence.toFixed(2)} (${context.affect.valence > 0 ? "positive" : "negative"})
@@ -16995,17 +17056,29 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     return Math.round((1 - certainty) * 100) / 100;
   }
   // ── Private builders ───────────────────────────────────────
-  static _buildEnergyGuidance(energy) {
-    if (energy < 10)
-      return `
-## \u26A0\uFE0F CRITICAL: Energy is critically low (${energy.toFixed(0)}/100). I must only choose rest, sleep, or wait actions. All cognitively expensive actions are blocked by my body. Focus entirely on recovery. Do not attempt learn, predict, or any action costing more than 0.01 energy.`;
-    if (energy < 30)
-      return `
-## \u26A0\uFE0F WARNING: Energy is low (${energy.toFixed(0)}/100). Prioritize rest or sleep. I may use observe or reflect (briefly) but avoid learn, predict, or any action costing more than 0.02 energy. If I have multiple goals, consider deferring non-urgent ones.`;
-    if (energy < 50)
-      return `
-## Note: Energy is moderate (${energy.toFixed(0)}/100). I can use most effectors but be mindful of cumulative costs. Do not chain more than 2 non-restorative actions.`;
-    return "";
+  /**
+   * What is true of the Will's energy, and only that (energy note, E4): its
+   * level, the reserve that sets it, and what restores it. No act carries a
+   * cost figure, for none is charged one. A Will with no body has nothing to
+   * say here.
+   */
+  static _buildEnergy(state, energy) {
+    const level = `${energy.toFixed(0)}/100`;
+    const how = energy < 10 ? "critically low" : energy < 30 ? "low" : null;
+    switch (bodyKind(state)) {
+      case "declared": {
+        const lowest = lowestReserve(state);
+        return `
+## Energy
+My energy is ${level}${how ? `, ${how}` : ""}, set by my ${lowest.name} at ${(lowest.level * 100).toFixed(0)}%. Resting does not restore it: my ${lowest.name} comes back when it is restored to me. Resting saves my effort meanwhile.`;
+      }
+      case "simulated":
+        return how ? `
+## Energy
+My energy is ${level}, ${how}. Resting restores it, and sleep restores it faster.` : "";
+      default:
+        return "";
+    }
   }
   static _buildStressGuidance(stress) {
     if (stress > 80)
@@ -17037,28 +17110,6 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     return `
 ## Today's Reserve
 I am ${words3} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`;
-  }
-  static _buildEnergyBudget(energy) {
-    const available = Math.max(0, energy);
-    if (energy >= 70)
-      return `
-## Energy Budget
-I have **${available.toFixed(0)} energy** \u2014 healthy. Avoid letting it drop below 10 after my actions.`;
-    return `
-## Energy Budget
-I have **${available.toFixed(0)} energy** available. After all actions execute, I will have approximately:
-
-| Action | Remaining energy |
-|--------|-----------------|
-| rest (restores 0.05) | ~${(available + 0.05).toFixed(0)} |
-| sleep (restores 0.15) | ~${(available + 0.15).toFixed(0)} |
-| observe (costs 0.01) | ~${(available - 0.01).toFixed(0)} |
-| reflect (costs 0.03) | ~${(available - 0.03).toFixed(0)} |
-| meditate (costs 0.02) | ~${(available - 0.02).toFixed(0)} |
-| learn (costs 0.06) | ~${(available - 0.06).toFixed(0)} |
-| predict (costs 0.04) | ~${(available - 0.04).toFixed(0)} |
-
-Rest and sleep RESTORE energy. All other actions CONSUME energy. Do not let energy drop below 10.`;
   }
   /**
    * Build the incoming messages block.
@@ -17300,6 +17351,14 @@ function hasPendingInstructions(state) {
     }
   return false;
 }
+function hasMessageForSelf(state) {
+  for (const entity of state.entities.values())
+    if (entity.type === "percept.social" && entity.metadata?.directedAtSelf === true) return true;
+  return false;
+}
+function obligationWaits(state, deps) {
+  return deps.hasPendingEscalation === true || hasPendingInstructions(state) || hasMessageForSelf(state);
+}
 function evaluateGating(state, tick, deps, gs) {
   if (deps.hasPendingWork)
     return {
@@ -17331,13 +17390,9 @@ function evaluateGating(state, tick, deps, gs) {
   const totalSalience = cleanedBuffer.reduce((s, e) => s + (e.event.salience ?? 0), 0);
   const salienceCharged = totalSalience >= BUFFER_SALIENCE_TRIGGER;
   if (isForcedRest > 0)
-    return {
-      shouldActivate: false,
-      reason: "forced_rest",
-      cleanedBuffer
-    };
+    return obligationWaits(state, deps) ? { shouldActivate: true, reason: "awakened_from_forced_rest", cleanedBuffer } : { shouldActivate: false, reason: "forced_rest", cleanedBuffer };
   if (isResting > 0 || isSleeping > 0) {
-    const significantEvent = novelty2 > 0.8, hasPending = hasPendingInstructions(state);
+    const significantEvent = novelty2 > 0.8, hasPending = obligationWaits(state, deps);
     if (significantEvent || hasPending)
       return {
         shouldActivate: true,
@@ -17358,8 +17413,6 @@ function evaluateGating(state, tick, deps, gs) {
     return { shouldActivate: true, reason: "sleep_pressure_critical", cleanedBuffer };
   if (stressLoad > 75)
     return { shouldActivate: true, reason: "stress_overload", cleanedBuffer };
-  if (energy < 15)
-    return { shouldActivate: true, reason: "energy_critical", cleanedBuffer };
   if (tick - gs.lastExecutiveTick >= gs.executiveInterval) {
     const energyErr = deps.generativeModel.observe("energy.level", energy);
     const stressErr = deps.generativeModel.observe("stress.load", stressLoad);
@@ -19079,7 +19132,8 @@ var ExecutiveEngine = class extends AsyncEngine {
     }
     const gatingDeps = {
       generativeModel: this._generativeModel,
-      hasPendingWork: this.hasPendingWork
+      hasPendingWork: this.hasPendingWork,
+      hasPendingEscalation: this._escalations.size > 0
     };
     const result = evaluateGating(state, tick, gatingDeps, this._gatingState);
     updateGatingState(this._gatingState, state, tick, result.shouldActivate, result.cleanedBuffer);
@@ -26896,6 +26950,7 @@ function clamp018(n) {
 }
 
 // src/cognition/agency/execution.primitives.ts
+var MAX_REST_SECONDS = 8 * 3600;
 var COMM_SCHEMAS = /* @__PURE__ */ new Set(["reach-out", "talk", "text", "broadcast", "gesture"]);
 function modeOf(schema) {
   if (schema.tags?.includes("external")) return "external";
@@ -26925,12 +26980,25 @@ function enact(ctx) {
   return syncStance(ctx);
 }
 function syncStance(ctx) {
-  const { schema, energy, stress } = ctx;
+  const { schema, parameters, energy, stress } = ctx;
   const e01 = clamp019(energy / 100);
   const s01 = clamp019(stress / 100);
   switch (schema.id) {
-    case "rest":
-      return sync(0.5 + (1 - e01) * 0.4, 0.15, "I let myself recover; the pressure eases a little.");
+    case "rest": {
+      const sleeping = ctx.sleepGoal === true;
+      const named = parameters["seconds"];
+      const seconds = typeof named === "number" && named > 0 ? Math.min(MAX_REST_SECONDS, named) : sleeping ? DEFAULT_SLEEP_SECONDS : Math.round(DEFAULT_REST_SECONDS * (ctx.restNeed ?? 0));
+      if (seconds <= 0)
+        return sync(0.5, 0.05, "I pause a moment. Nothing in me asks for rest.");
+      return {
+        ...sync(
+          0.5 + (1 - e01) * 0.4,
+          0.15,
+          sleeping ? `I sleep, for ${Math.round(seconds / 60)} minutes.` : `I rest, for ${Math.round(seconds / 60)} minutes.`
+        ),
+        metricDeltas: [[sleeping ? "state.sleeping" : "state.resting", 1], [REST_REMAINING, seconds]]
+      };
+    }
     case "withdraw":
       return sync(0.5 + s01 * 0.3, 0.05 + s01 * 0.1, "I pull back from the press of things; the world quietens.");
     case "reflect":
@@ -27476,7 +27544,7 @@ var MotorSchemaExecutor = class {
         outcomeQuality: 0,
         valence: -0.05,
         description: `"${intent.schema}" needs ${missing.join(", ")} \u2014 I reached for it without ${missing.length > 1 ? "them" : "it"}.`
-      } : schema ? enact({ schema, parameters: intent.parameters, targetEntityId: intent.targetEntityId, energy, stress }) : {
+      } : schema ? enact({ schema, parameters: intent.parameters, targetEntityId: intent.targetEntityId, energy, stress, sleepGoal: hasSleepGoal(state) && bodyKind(state) === "simulated", restNeed: restNeed(state) }) : {
         mode: "external",
         success: true,
         outcomeQuality: 0.5,
@@ -27942,6 +28010,11 @@ function outcomeEntity(tick, intent, enaction, predicted) {
     }
   };
 }
+function hasSleepGoal(state) {
+  for (const e of state.entities.values())
+    if (e.type === "goal" && e.metadata?.["status"] === "active" && Array.isArray(e.metadata?.["tags"]) && e.metadata["tags"].includes("sleep")) return true;
+  return false;
+}
 function readIntent(id, m) {
   const meta3 = m ?? {};
   return {
@@ -28353,6 +28426,48 @@ function clamp0111(n) {
   return n < 0 ? 0 : n > 1 ? 1 : n;
 }
 
+// src/stem/tracts/body.door.ts
+var RESERVE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+function declaredReserves(energy) {
+  const body = energy?.body;
+  return new Set(body && body !== "simulated" ? Object.keys(body.reserves) : []);
+}
+function refuseReading(energy, reserves) {
+  const declared = declaredReserves(energy);
+  for (const [name, level] of Object.entries(reserves)) {
+    if (!declared.has(name))
+      return `"${name}" is not a reserve this Will declared`;
+    if (typeof level !== "number" || !(level >= 0 && level <= 1))
+      return `reserve "${name}" must be a level from 0 to 1, not ${String(level)}`;
+  }
+  return null;
+}
+function resolveEnergy(energy) {
+  const { body, collapse } = energy;
+  if (body !== void 0 && body !== "simulated") {
+    const names2 = Object.keys(body?.reserves ?? {});
+    if (names2.length === 0)
+      throw new Error("energy.body.reserves must declare at least one reserve");
+    const bad = names2.find((n) => !RESERVE_NAME.test(n));
+    if (bad !== void 0)
+      throw new Error(`energy.body.reserves: "${bad}" is not a reserve name (a letter, then letters, digits, _ or -)`);
+    const refused = refuseReading(energy, body.reserves);
+    if (refused) throw new Error(`energy.body.reserves: ${refused}`);
+  }
+  if (collapse !== void 0 && collapse !== false && body !== "simulated")
+    throw new Error("energy.collapse applies to a simulated body only: no other body collapses of itself");
+  if (typeof collapse === "object" && !(Number.isFinite(collapse.minGapSeconds) && collapse.minGapSeconds > 0))
+    throw new Error(`energy.collapse.minGapSeconds must be a positive number of seconds, not ${collapse.minGapSeconds}`);
+}
+function energyParams(energy) {
+  const collapse = energy?.collapse;
+  return {
+    simulated: energy?.body === "simulated" ? 1 : 0,
+    collapse: collapse === false ? 0 : 1,
+    collapseMinGapSeconds: typeof collapse === "object" ? collapse.minGapSeconds : 0
+  };
+}
+
 // src/cognition/config.mirror.entities.ts
 function buildEngineConfigEntities(config, executiveInterval) {
   const selfBelonging = parseFloat(process.env.WILL_SELF_BELONGING ?? "0.35");
@@ -28382,7 +28497,9 @@ function buildEngineConfigEntities(config, executiveInterval) {
         lowEnergyThreshold: 30,
         criticalEnergyThreshold: 10,
         collapseThreshold: 1,
-        recoveryThreshold: 15
+        recoveryThreshold: 15,
+        // The body the host declared (E7) and a simulated one's collapse policy (E3).
+        ...energyParams(config.energy)
       }
     },
     {
@@ -31676,6 +31793,22 @@ var TransportController = class {
     if (type)
       instance.simulation.eventBus.publish({ type, source: "will-manager", payload: { band, from } }, instance.simulation.context, instance.simulation.clock.currentTick);
   }
+  /**
+   * A reading of the body (energy note, E7): each declared reserve it names,
+   * into state, where the energy regulator takes the lowest. Checked here as
+   * well as at `reportBody`: a peer may send this channel, and a recorded one
+   * is replayed through it.
+   */
+  _feelBody(instance, env) {
+    const refused = refuseReading(instance.config.energy, env.reserves ?? {});
+    if (refused) {
+      logger.warn(`[transport] body reading refused: ${refused}`);
+      return;
+    }
+    const sm = instance.simulation.stateManager;
+    for (const [name, level] of Object.entries(env.reserves))
+      sm.setMetric(reserveMetric(name), level);
+  }
   _dispatch(instance, env, deps) {
     switch (env.channel) {
       case "inbound_message": {
@@ -31717,6 +31850,9 @@ var TransportController = class {
         break;
       case "budget":
         this._feelBudget(instance, env);
+        break;
+      case "body":
+        this._feelBody(instance, env);
         break;
       case "escalation":
         deps.effector.resolveEscalation(instance, env.intentId, env.approved, env.finality);
@@ -32454,15 +32590,16 @@ var effectorController = class {
         data: result.observation,
         ...result.about ? { about: result.about } : {}
       });
-    if (result.metrics)
+    if (result.metrics) {
+      const declared = declaredReserves(instance.config.energy);
       for (const [k, v] of Object.entries(result.metrics)) {
-        if (isBudgetMetric(k))
-          logger.warn(`[effector] confirmExecution: refused "${k}" from host ack (${schema}) \u2014 the budget is the stem's to say`);
-        else if (typeof v === "number" && Number.isFinite(v))
-          instance.simulation.stateManager.setMetric(k, v);
+        const refused = declared.has(k) ? refuseReading(instance.config.energy, { [k]: v }) : "an ack may move only a reserve this Will declared";
+        if (refused)
+          logger.warn(`[effector] confirmExecution: refused "${k}"=${String(v)} from host ack (${schema}) \u2014 ${refused}`);
         else
-          logger.warn(`[effector] confirmExecution: dropped non-finite metric "${k}"=${String(v)} from host ack (${schema})`);
+          instance.simulation.stateManager.setMetric(reserveMetric(k), v);
       }
+    }
     instance.sessionLogger?.write({
       type: "effector.acked",
       tick,
@@ -33009,6 +33146,7 @@ var WillStem = class {
       throw new Error(`Will already exists: ${config.id}`);
     if (config.anchoring) checkAnchoring(config.anchoring);
     if (config.budget) resolveBudget(config.budget);
+    if (config.energy) resolveEnergy(config.energy);
     const { simulation, cognition, outbox, world } = assembleMind(config.id, config);
     if (opts.steps) simulation.clock.setStepSource(opts.steps);
     let restored = null;
@@ -33105,6 +33243,9 @@ var WillStem = class {
       cognition.tokenTracker.onRecord((record) => meter.spend(Number(record.costUsd)));
       meter.start();
     }
+    const body = config.energy?.body;
+    if (body && body !== "simulated")
+      void this._hostInput(instance, { channel: "body", correlationId: `body-${instance._hostSeq + 1}`, reserves: { ...body.reserves } });
     sessionLogger.write({
       type: "session.start",
       willId: config.id,
@@ -33417,6 +33558,18 @@ var WillStem = class {
   describeWorld(id, world) {
     const instance = this._get(id);
     void this._hostInput(instance, { channel: "world", correlationId: `world-${instance._hostSeq + 1}`, world: guardedWorld(id, world) });
+  }
+  /**
+   * Say how the Will's body stands: a reading of the reserves it declared
+   * (`WillConfig.energy.body.reserves`), each 0 to 1, any of them. Its energy
+   * is the lowest reserve, from the next tick. Throws on a reserve it did not
+   * declare or a level out of range.
+   */
+  reportBody(id, reserves) {
+    const instance = this._get(id);
+    const refused = refuseReading(instance.config.energy, reserves);
+    if (refused) throw new Error(`reportBody: ${refused}`);
+    void this._hostInput(instance, { channel: "body", correlationId: `body-${instance._hostSeq + 1}`, reserves: { ...reserves } });
   }
   /**
    * Every input a host hands the stem directly reaches the mind the way a
@@ -34208,6 +34361,19 @@ var Will = class _Will {
     this.stem.describeWorld(this.id, world);
     return this;
   }
+  // ── Its body ───────────────────────────────────────────────
+  /**
+   * Say how this Will's body stands: a reading of the reserves it declared at
+   * launch, each 0 to 1, any of them. Its energy is the lowest, from the next tick.
+   *
+   *   will.body( { battery: 0.42 } )
+   *
+   * Throws on a reserve it did not declare, or a level out of range.
+   */
+  body(reserves) {
+    this.stem.reportBody(this.id, reserves);
+    return this;
+  }
   /**
    * What the Will makes of its world: what you told it, the kinds and things it knows, how
    * they stand to each other, how sure it is, and where it found otherwise (`differs`).
@@ -34345,7 +34511,8 @@ var Will = class _Will {
       allowedGenericEffectors: [...COMMUNICATION, ...this._effectorDecls.values()],
       initialGoals: opts.initialGoals ?? [],
       ...opts.seed !== void 0 ? { randomSeed: opts.seed, clock: { fixedDeltaMs: 1e3, startTime: 0 } } : {},
-      ...opts.anchoring ? { anchoring: this._anchoring(opts.anchoring) } : {}
+      ...opts.anchoring ? { anchoring: this._anchoring(opts.anchoring) } : {},
+      ...opts.energy ? { energy: opts.energy } : {}
     };
   }
   /** The host's hooks, with their failures reported where a host listens. */
