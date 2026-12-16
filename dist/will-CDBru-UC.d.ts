@@ -5818,7 +5818,7 @@ declare class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
      * person the mind is already talking to).
      */
     key?: string): {
-        attention: 'available' | 'full';
+        attention: 'available' | 'full' | 'spent';
         handle?: ExecutiveFacetHandle;
     };
     /**
@@ -9098,7 +9098,7 @@ interface DeliberationFacetHandle {
 }
 interface DeliberationFacetProvider {
     spawnFacet(role?: 'deliberation'): {
-        attention: 'available' | 'full';
+        attention: 'available' | 'full' | 'spent';
         handle?: DeliberationFacetHandle;
     };
 }
@@ -9300,6 +9300,14 @@ interface EffectorAck {
     counterfactual?: PolicyCounterfactual;
 }
 
+type BudgetBand = 0 | 1 | 2 | 3;
+/** What the stem sends through its door when the band changes. */
+interface BudgetSignal {
+    band: BudgetBand;
+    deliberateRise: number;
+    intervalFactor: number;
+}
+
 interface BaseEnvelope {
     /** Will instance this envelope belongs to (routing key for the peer). */
     willId: string;
@@ -9446,7 +9454,15 @@ interface WorldEnvelope extends BaseEnvelope {
     channel: 'world';
     world: WorldDescription;
 }
-type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope | WorldEnvelope;
+/**
+ * How spent the Will is today (model-gateway §7.5, F2): the band the stem's
+ * meter reached and its pace, sent when the band changes or the UTC day turns.
+ * Never dollars: the mind is told how spent it is, not how much.
+ */
+interface BudgetEnvelope extends BaseEnvelope, BudgetSignal {
+    channel: 'budget';
+}
+type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope | WorldEnvelope | BudgetEnvelope;
 type Envelope = OutboundEnvelope | InboundEnvelope;
 type TransportStatus = 'connected' | 'disconnected' | 'reconnecting';
 interface AckResult {
@@ -9567,6 +9583,49 @@ interface AnchoringOptions {
     readonly sign?: (material: string) => string;
     /** The head this Will's chain last reached, to continue it rather than begin anew. */
     readonly resume?: ChainHead;
+}
+
+/** Where each band begins and what it does to the pace (F3). Spent is always 100%. */
+interface BudgetBands {
+    /** Share of the day spent at which band 1 begins. Default 0.8. */
+    lowAt?: number;
+    /** Band 1's rise of the deliberate threshold. Default 0.15. */
+    lowRise?: number;
+    /** Share of the day spent at which band 2 begins. Default 0.9. */
+    nearAt?: number;
+    /** Band 2's rise of the deliberate threshold. Default 0.3. */
+    nearRise?: number;
+    /** Band 2's multiple of the executive interval. Default 2. */
+    nearIntervalFactor?: number;
+}
+/** `WillConfig.budget` (F1): a day's budget in dollars, the day UTC's. */
+interface WillBudget {
+    /** Dollars this Will may spend in a UTC day. */
+    usdPerDay: number;
+    /** Dollars already spent since 00:00 UTC, so a restart does not refill the day. */
+    spentUsd?: number;
+    bands?: BudgetBands;
+}
+declare const DEFAULT_BUDGET_BANDS: Required<BudgetBands>;
+declare class BudgetMeter {
+    private readonly _send;
+    private readonly _now;
+    private readonly _usdPerDay;
+    private readonly _bands;
+    private _spent;
+    private _day;
+    private _band;
+    constructor(budget: WillBudget, _send: (signal: BudgetSignal) => void, _now?: () => number);
+    /** The band now. */
+    get band(): BudgetBand;
+    /** At launch: a day already spent in part is felt from the first tick. */
+    start(): void;
+    /** A priced call, from `tokenTracker.onRecord`. Counted to the day it lands in. */
+    spend(costUsd: number): void;
+    /** At each tick: at 00:00 UTC the day's spend starts again. */
+    turn(): void;
+    private _today;
+    private _update;
 }
 
 /**
@@ -9748,6 +9807,14 @@ interface WillConfig {
      * touches state, logs, or the PMA.
      */
     llm?: WillLLMConfig;
+    /**
+     * A day's budget in dollars, the day UTC's (model-gateway §7.5, F1). The stem
+     * meters each priced call against it; from 80% spent the Will deliberates
+     * less, from 90% it also thinks half as often, and at 100% it makes no call
+     * until 00:00 UTC. The mind is told how spent it is, never how much. Absent,
+     * the Will paces nothing.
+     */
+    budget?: WillBudget;
     /** Whether to persist snapshots between restarts. */
     persistentMemory: boolean;
     /** How many ticks between in-memory snapshots. */
@@ -10405,6 +10472,8 @@ interface WillInstance {
     _hostSeq: number;
     /** Archiving has waited for all it will wait for: anything landing now is given up. */
     _settled: boolean;
+    /** The day's spend against `config.budget`, or null with none (model-gateway §7.5). */
+    budget: BudgetMeter | null;
     /** Timestamp when the Will was last paused — used to compute offline duration for the wake percept on resume. */
     pausedAt: Date | null;
     /** Set of active LLM-chunk listeners (one per SSE connection). F3 word-level streaming. */
@@ -11341,4 +11410,4 @@ declare class Will {
     private _emitError;
 }
 
-export { DefaultScenario as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, BunStorageAdapter as C, type ChainEntry as D, type ChainHead as E, type ChainVerification as F, type ChunkEnvelope as G, type CircadianConfig as H, CircadianOscillator as I, type ClockConfig as J, type Cognition as K, type CognitiveHealth as L, ConfidenceCalibrator as M, type ConfidenceCalibratorConfig as N, type ConflictReport as O, type ConflictResolution as P, type ConflictStrategy as Q, type Coordinates as R, type CreateWillOptions as S, type DeclaredBinding as T, type DeclaredKind as U, type DeclaredWorld as V, DefaultEventBus as W, DefaultMetricCollector as X, DefaultOrchestrator as Y, DefaultReplayRecorder as Z, DefaultReplaySession as _, type AckResult as a, type KnownProvider as a$, DefaultSerializer as a0, DefaultSimulation as a1, DefaultSimulationClock as a2, DefaultStateManager as a3, DefaultVectorMemoryAdapter as a4, DeliberationEngine as a5, DeltaEncoder as a6, type DeltaSnapshot as a7, type DenialFinality as a8, type Difference as a9, type ExecutiveEngineConfig$1 as aA, type ExternalTransport as aB, Exteroception as aC, type ExteroceptionConfig as aD, ForgettingCurve as aE, type ForgettingCurveConfig as aF, type Found as aG, FrustrationEvaluator as aH, type FrustrationEvaluatorConfig as aI, GENESIS_HASH as aJ, GoalManager as aK, type GoalManagerConfig as aL, GustationEngine as aM, type InboundEnvelope as aN, type InboundMessageEnvelope as aO, type InboundPerceptEnvelope as aP, InhibitionController as aQ, type InhibitionControllerConfig as aR, Interoception as aS, type InteroceptionConfig as aT, IntrospectionEngine as aU, type IntrospectionEngineConfig as aV, KNOWN_PROVIDERS as aW, type KindDescription as aX, type KindView as aY, KnownEntityTracker as aZ, type KnownEntityTrackerConfig as a_, DreamSimulator as aa, type DreamSimulatorConfig as ab, type Duration as ac, type Duty as ad, ESCALATION_DEMAND as ae, type EffectorDeclaration as af, type EffectorEntry as ag, type EffectorHandler as ah, type EffectorResult as ai, type EffectorSpec as aj, type EmbeddingProvider as ak, EmpathySimulator as al, type EmpathySimulatorConfig as am, EnergyRegulator as an, type EnergyRegulatorConfig as ao, type EngineRegistry as ap, type EngineResult as aq, type Envelope as ar, EpisodicConsolidator as as, type EpisodicConsolidatorConfig as at, type EventBus as au, type EventBusConfig as av, type EventFilter as aw, type EventHandler as ax, type EventPayload as ay, ExecutiveEngine as az, type ActionRequest as b, ReplayManager as b$, type LLMCallMeta as b0, type LLMCompletionRecord as b1, type LLMCompletionSink as b2, type LLMProvider as b3, type LLMWire as b4, LossEvaluator as b5, type LossEvaluatorConfig as b6, type MessageEnvelope as b7, type MetricCollector as b8, type MetricPoint as b9, type PMASnapshot as bA, type PerceptEnvelope as bB, PersonaConsolidator as bC, type PersonaConsolidatorConfig as bD, PlanningEngine as bE, type PlanningEngineConfig as bF, type PolicyArbiter as bG, type PolicyCounterfactual as bH, type PolicyDecision as bI, type PolicyInvocation as bJ, type Position as bK, type PriceTable as bL, type ProviderCredential as bM, RECORD_CHAIN as bN, type ReadonlySimulationState as bO, ReafferenceEngine as bP, type ReasoningFootprint as bQ, type ReconstructionFidelityReport as bR, type ReconstructionFidelityScores as bS, RecordChain as bT, type RecordDigest as bU, type RecordStream as bV, type RecordUsageInput as bW, type RelationView as bX, type ReplayComparison as bY, type ReplayConfig as bZ, type ReplayDifference as b_, type MinimalContext as ba, MockEmbedder as bb, type ModelPrice as bc, type ModelRoute as bd, type ModelRouter as be, MoralEvaluator as bf, type MoralEvaluatorConfig as bg, MotorSchemaExecutor as bh, NULL_ARBITER as bi, NULL_ROUTER as bj, type Named as bk, NoveltyDetector as bl, type NoveltyDetectorConfig as bm, OlfactionEngine as bn, OpenAICompatibleEmbedder as bo, type Orchestrator as bp, type OrchestratorConfig as bq, type OutboundEnvelope as br, type OutboxMessage as bs, type PMABehavioral as bt, type PMABelief as bu, type PMAEmotionalBaseline as bv, PMAEvalHarness as bw, type PMAGoal as bx, type PMAIdentity as by, type PMAProbe as bz, type ActionResult as c, type ThingView as c$, type ReplayMetadata as c0, type ReplayRecord as c1, type ReplayRecorder as c2, type ReplaySession as c3, type ReplyEnvelope as c4, ReputationTracker as c5, type ReputationTrackerConfig as c6, type RequestFields as c7, type RequestFieldsTable as c8, type RestoreOptions as c9, type SimulationContext as cA, type SimulationEngine as cB, type SimulationEntity as cC, type SimulationEvent as cD, type SimulationEventBase as cE, type SimulationEventListener as cF, type SimulationState as cG, type SleepPressureConfig as cH, SleepPressureRegulator as cI, SocialPerception as cJ, type SocialPerceptionConfig as cK, SomatosensationEngine as cL, SpacedRepetition as cM, type SpacedRepetitionConfig as cN, type StateCommands as cO, type StateManager as cP, type StateSnapshot as cQ, type Stimulus as cR, type StorageAdapter as cS, StressRegulator as cT, type StressRegulatorConfig as cU, TableRouter as cV, TaskSwitcher as cW, type TaskSwitcherConfig as cX, type TextMessage as cY, TheoryOfMind as cZ, type TheoryOfMindConfig as c_, RewardEvaluator as ca, type RewardEvaluatorConfig as cb, type RoutingRule as cc, type Scenario as cd, type ScenarioConfig as ce, type ScenarioValidationResult as cf, type SchemaPrecondition as cg, type SeededPRNG as ch, SelfModelUpdater as ci, type SelfModelUpdaterConfig as cj, SemanticIntegrator as ck, type SemanticIntegratorConfig as cl, type SensoryInput as cm, type SensorySignal as cn, type SerializationConfig as co, type SerializationFormat as cp, type SerializedEntity as cq, type SerializedState as cr, type Serializer as cs, type SessionLogEnvelope as ct, type SharedFile as cu, type SignalProvenance as cv, type SignalReferent as cw, type Simulation as cx, type SimulationClock as cy, type SimulationConfig as cz, ActionSelector as d, ThreatEvaluator as d0, type ThreatEvaluatorConfig as d1, type Tick as d2, type TickListener as d3, type Timestamp as d4, type TokenLedgerRecord as d5, type TokenReportEnvelope as d6, TokenTracker as d7, type TokenTrackerConfig as d8, type TokenUsage as d9, asFinality as dA, asProvenance as dB, assembleMind as dC, canonical as dD, chainRouters as dE, clearCompletionRecorder as dF, defaultBaseFor as dG, type effectorInvocation as dH, type effectorInvocationEnvelope as dI, finalityOf as dJ, getCompletionRecorder as dK, isNullArbiter as dL, isNullRouter as dM, knownWireFor as dN, recordHash as dO, resolvePricing as dP, setCompletionRecorder as dQ, verifyChain as dR, viewWorld as dS, type Transduced as da, type TransportStatus as db, type VectorIndex as dc, type VectorMemoryAdapter as dd, type VectorMemoryConfig as de, type VectorQueryFilter as df, type VectorQueryResult as dg, type VectorRecord as dh, type Verdict as di, VisionEngine as dj, type VoiceChunk as dk, Will as dl, type WillAffect as dm, type WillConfig as dn, type WillEffectorAct as dp, type WillInstance as dq, type WillMessage as dr, type WillStateSummary as ds, type WillStatus as dt, WillStem as du, type WillSummary as dv, WorkingMemory as dw, type WorkingMemoryConfig as dx, type WorldDescription as dy, type WorldView as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
+export { DefaultMetricCollector as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, type BudgetBand as C, type BudgetBands as D, type BudgetSignal as E, BunStorageAdapter as F, type ChainEntry as G, type ChainHead as H, type ChainVerification as I, type ChunkEnvelope as J, type CircadianConfig as K, CircadianOscillator as L, type ClockConfig as M, type Cognition as N, type CognitiveHealth as O, ConfidenceCalibrator as P, type ConfidenceCalibratorConfig as Q, type ConflictReport as R, type ConflictResolution as S, type ConflictStrategy as T, type Coordinates as U, type CreateWillOptions as V, DEFAULT_BUDGET_BANDS as W, type DeclaredBinding as X, type DeclaredKind as Y, type DeclaredWorld as Z, DefaultEventBus as _, type AckResult as a, type KindDescription as a$, DefaultOrchestrator as a0, DefaultReplayRecorder as a1, DefaultReplaySession as a2, DefaultScenario as a3, DefaultSerializer as a4, DefaultSimulation as a5, DefaultSimulationClock as a6, DefaultStateManager as a7, DefaultVectorMemoryAdapter as a8, DeliberationEngine as a9, type EventFilter as aA, type EventHandler as aB, type EventPayload as aC, ExecutiveEngine as aD, type ExecutiveEngineConfig$1 as aE, type ExternalTransport as aF, Exteroception as aG, type ExteroceptionConfig as aH, ForgettingCurve as aI, type ForgettingCurveConfig as aJ, type Found as aK, FrustrationEvaluator as aL, type FrustrationEvaluatorConfig as aM, GENESIS_HASH as aN, GoalManager as aO, type GoalManagerConfig as aP, GustationEngine as aQ, type InboundEnvelope as aR, type InboundMessageEnvelope as aS, type InboundPerceptEnvelope as aT, InhibitionController as aU, type InhibitionControllerConfig as aV, Interoception as aW, type InteroceptionConfig as aX, IntrospectionEngine as aY, type IntrospectionEngineConfig as aZ, KNOWN_PROVIDERS as a_, DeltaEncoder as aa, type DeltaSnapshot as ab, type DenialFinality as ac, type Difference as ad, DreamSimulator as ae, type DreamSimulatorConfig as af, type Duration as ag, type Duty as ah, ESCALATION_DEMAND as ai, type EffectorDeclaration as aj, type EffectorEntry as ak, type EffectorHandler as al, type EffectorResult as am, type EffectorSpec as an, type EmbeddingProvider as ao, EmpathySimulator as ap, type EmpathySimulatorConfig as aq, EnergyRegulator as ar, type EnergyRegulatorConfig as as, type EngineRegistry as at, type EngineResult as au, type Envelope as av, EpisodicConsolidator as aw, type EpisodicConsolidatorConfig as ax, type EventBus as ay, type EventBusConfig as az, type ActionRequest as b, type RelationView as b$, type KindView as b0, KnownEntityTracker as b1, type KnownEntityTrackerConfig as b2, type KnownProvider as b3, type LLMCallMeta as b4, type LLMCompletionRecord as b5, type LLMCompletionSink as b6, type LLMProvider as b7, type LLMWire as b8, LossEvaluator as b9, PMAEvalHarness as bA, type PMAGoal as bB, type PMAIdentity as bC, type PMAProbe as bD, type PMASnapshot as bE, type PerceptEnvelope as bF, PersonaConsolidator as bG, type PersonaConsolidatorConfig as bH, PlanningEngine as bI, type PlanningEngineConfig as bJ, type PolicyArbiter as bK, type PolicyCounterfactual as bL, type PolicyDecision as bM, type PolicyInvocation as bN, type Position as bO, type PriceTable as bP, type ProviderCredential as bQ, RECORD_CHAIN as bR, type ReadonlySimulationState as bS, ReafferenceEngine as bT, type ReasoningFootprint as bU, type ReconstructionFidelityReport as bV, type ReconstructionFidelityScores as bW, RecordChain as bX, type RecordDigest as bY, type RecordStream as bZ, type RecordUsageInput as b_, type LossEvaluatorConfig as ba, type MessageEnvelope as bb, type MetricCollector as bc, type MetricPoint as bd, type MinimalContext as be, MockEmbedder as bf, type ModelPrice as bg, type ModelRoute as bh, type ModelRouter as bi, MoralEvaluator as bj, type MoralEvaluatorConfig as bk, MotorSchemaExecutor as bl, NULL_ARBITER as bm, NULL_ROUTER as bn, type Named as bo, NoveltyDetector as bp, type NoveltyDetectorConfig as bq, OlfactionEngine as br, OpenAICompatibleEmbedder as bs, type Orchestrator as bt, type OrchestratorConfig as bu, type OutboundEnvelope as bv, type OutboxMessage as bw, type PMABehavioral as bx, type PMABelief as by, type PMAEmotionalBaseline as bz, type ActionResult as c, type TaskSwitcherConfig as c$, type ReplayComparison as c0, type ReplayConfig as c1, type ReplayDifference as c2, ReplayManager as c3, type ReplayMetadata as c4, type ReplayRecord as c5, type ReplayRecorder as c6, type ReplaySession as c7, type ReplyEnvelope as c8, ReputationTracker as c9, type SignalReferent as cA, type Simulation as cB, type SimulationClock as cC, type SimulationConfig as cD, type SimulationContext as cE, type SimulationEngine as cF, type SimulationEntity as cG, type SimulationEvent as cH, type SimulationEventBase as cI, type SimulationEventListener as cJ, type SimulationState as cK, type SleepPressureConfig as cL, SleepPressureRegulator as cM, SocialPerception as cN, type SocialPerceptionConfig as cO, SomatosensationEngine as cP, SpacedRepetition as cQ, type SpacedRepetitionConfig as cR, type StateCommands as cS, type StateManager as cT, type StateSnapshot as cU, type Stimulus as cV, type StorageAdapter as cW, StressRegulator as cX, type StressRegulatorConfig as cY, TableRouter as cZ, TaskSwitcher as c_, type ReputationTrackerConfig as ca, type RequestFields as cb, type RequestFieldsTable as cc, type RestoreOptions as cd, RewardEvaluator as ce, type RewardEvaluatorConfig as cf, type RoutingRule as cg, type Scenario as ch, type ScenarioConfig as ci, type ScenarioValidationResult as cj, type SchemaPrecondition as ck, type SeededPRNG as cl, SelfModelUpdater as cm, type SelfModelUpdaterConfig as cn, SemanticIntegrator as co, type SemanticIntegratorConfig as cp, type SensoryInput as cq, type SensorySignal as cr, type SerializationConfig as cs, type SerializationFormat as ct, type SerializedEntity as cu, type SerializedState as cv, type Serializer as cw, type SessionLogEnvelope as cx, type SharedFile as cy, type SignalProvenance as cz, ActionSelector as d, type TextMessage as d0, TheoryOfMind as d1, type TheoryOfMindConfig as d2, type ThingView as d3, ThreatEvaluator as d4, type ThreatEvaluatorConfig as d5, type Tick as d6, type TickListener as d7, type Timestamp as d8, type TokenLedgerRecord as d9, type WillSummary as dA, WorkingMemory as dB, type WorkingMemoryConfig as dC, type WorldDescription as dD, type WorldView as dE, asFinality as dF, asProvenance as dG, assembleMind as dH, canonical as dI, chainRouters as dJ, clearCompletionRecorder as dK, defaultBaseFor as dL, type effectorInvocation as dM, type effectorInvocationEnvelope as dN, finalityOf as dO, getCompletionRecorder as dP, isNullArbiter as dQ, isNullRouter as dR, knownWireFor as dS, recordHash as dT, resolvePricing as dU, setCompletionRecorder as dV, verifyChain as dW, viewWorld as dX, type TokenReportEnvelope as da, TokenTracker as db, type TokenTrackerConfig as dc, type TokenUsage as dd, type Transduced as de, type TransportStatus as df, type VectorIndex as dg, type VectorMemoryAdapter as dh, type VectorMemoryConfig as di, type VectorQueryFilter as dj, type VectorQueryResult as dk, type VectorRecord as dl, type Verdict as dm, VisionEngine as dn, type VoiceChunk as dp, Will as dq, type WillAffect as dr, type WillBudget as ds, type WillConfig as dt, type WillEffectorAct as du, type WillInstance as dv, type WillMessage as dw, type WillStateSummary as dx, type WillStatus as dy, WillStem as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
