@@ -96,7 +96,7 @@ export class BudgetMeter {
   constructor(
     budget:                 WillBudget,
     private readonly _send: ( signal: BudgetSignal ) => void,
-    private readonly _now:  () => number = Date.now,   // determinism-ok: the stem's wall clock, never cognition's
+    private readonly _now:  () => number = () => Date.now(),   // determinism-ok: the stem's wall clock, never cognition's
   ){
     const resolved = resolveBudget( budget )
     this._usdPerDay = resolved.usdPerDay

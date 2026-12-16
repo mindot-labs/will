@@ -28,7 +28,17 @@ beforeAll( () => {
   setLogger( { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } )
 })
 afterAll( () => { resetLogger(); delete process.env.WILL_SEMANTIC_RECALL } )
-afterEach( () => { vi.restoreAllMocks(); vi.useRealTimers() } )
+afterEach( () => { vi.restoreAllMocks() } )
+
+/**
+ * The stem's wall clock, set by hand. A spy on `Date.now` rather than fake
+ * timers: CI runs these under Bun, whose `vi` has no `setSystemTime`.
+ */
+function wallClockAt( iso: string ): ( iso: string ) => void {
+  let now = Date.parse( iso )
+  vi.spyOn( Date, 'now').mockImplementation( () => now )
+  return next => { now = Date.parse( next ) }
+}
 
 type Rec = Record<string, any>   // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -99,11 +109,11 @@ describe('the stem meters, the mind feels', () => {
   })
 
   it('turns at 00:00 UTC on the tick: the Will is restored and said so', async () => {
-    vi.useFakeTimers( { toFake: [ 'Date' ], now: new Date('2026-12-16T23:59:58Z') } )
+    const setClock = wallClockAt('2026-12-16T23:59:58Z')
     const w = await meteredWill('budget-midnight', { budget: { usdPerDay: 1, spentUsd: 1 } })
     await w.ticks( 2 )
     expect( w.metric('budget.band') ).toBe( 3 )
-    vi.setSystemTime( new Date('2026-12-17T00:00:00Z') )
+    setClock('2026-12-17T00:00:00Z')
     await w.ticks( 1 )
     expect( w.budgetIn().map( e => e.band ) ).toEqual( [ 3, 0 ] )
     expect( w.metric('budget.band') ).toBe( 0 )
@@ -166,7 +176,7 @@ describe('a spent Will', () => {
   })
 
   it('an open conversation stops answering once spent, and does not answer it the next day', async () => {
-    vi.useFakeTimers( { toFake: [ 'Date' ], now: new Date('2026-12-16T20:00:00Z') } )
+    const setClock = wallClockAt('2026-12-16T20:00:00Z')
     const w = await meteredWill('budget-facet', { budget: { usdPerDay: 1 } })
     await w.ticks( 2 )
     void w.say('hello there, first question.')
@@ -181,7 +191,7 @@ describe('a spent Will', () => {
     await w.ticks( 25 )
     expect( w.calls().length ).toBe( spentAt )         // neither the facet nor the master
 
-    vi.setSystemTime( new Date('2026-12-17T00:00:01Z') )
+    setClock('2026-12-17T00:00:01Z')
     await w.ticks( 10 )
     expect( w.metric('budget.band') ).toBe( 0 )
     expect( w.calls().length ).toBeGreaterThan( spentAt )                         // the master thinks again
