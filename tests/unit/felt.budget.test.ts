@@ -17,6 +17,8 @@ import { GenerativeModel } from '#cognition/generative.model'
 import { InhibitionController } from '#cognition/faculties/inhibition.controller'
 import { Interoception } from '#cognition/faculties/interoception'
 import { PromptFactory } from '#faculties/executive.engine/prompt.factory'
+import { FacetSupervisor, type FacetSpawnDeps } from '#faculties/executive.engine/facet.supervisor'
+import type { ExecutiveFacet } from '#faculties/executive.engine/facet'
 import type { ReadonlySimulationState } from '#core/types'
 
 const at = ( iso: string ) => () => Date.parse( iso )
@@ -36,6 +38,7 @@ function state( metrics: Record<string, number> = {}, prior: Record<string, numb
     entities: new Map<string, unknown>( [
       [ 'engine-config-executive', { id: 'engine-config-executive', type: 'engine-config', metadata: { params: { executiveInterval: 60, cooldownTicks: 5, deliberateThreshold: 0.5, maxFacets: 10 } } } ],
       [ 'engine-config-attention', { id: 'engine-config-attention', type: 'engine-config', metadata: { params: { maxFoci: 3 } } } ],
+      [ 'engine-config-namesake', { id: 'engine-config-namesake', type: 'engine-config', metadata: { params: { deliberateThreshold: 0.5, executiveInterval: 10 } } } ],
       [ PERSONA_PRIOR_ID, { id: PERSONA_PRIOR_ID, type: 'persona.prior', metadata: { priors: { 'engine-config-executive': prior }, version: 1, updatedAtTick: 0 } } ],
     ] ),
     metrics: new Map( Object.entries( metrics ) ),
@@ -132,10 +135,12 @@ describe('the stem\'s meter', () => {
   })
 
   it('counts nothing for an unpriced or nonsense cost', () => {
-    const { m, bands } = meter( { usdPerDay: 1, spentUsd: 0.7 } )
+    const { m, bands } = meter( { usdPerDay: 1, spentUsd: 0.85 } )
     m.start()
     m.spend( NaN ); m.spend( -5 ); m.spend( Infinity ); m.spend( 0 )
-    expect( bands() ).toEqual( [] )
+    expect( bands() ).toEqual( [ 1 ] )                 // neither lowered nor made nonsense
+    m.spend( 0.06 )
+    expect( bands() ).toEqual( [ 1, 2 ] )              // and the day still counts
   })
 
   it('refuses a budget it could only feel wrongly', () => {
@@ -185,6 +190,8 @@ describe('each band\'s threshold and interval, read through readEffectiveParams'
 
   it('touches no other engine\'s params', () => {
     expect( readEffectiveParams( state( felt( 2 ) ), 'engine-config-attention') ).toEqual( { maxFoci: 3 } )
+    // An engine with params of the same names is still not the executive.
+    expect( readEffectiveParams( state( felt( 2 ) ), 'engine-config-namesake') ).toEqual( { deliberateThreshold: 0.5, executiveInterval: 10 } )
   })
 
   it('writes neither the base nor the prior', () => {
@@ -260,5 +267,30 @@ describe('it feels it, in words and no number', () => {
     expect( line( 1 ) ).toContain('I am running low for today')
     expect( line( 2 ) ).toContain('I am nearly spent for today')
     for( const band of [ 1, 2, 3 ] ) expect( line( band ) ).not.toMatch( /\d|\$|usd|dollar|cost|price/i )
+  })
+})
+
+// ── A spent Will's facets (F6) ──────────────────────────────
+
+describe('a spent Will\'s facets', () => {
+  /** A facet that only records, as in the supervisor's own tests: the registry is under test. */
+  const supervisor = () => new FacetSupervisor( { createFacet: id => ( {
+    facetId: id, busy: false, lastActiveTick: 0, reasoningHistory: [],
+    markActive(){}, restoreReasoningHistory(){}, setStateRef(){}, setFocus(){}, report(){},
+    subscribe: () => () => {}, setChunkHandler(){}, pump(){}, attachSessionLogger(){}, destroy(){},
+  } ) as unknown as ExecutiveFacet } )
+  const deps = ( band: number ): FacetSpawnDeps => ( {
+    bus: {} as never, llmDirector: {} as never, contextDeps: {} as never, promptDeps: {} as never,
+    willId: 'w', key: 'conversation:ada', stateRef: { tick: 1, entities: new Map(), metrics: new Map( [ [ BUDGET_BAND, band ] ] ) } as never,
+  } )
+
+  it('opens no thread of attention, an open one included', () => {
+    const sup = supervisor()
+    expect( sup.spawn( deps( 3 ) ) ).toEqual( { attention: 'spent' } )
+    expect( sup.size ).toBe( 0 )
+
+    const open = sup.spawn( deps( 2 ) )                // nearly spent: a thread still opens
+    expect( open.attention ).toBe('available')
+    expect( sup.spawn( deps( 3 ) ) ).toEqual( { attention: 'spent' } )   // not handed back once spent
   })
 })

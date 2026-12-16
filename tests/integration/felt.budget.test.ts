@@ -204,6 +204,57 @@ describe('a spent Will', () => {
     expect( exec.isFresh( w.instance.simulation.clock.currentTick ) ).toBe( true )
     await w.stem.archiveWill('budget-fresh')
   })
+
+  it('a nearly spent master warns of a held seat after three of its longer intervals', async () => {
+    const warns: string[] = []
+    setLogger( { debug: () => {}, info: () => {}, warn: ( m: string ) => { warns.push( m ) }, error: () => {} } )
+    try {
+      const w = await meteredWill('budget-stall', { budget: { usdPerDay: 1 } })
+      await w.ticks( 2 )
+      w.priced( 950_000 ); await w.ticks( 1 )          // band 2: the interval 5 becomes 10
+      // A reasoning pass that never settles holds the seat.
+      Object.defineProperty( w.instance.cognition.executiveEngine, 'hasPendingWork', { get: () => true, configurable: true } )
+      const stalled = () => warns.filter( m => m.includes('no cycle for') )
+      await w.ticks( 20 )
+      expect( stalled() ).toEqual( [] )                // under three intervals of 10, where 5's would have warned
+      await w.ticks( 15 )
+      expect( stalled() ).toHaveLength( 1 )
+      await w.stem.archiveWill('budget-stall')
+    }
+    finally { setLogger( { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } ) }
+  })
+
+  it('a host\'s ack cannot undo a spent day: the budget has one writer', async () => {
+    const w = await meteredWill('budget-ack', { budget: { usdPerDay: 1 } })
+    await w.ticks( 1 )
+    w.priced( 1_000_000 ); await w.ticks( 1 )
+    expect( w.metric('budget.band') ).toBe( 3 )
+
+    w.instance.simulation.stateManager.setEntity( { id: 'agency-intent-ack', type: 'agency.intent', createdAt: 0, updatedAt: 0, metadata: {} } as never )
+    w.stem.confirmEffectorExecution('budget-ack', 'agency-intent-ack', {
+      success: true, description: 'done', metrics: { 'budget.band': 0, 'budget.interval_factor': 1, 'world.door': 1 },
+    } )
+    await w.ticks( 1 )
+    expect( w.metric('world.door') ).toBe( 1 )         // the ack was taken in
+    expect( w.metric('budget.band') ).toBe( 3 )        // but not its budget
+    expect( w.metric('budget.interval_factor') ).toBe( 2 )
+    expect( w.events.map( e => e.type ) ).toEqual( [ 'budget.spent' ] )
+    await w.stem.archiveWill('budget-ack')
+  })
+
+  it('a budget envelope out of range is refused at the door', async () => {
+    const w = await meteredWill('budget-refuse', { budget: { usdPerDay: 1 } })
+    await w.ticks( 1 )
+    const hostInput = ( w.stem as never as { _hostInput( i: unknown, e: Rec ): Promise<void> } )._hostInput.bind( w.stem )
+    await hostInput( w.instance, { channel: 'budget', correlationId: 'x-1', band: 7,   deliberateRise: 0,    intervalFactor: 1 } )
+    await hostInput( w.instance, { channel: 'budget', correlationId: 'x-2', band: 2,   deliberateRise: -1,   intervalFactor: 2 } )
+    await hostInput( w.instance, { channel: 'budget', correlationId: 'x-3', band: 2,   deliberateRise: 0.3,  intervalFactor: 0.5 } )
+    await w.ticks( 1 )
+    expect( w.metric('budget.band') ).toBeUndefined()
+    expect( w.metric('budget.deliberate_rise') ).toBeUndefined()
+    expect( w.events ).toEqual( [] )
+    await w.stem.archiveWill('budget-refuse')
+  })
 })
 
 // ── Replay, and no dollar (R2, W8c) ─────────────────────────

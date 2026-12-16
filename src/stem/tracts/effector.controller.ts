@@ -46,6 +46,7 @@ import { PolicyEnforcement } from './effector/policy.enforcement'
 import { EscalationLifecycle } from './effector/escalation.lifecycle'
 import type { EffectorAck } from './effector/types'
 import type { PlanLink } from '#agency/types'
+import { isBudgetMetric } from '#cognition/felt.budget'
 
 /** How long a dispatched act is remembered for a late answer to find it, in ticks. */
 const LATE_ANSWER_TICKS = 600
@@ -280,7 +281,10 @@ export class effectorController {
     // cognition (it isn't recomputed away like blended affect is).
     if( result.metrics )
       for( const [ k, v ] of Object.entries( result.metrics ) ){
-        if( typeof v === 'number' && Number.isFinite( v ) )
+        // The day's budget has one writer, the stem's meter, through its own channel.
+        if( isBudgetMetric( k ) )
+          logger.warn(`[effector] confirmExecution: refused "${k}" from host ack (${schema}) — the budget is the stem's to say`)
+        else if( typeof v === 'number' && Number.isFinite( v ) )
           instance.simulation.stateManager.setMetric( k, v )
         else
           logger.warn(`[effector] confirmExecution: dropped non-finite metric "${k}"=${String( v )} from host ack (${schema})`)
