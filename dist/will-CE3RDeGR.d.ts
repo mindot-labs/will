@@ -2961,6 +2961,12 @@ interface EnergyRegulatorConfig {
     collapseThreshold?: number;
     /** Energy level at which forced recovery ends and consciousness returns */
     recoveryThreshold?: number;
+    /** The countdown body, when no seeded `engine-config-energy` says which. Default false: no fatigue. */
+    simulated?: boolean;
+    /** Whether a simulated body may collapse (E3). Default true. */
+    collapse?: boolean;
+    /** Seconds a simulated body must go between collapses; 0 for no bound (E3). */
+    collapseMinGapSeconds?: number;
     bus?: CognitiveBus;
 }
 declare class EnergyRegulator implements SimulationEngine, CognitiveEngine {
@@ -2972,6 +2978,9 @@ declare class EnergyRegulator implements SimulationEngine, CognitiveEngine {
     private _criticalThreshold;
     private _collapseThreshold;
     private _recoveryThreshold;
+    private _simulated;
+    private _collapse;
+    private _collapseMinGap;
     private _bus;
     private readonly _model;
     constructor(config?: EnergyRegulatorConfig);
@@ -2982,6 +2991,15 @@ declare class EnergyRegulator implements SimulationEngine, CognitiveEngine {
     snapshot(): Record<string, unknown>;
     restore(snap: Record<string, unknown>): void;
     react(delta: Duration, tick: Tick, state: ReadonlySimulationState, context: SimulationContext): Promise<EngineResult>;
+    /**
+     * The countdown a host chose (`body: 'simulated'`): being awake drains,
+     * rest and sleep refill, and at the collapse threshold the body forces a
+     * rest, as the collapse policy allows (E3). Returns the new energy; pushes
+     * what it changes onto `events` and `commands`.
+     */
+    private _simulate;
+    /** Whether the collapse policy lets the body collapse now (E3). */
+    private _mayCollapse;
     private _readConfigFromState;
 }
 
@@ -9308,6 +9326,12 @@ interface BudgetSignal {
     intervalFactor: number;
 }
 
+type BodyKind = 'none' | 'declared' | 'simulated';
+/** What the stem sends through its door: the reserves it read, each 0 to 1. */
+interface BodySignal {
+    reserves: Record<string, number>;
+}
+
 interface BaseEnvelope {
     /** Will instance this envelope belongs to (routing key for the peer). */
     willId: string;
@@ -9462,7 +9486,14 @@ interface WorldEnvelope extends BaseEnvelope {
 interface BudgetEnvelope extends BaseEnvelope, BudgetSignal {
     channel: 'budget';
 }
-type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope | WorldEnvelope | BudgetEnvelope;
+/**
+ * A reading of the reserves the Will declared (energy note, E7): each 0 to 1,
+ * any of them. The mind's energy is the lowest, from the next tick.
+ */
+interface BodyEnvelope extends BaseEnvelope, BodySignal {
+    channel: 'body';
+}
+type InboundEnvelope = InboundMessageEnvelope | InboundPerceptEnvelope | AckEnvelope | SenseEnvelope | EventEnvelope | EscalationEnvelope | WorldEnvelope | BudgetEnvelope | BodyEnvelope;
 type Envelope = OutboundEnvelope | InboundEnvelope;
 type TransportStatus = 'connected' | 'disconnected' | 'reconnecting';
 interface AckResult {
@@ -9626,6 +9657,26 @@ declare class BudgetMeter {
     turn(): void;
     private _today;
     private _update;
+}
+
+/** `WillConfig.energy`: the body a Will has, and whether a simulated one may collapse. */
+interface WillEnergy {
+    /**
+     * Absent: no body, so no fatigue. `simulated`: the countdown that tires and
+     * rests. `reserves`: what limits this Will, by name, each 0 to 1 as it is at
+     * launch; energy is the lowest of them.
+     */
+    body?: 'simulated' | {
+        reserves: Record<string, number>;
+    };
+    /**
+     * A simulated body only (E3). `true` (the default) may collapse into forced
+     * rest at energy 1; `false` never does, and energy floors at critical;
+     * `{ minGapSeconds }` collapses at most once in that span.
+     */
+    collapse?: boolean | {
+        minGapSeconds: number;
+    };
 }
 
 /**
@@ -9815,6 +9866,15 @@ interface WillConfig {
      * the Will paces nothing.
      */
     budget?: WillBudget;
+    /**
+     * The body this Will has (energy note, E7). Absent, it has none and feels no
+     * fatigue: energy holds at full and it never collapses. Declare the reserves
+     * that limit it (`{ body: { reserves: { battery: 0.9 } } }`) and energy is
+     * the lowest of them, read through `reportBody` and an effector's `metrics`;
+     * or choose the `simulated` countdown, for a mind that tires. Money is never
+     * a reserve: that is `budget`.
+     */
+    energy?: WillEnergy;
     /** Whether to persist snapshots between restarts. */
     persistentMemory: boolean;
     /** How many ticks between in-memory snapshots. */
@@ -10640,6 +10700,13 @@ declare class WillStem {
      */
     describeWorld(id: string, world: WorldDescription): void;
     /**
+     * Say how the Will's body stands: a reading of the reserves it declared
+     * (`WillConfig.energy.body.reserves`), each 0 to 1, any of them. Its energy
+     * is the lowest reserve, from the next tick. Throws on a reserve it did not
+     * declare or a level out of range.
+     */
+    reportBody(id: string, reserves: Record<string, number>): void;
+    /**
      * Every input a host hands the stem directly reaches the mind the way a
      * transport peer's does: enqueued now, applied at the next tick, recorded and
      * chained there. Applied between ticks it was already first seen at the next
@@ -11036,8 +11103,9 @@ interface WillAffect {
 }
 /**
  * The result of an effector your handler ran. Return a bare string as shorthand
- * for `{ success: true, description }`. `metrics` optionally writes world state
- * back into the Will's body (e.g. `{ 'energy.level': 80 }`) — validated finite.
+ * for `{ success: true, description }`. `metrics` says what the act did to a
+ * reserve the Will declared (`energy.body.reserves`), each 0 to 1: a dock that
+ * charged it returns `{ battery: 0.8 }`. Any other name is refused and logged.
  */
 type EffectorResult = string | {
     success: boolean;
@@ -11251,6 +11319,12 @@ interface CreateWillOptions {
      * pass the head you last persisted as `resume` to continue the same chain.
      */
     anchoring?: AnchoringOptions;
+    /**
+     * The body this Will has. Absent, none: it feels no fatigue. `{ body: 'simulated' }`
+     * for a companion that tires and rests; `{ body: { reserves: { battery: 1 } } }`
+     * for what really limits it, read with `body()`. See `WillConfig.energy`.
+     */
+    energy?: WillEnergy;
 }
 declare class Will {
     /** The underlying WillStem — drop here for the full contract. */
@@ -11350,6 +11424,15 @@ declare class Will {
      */
     describe(world: WorldDescription): this;
     /**
+     * Say how this Will's body stands: a reading of the reserves it declared at
+     * launch, each 0 to 1, any of them. Its energy is the lowest, from the next tick.
+     *
+     *   will.body( { battery: 0.42 } )
+     *
+     * Throws on a reserve it did not declare, or a level out of range.
+     */
+    body(reserves: Record<string, number>): this;
+    /**
      * What the Will makes of its world: what you told it, the kinds and things it knows, how
      * they stand to each other, how sure it is, and where it found otherwise (`differs`).
      * A copy, to read.
@@ -11410,4 +11493,4 @@ declare class Will {
     private _emitError;
 }
 
-export { DefaultMetricCollector as $, type AckEnvelope as A, BACKGROUND_DEMAND as B, type BudgetBand as C, type BudgetBands as D, type BudgetSignal as E, BunStorageAdapter as F, type ChainEntry as G, type ChainHead as H, type ChainVerification as I, type ChunkEnvelope as J, type CircadianConfig as K, CircadianOscillator as L, type ClockConfig as M, type Cognition as N, type CognitiveHealth as O, ConfidenceCalibrator as P, type ConfidenceCalibratorConfig as Q, type ConflictReport as R, type ConflictResolution as S, type ConflictStrategy as T, type Coordinates as U, type CreateWillOptions as V, DEFAULT_BUDGET_BANDS as W, type DeclaredBinding as X, type DeclaredKind as Y, type DeclaredWorld as Z, DefaultEventBus as _, type AckResult as a, type KindDescription as a$, DefaultOrchestrator as a0, DefaultReplayRecorder as a1, DefaultReplaySession as a2, DefaultScenario as a3, DefaultSerializer as a4, DefaultSimulation as a5, DefaultSimulationClock as a6, DefaultStateManager as a7, DefaultVectorMemoryAdapter as a8, DeliberationEngine as a9, type EventFilter as aA, type EventHandler as aB, type EventPayload as aC, ExecutiveEngine as aD, type ExecutiveEngineConfig$1 as aE, type ExternalTransport as aF, Exteroception as aG, type ExteroceptionConfig as aH, ForgettingCurve as aI, type ForgettingCurveConfig as aJ, type Found as aK, FrustrationEvaluator as aL, type FrustrationEvaluatorConfig as aM, GENESIS_HASH as aN, GoalManager as aO, type GoalManagerConfig as aP, GustationEngine as aQ, type InboundEnvelope as aR, type InboundMessageEnvelope as aS, type InboundPerceptEnvelope as aT, InhibitionController as aU, type InhibitionControllerConfig as aV, Interoception as aW, type InteroceptionConfig as aX, IntrospectionEngine as aY, type IntrospectionEngineConfig as aZ, KNOWN_PROVIDERS as a_, DeltaEncoder as aa, type DeltaSnapshot as ab, type DenialFinality as ac, type Difference as ad, DreamSimulator as ae, type DreamSimulatorConfig as af, type Duration as ag, type Duty as ah, ESCALATION_DEMAND as ai, type EffectorDeclaration as aj, type EffectorEntry as ak, type EffectorHandler as al, type EffectorResult as am, type EffectorSpec as an, type EmbeddingProvider as ao, EmpathySimulator as ap, type EmpathySimulatorConfig as aq, EnergyRegulator as ar, type EnergyRegulatorConfig as as, type EngineRegistry as at, type EngineResult as au, type Envelope as av, EpisodicConsolidator as aw, type EpisodicConsolidatorConfig as ax, type EventBus as ay, type EventBusConfig as az, type ActionRequest as b, type RelationView as b$, type KindView as b0, KnownEntityTracker as b1, type KnownEntityTrackerConfig as b2, type KnownProvider as b3, type LLMCallMeta as b4, type LLMCompletionRecord as b5, type LLMCompletionSink as b6, type LLMProvider as b7, type LLMWire as b8, LossEvaluator as b9, PMAEvalHarness as bA, type PMAGoal as bB, type PMAIdentity as bC, type PMAProbe as bD, type PMASnapshot as bE, type PerceptEnvelope as bF, PersonaConsolidator as bG, type PersonaConsolidatorConfig as bH, PlanningEngine as bI, type PlanningEngineConfig as bJ, type PolicyArbiter as bK, type PolicyCounterfactual as bL, type PolicyDecision as bM, type PolicyInvocation as bN, type Position as bO, type PriceTable as bP, type ProviderCredential as bQ, RECORD_CHAIN as bR, type ReadonlySimulationState as bS, ReafferenceEngine as bT, type ReasoningFootprint as bU, type ReconstructionFidelityReport as bV, type ReconstructionFidelityScores as bW, RecordChain as bX, type RecordDigest as bY, type RecordStream as bZ, type RecordUsageInput as b_, type LossEvaluatorConfig as ba, type MessageEnvelope as bb, type MetricCollector as bc, type MetricPoint as bd, type MinimalContext as be, MockEmbedder as bf, type ModelPrice as bg, type ModelRoute as bh, type ModelRouter as bi, MoralEvaluator as bj, type MoralEvaluatorConfig as bk, MotorSchemaExecutor as bl, NULL_ARBITER as bm, NULL_ROUTER as bn, type Named as bo, NoveltyDetector as bp, type NoveltyDetectorConfig as bq, OlfactionEngine as br, OpenAICompatibleEmbedder as bs, type Orchestrator as bt, type OrchestratorConfig as bu, type OutboundEnvelope as bv, type OutboxMessage as bw, type PMABehavioral as bx, type PMABelief as by, type PMAEmotionalBaseline as bz, type ActionResult as c, type TaskSwitcherConfig as c$, type ReplayComparison as c0, type ReplayConfig as c1, type ReplayDifference as c2, ReplayManager as c3, type ReplayMetadata as c4, type ReplayRecord as c5, type ReplayRecorder as c6, type ReplaySession as c7, type ReplyEnvelope as c8, ReputationTracker as c9, type SignalReferent as cA, type Simulation as cB, type SimulationClock as cC, type SimulationConfig as cD, type SimulationContext as cE, type SimulationEngine as cF, type SimulationEntity as cG, type SimulationEvent as cH, type SimulationEventBase as cI, type SimulationEventListener as cJ, type SimulationState as cK, type SleepPressureConfig as cL, SleepPressureRegulator as cM, SocialPerception as cN, type SocialPerceptionConfig as cO, SomatosensationEngine as cP, SpacedRepetition as cQ, type SpacedRepetitionConfig as cR, type StateCommands as cS, type StateManager as cT, type StateSnapshot as cU, type Stimulus as cV, type StorageAdapter as cW, StressRegulator as cX, type StressRegulatorConfig as cY, TableRouter as cZ, TaskSwitcher as c_, type ReputationTrackerConfig as ca, type RequestFields as cb, type RequestFieldsTable as cc, type RestoreOptions as cd, RewardEvaluator as ce, type RewardEvaluatorConfig as cf, type RoutingRule as cg, type Scenario as ch, type ScenarioConfig as ci, type ScenarioValidationResult as cj, type SchemaPrecondition as ck, type SeededPRNG as cl, SelfModelUpdater as cm, type SelfModelUpdaterConfig as cn, SemanticIntegrator as co, type SemanticIntegratorConfig as cp, type SensoryInput as cq, type SensorySignal as cr, type SerializationConfig as cs, type SerializationFormat as ct, type SerializedEntity as cu, type SerializedState as cv, type Serializer as cw, type SessionLogEnvelope as cx, type SharedFile as cy, type SignalProvenance as cz, ActionSelector as d, type TextMessage as d0, TheoryOfMind as d1, type TheoryOfMindConfig as d2, type ThingView as d3, ThreatEvaluator as d4, type ThreatEvaluatorConfig as d5, type Tick as d6, type TickListener as d7, type Timestamp as d8, type TokenLedgerRecord as d9, type WillSummary as dA, WorkingMemory as dB, type WorkingMemoryConfig as dC, type WorldDescription as dD, type WorldView as dE, asFinality as dF, asProvenance as dG, assembleMind as dH, canonical as dI, chainRouters as dJ, clearCompletionRecorder as dK, defaultBaseFor as dL, type effectorInvocation as dM, type effectorInvocationEnvelope as dN, finalityOf as dO, getCompletionRecorder as dP, isNullArbiter as dQ, isNullRouter as dR, knownWireFor as dS, recordHash as dT, resolvePricing as dU, setCompletionRecorder as dV, verifyChain as dW, viewWorld as dX, type TokenReportEnvelope as da, TokenTracker as db, type TokenTrackerConfig as dc, type TokenUsage as dd, type Transduced as de, type TransportStatus as df, type VectorIndex as dg, type VectorMemoryAdapter as dh, type VectorMemoryConfig as di, type VectorQueryFilter as dj, type VectorQueryResult as dk, type VectorRecord as dl, type Verdict as dm, VisionEngine as dn, type VoiceChunk as dp, Will as dq, type WillAffect as dr, type WillBudget as ds, type WillConfig as dt, type WillEffectorAct as du, type WillInstance as dv, type WillMessage as dw, type WillStateSummary as dx, type WillStatus as dy, WillStem as dz, type ActivityEnvelope as e, type ActivityEvent as f, type ActivityEventHandler as g, AestheticEvaluator as h, type AestheticEvaluatorConfig as i, AffectiveBlender as j, type AffectiveBlenderConfig as k, AffordanceSynthesizer as l, type AnchoringOptions as m, type ApiKey as n, AsyncEngine as o, type AsyncEngineConfig as p, AttachmentEvaluator as q, type AttachmentEvaluatorConfig as r, AttentionAllocator as s, type AttentionAllocatorConfig as t, AuditionEngine as u, AutobiographicalNarrator as v, type AutobiographicalNarratorConfig as w, type BehavioralProbeResult as x, BiasDetector as y, type BiasDetectorConfig as z };
+export { type AttentionAllocatorConfig as $, type AckResult as A, ActionSelector as B, type ConflictReport as C, type DeclaredBinding as D, type EffectorHandler as E, type ActivityEnvelope as F, type ActivityEvent as G, type ActivityEventHandler as H, type InboundEnvelope as I, AestheticEvaluator as J, type AestheticEvaluatorConfig as K, AffectiveBlender as L, type AffectiveBlenderConfig as M, AffordanceSynthesizer as N, type OutboundEnvelope as O, type PolicyDecision as P, type ApiKey as Q, type RestoreOptions as R, type SignalReferent as S, type Timestamp as T, AsyncEngine as U, type Verdict as V, Will as W, type AsyncEngineConfig as X, AttachmentEvaluator as Y, type AttachmentEvaluatorConfig as Z, AttentionAllocator as _, type SimulationContext as a, type EventHandler as a$, AuditionEngine as a0, AutobiographicalNarrator as a1, type AutobiographicalNarratorConfig as a2, BACKGROUND_DEMAND as a3, type BehavioralProbeResult as a4, BiasDetector as a5, type BiasDetectorConfig as a6, type BodyKind as a7, type BodySignal as a8, type BudgetBand as a9, DefaultVectorMemoryAdapter as aA, DeliberationEngine as aB, DeltaEncoder as aC, type DeltaSnapshot as aD, type Difference as aE, DreamSimulator as aF, type DreamSimulatorConfig as aG, type Duration as aH, type Duty as aI, ESCALATION_DEMAND as aJ, type EffectorDeclaration as aK, type EffectorEntry as aL, type EffectorResult as aM, type EffectorSpec as aN, type EmbeddingProvider as aO, EmpathySimulator as aP, type EmpathySimulatorConfig as aQ, EnergyRegulator as aR, type EnergyRegulatorConfig as aS, type EngineRegistry as aT, type EngineResult as aU, type Envelope as aV, EpisodicConsolidator as aW, type EpisodicConsolidatorConfig as aX, type EventBus as aY, type EventBusConfig as aZ, type EventFilter as a_, type BudgetBands as aa, type BudgetSignal as ab, BunStorageAdapter as ac, type ChunkEnvelope as ad, type CircadianConfig as ae, CircadianOscillator as af, type ClockConfig as ag, type Cognition as ah, type CognitiveHealth as ai, ConfidenceCalibrator as aj, type ConfidenceCalibratorConfig as ak, type Coordinates as al, type CreateWillOptions as am, DEFAULT_BUDGET_BANDS as an, type DeclaredKind as ao, type DeclaredWorld as ap, DefaultEventBus as aq, DefaultMetricCollector as ar, DefaultOrchestrator as as, DefaultReplayRecorder as at, DefaultReplaySession as au, DefaultScenario as av, DefaultSerializer as aw, DefaultSimulation as ax, DefaultSimulationClock as ay, DefaultStateManager as az, type SeededPRNG as b, type PMASnapshot as b$, type EventPayload as b0, ExecutiveEngine as b1, type ExecutiveEngineConfig$1 as b2, Exteroception as b3, type ExteroceptionConfig as b4, ForgettingCurve as b5, type ForgettingCurveConfig as b6, type Found as b7, FrustrationEvaluator as b8, type FrustrationEvaluatorConfig as b9, type MetricCollector as bA, type MetricPoint as bB, type MinimalContext as bC, MockEmbedder as bD, type ModelPrice as bE, type ModelRoute as bF, type ModelRouter as bG, MoralEvaluator as bH, type MoralEvaluatorConfig as bI, MotorSchemaExecutor as bJ, NULL_ARBITER as bK, NULL_ROUTER as bL, type Named as bM, NoveltyDetector as bN, type NoveltyDetectorConfig as bO, OlfactionEngine as bP, OpenAICompatibleEmbedder as bQ, type Orchestrator as bR, type OrchestratorConfig as bS, type OutboxMessage as bT, type PMABehavioral as bU, type PMABelief as bV, type PMAEmotionalBaseline as bW, PMAEvalHarness as bX, type PMAGoal as bY, type PMAIdentity as bZ, type PMAProbe as b_, GENESIS_HASH as ba, GoalManager as bb, type GoalManagerConfig as bc, GustationEngine as bd, type InboundMessageEnvelope as be, type InboundPerceptEnvelope as bf, InhibitionController as bg, type InhibitionControllerConfig as bh, Interoception as bi, type InteroceptionConfig as bj, IntrospectionEngine as bk, type IntrospectionEngineConfig as bl, KNOWN_PROVIDERS as bm, type KindDescription as bn, type KindView as bo, KnownEntityTracker as bp, type KnownEntityTrackerConfig as bq, type KnownProvider as br, type LLMCallMeta as bs, type LLMCompletionRecord as bt, type LLMCompletionSink as bu, type LLMProvider as bv, type LLMWire as bw, LossEvaluator as bx, type LossEvaluatorConfig as by, type MessageEnvelope as bz, type SimulationEntity as c, type SpacedRepetitionConfig as c$, type PerceptEnvelope as c0, PersonaConsolidator as c1, type PersonaConsolidatorConfig as c2, PlanningEngine as c3, type PlanningEngineConfig as c4, type PolicyCounterfactual as c5, type Position as c6, type PriceTable as c7, type ProviderCredential as c8, RECORD_CHAIN as c9, type SchemaPrecondition as cA, SelfModelUpdater as cB, type SelfModelUpdaterConfig as cC, SemanticIntegrator as cD, type SemanticIntegratorConfig as cE, type SensoryInput as cF, type SensorySignal as cG, type SerializationConfig as cH, type SerializationFormat as cI, type SerializedEntity as cJ, type SerializedState as cK, type Serializer as cL, type SessionLogEnvelope as cM, type SharedFile as cN, type SignalProvenance as cO, type Simulation as cP, type SimulationClock as cQ, type SimulationConfig as cR, type SimulationEngine as cS, type SimulationEventBase as cT, type SimulationEventListener as cU, type SleepPressureConfig as cV, SleepPressureRegulator as cW, SocialPerception as cX, type SocialPerceptionConfig as cY, SomatosensationEngine as cZ, SpacedRepetition as c_, ReafferenceEngine as ca, type ReconstructionFidelityReport as cb, type ReconstructionFidelityScores as cc, RecordChain as cd, type RecordStream as ce, type RecordUsageInput as cf, type RelationView as cg, type ReplayComparison as ch, type ReplayConfig as ci, type ReplayDifference as cj, ReplayManager as ck, type ReplayMetadata as cl, type ReplayRecord as cm, type ReplayRecorder as cn, type ReplaySession as co, type ReplyEnvelope as cp, ReputationTracker as cq, type ReputationTrackerConfig as cr, type RequestFields as cs, type RequestFieldsTable as ct, RewardEvaluator as cu, type RewardEvaluatorConfig as cv, type RoutingRule as cw, type Scenario as cx, type ScenarioConfig as cy, type ScenarioValidationResult as cz, type SimulationEvent as d, type StateSnapshot as d0, type Stimulus as d1, type StorageAdapter as d2, StressRegulator as d3, type StressRegulatorConfig as d4, TableRouter as d5, TaskSwitcher as d6, type TaskSwitcherConfig as d7, type TextMessage as d8, TheoryOfMind as d9, type WillMessage as dA, type WillStateSummary as dB, type WillStatus as dC, WillStem as dD, type WillSummary as dE, WorkingMemory as dF, type WorkingMemoryConfig as dG, type WorldView as dH, asFinality as dI, asProvenance as dJ, assembleMind as dK, canonical as dL, chainRouters as dM, clearCompletionRecorder as dN, defaultBaseFor as dO, type effectorInvocation as dP, type effectorInvocationEnvelope as dQ, finalityOf as dR, getCompletionRecorder as dS, isNullArbiter as dT, isNullRouter as dU, knownWireFor as dV, recordHash as dW, resolvePricing as dX, setCompletionRecorder as dY, verifyChain as dZ, viewWorld as d_, type TheoryOfMindConfig as da, type ThingView as db, ThreatEvaluator as dc, type ThreatEvaluatorConfig as dd, type TickListener as de, type TokenLedgerRecord as df, type TokenReportEnvelope as dg, TokenTracker as dh, type TokenTrackerConfig as di, type TokenUsage as dj, type Transduced as dk, type VectorIndex as dl, type VectorMemoryAdapter as dm, type VectorMemoryConfig as dn, type VectorQueryFilter as dp, type VectorQueryResult as dq, type VectorRecord as dr, VisionEngine as ds, type VoiceChunk as dt, type WillAffect as du, type WillBudget as dv, type WillConfig as dw, type WillEffectorAct as dx, type WillEnergy as dy, type WillInstance as dz, type StateManager as e, type Tick as f, type SimulationState as g, type StateCommands as h, type ReasoningFootprint as i, type ReadonlySimulationState as j, type ConflictStrategy as k, type ConflictResolution as l, type ExternalTransport as m, type TransportStatus as n, type ChainVerification as o, type ChainHead as p, type ChainEntry as q, type RecordDigest as r, type AnchoringOptions as s, type WorldDescription as t, type DenialFinality as u, type PolicyArbiter as v, type PolicyInvocation as w, type AckEnvelope as x, type ActionRequest as y, type ActionResult as z };
