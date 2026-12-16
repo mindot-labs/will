@@ -17,6 +17,7 @@ import type { StateManager } from '#core/state.manager'
 import { DEFAULT_FORGETTING_RATE_PER_SECOND } from '#faculties/forgetting.curve'
 import { DEFAULT_BELIEF_DECAY_PER_SECOND } from '#faculties/semantic.engine/types'
 import { POSITION_LEAN } from '#cognition/my.place'
+import { energyParams } from '#stem/tracts/body.door'
 
 export interface EngineConfigEntity {
   id:     string
@@ -55,6 +56,8 @@ export function buildEngineConfigEntities( config: WillConfig, executiveInterval
         criticalEnergyThreshold: 10,
         collapseThreshold:       1,
         recoveryThreshold:       15,
+        // The body the host declared (E7) and a simulated one's collapse policy (E3).
+        ...energyParams( config.energy ),
       },
     },
     {

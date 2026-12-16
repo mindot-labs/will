@@ -125,6 +125,10 @@ export { validateWorld, type WorldGuardResult } from '#stem/guards/world.guard'
 export { DEFAULT_BUDGET_BANDS, type WillBudget, type BudgetBands } from '#stem/tracts/budget.meter'
 export type { BudgetBand, BudgetSignal } from '#cognition/felt.budget'
 
+// The body: what limits a Will, read from its host (energy note, E7).
+export type { WillEnergy } from '#stem/tracts/body.door'
+export type { BodySignal, BodyKind } from '#cognition/felt.body'
+
 // PMA (Personal Mind Archive) snapshot types
 export type {
   PMASnapshot,

@@ -36,6 +36,7 @@ import type { VectorMemoryAdapter } from '#memory/vector.adapter'
 import type { ExternalTransport } from '#stem/tracts/transport'
 import type { AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { WillBudget } from '#stem/tracts/budget.meter'
+import type { WillEnergy } from '#stem/tracts/body.door'
 import type { Cognition, OutboxMessage } from '#types'
 import type { StorageAdapter } from '#core/abstracts'
 import '#stem/profiles/built-in'
@@ -474,6 +475,16 @@ export interface WillConfig {
    * the Will paces nothing.
    */
   budget?: WillBudget
+
+  /**
+   * The body this Will has (energy note, E7). Absent, it has none and feels no
+   * fatigue: energy holds at full and it never collapses. Declare the reserves
+   * that limit it (`{ body: { reserves: { battery: 0.9 } } }`) and energy is
+   * the lowest of them, read through `reportBody` and an effector's `metrics`;
+   * or choose the `simulated` countdown, for a mind that tires. Money is never
+   * a reserve: that is `budget`.
+   */
+  energy?: WillEnergy
 
   /** Whether to persist snapshots between restarts. */
   persistentMemory: boolean

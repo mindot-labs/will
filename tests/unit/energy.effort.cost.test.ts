@@ -33,7 +33,7 @@ function awakeState( metrics: Record<string, number> ): ReadonlySimulationState 
 // starting from 80 (comfortably above the low/critical thresholds, so decay is
 // the only mover).
 async function decayedEnergy( opts: { effort?: number; load?: number } = {} ): Promise<number> {
-  const reg = new EnergyRegulator()
+  const reg = new EnergyRegulator({ simulated: true })
   const commands = ( await reg.react( 10_000, 1, awakeState({
     'energy.level':      80,
     'attention.effort':  opts.effort ?? 0.7,
@@ -69,7 +69,7 @@ describe('EnergyRegulator — effort/load metabolic cost', () => {
   })
 
   it('absent attention metrics, decay falls back to the cost-neutral baseline', async () => {
-    const reg = new EnergyRegulator()
+    const reg = new EnergyRegulator({ simulated: true })
     const commands = ( await reg.react( 10_000, 1, awakeState({ 'energy.level': 80 }), ctx ) ).commands as StateCommands
     const energy = commands.metrics!.find( ([ k ]) => k === 'energy.level')![ 1 ] as number
     expect( energy ).toBeCloseTo( 80 - 0.2, 5 )

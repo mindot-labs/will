@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Energy is what the body has.** `energy: { body?, collapse? }`. A Will that
+  declares a body's reserves (`body: { reserves: { battery: 0.8 } }`) feels
+  100 × the lowest of them, read through the stem's door on a new `body`
+  channel (`will.body(...)`, `stem.reportBody`), applied at the next tick and on
+  the replay tape. Resting saves its effort but restores nothing. A Will with
+  no body holds at full and never collapses; this is now the default. `body:
+  'simulated'` keeps the countdown, which rest and sleep refill, and `collapse`
+  (`true`, `false`, or `{ minGapSeconds }`) says whether it may collapse into
+  forced rest. A rest or sleep now stands the master down for a span (as long
+  as the body asks, or the `seconds` it names), and a forced rest yields to a
+  pending instruction, to a message addressed to the Will and to what a facet
+  handed up. Low energy no longer bypasses the executive interval: a fall into
+  critical is said once (`energy.level.critical`), by salience. The prompt says
+  the level, the reserve that sets it and what restores it; the cost table is
+  gone. An effector's ack may name only a declared reserve (`{ battery: 0.8 }`):
+  any other metric is refused and logged, by either ack path. **Breaking:** a
+  Will that relied on the countdown must say `energy: { body: 'simulated' }`.
 - **A Will feels its budget.** `budget: { usdPerDay, spentUsd? }` gives it a
   day's dollars, the day UTC's. The stem counts each priced call to the day and
   sends the band it reaches through its door, on a new `budget` channel, so it
@@ -13,8 +30,7 @@
   stay out of state. The bands are options (`budget.bands`); `budget.low`,
   `budget.spent` and `budget.restored` come on the event bus. The pace is a
   third term of `readEffectiveParams`, written into neither the base nor the
-  persona prior. The budget's metrics have one writer: an
-  effector's ack that names one is refused.
+  persona prior. The budget's metrics have one writer.
 - **The executive interval is read where it is set.** `isFresh`, the stall
   warning and inhibition read the effective interval each tick; they kept the
   constructor's.

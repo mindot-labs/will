@@ -35,6 +35,7 @@ import type { effectorInvocation } from '#types'
 import type { DeclaredBinding, EffectorDeclaration, SchemaPrecondition } from '#agency/types'
 import type { DenialFinality, PolicyArbiter } from '#stem/policy/arbiter'
 import { checkAnchoring, type AnchoringOptions } from '#stem/tracts/anchor.controller'
+import type { WillEnergy } from '#stem/tracts/body.door'
 import type { SignalProvenance } from '#senses/provenance'
 import type { SharedFile, SignalReferent } from '#senses/index'
 import type { WorldDescription } from '#cognition/world.description'
@@ -162,8 +163,9 @@ export interface WillAffect {
 
 /**
  * The result of an effector your handler ran. Return a bare string as shorthand
- * for `{ success: true, description }`. `metrics` optionally writes world state
- * back into the Will's body (e.g. `{ 'energy.level': 80 }`) — validated finite.
+ * for `{ success: true, description }`. `metrics` says what the act did to a
+ * reserve the Will declared (`energy.body.reserves`), each 0 to 1: a dock that
+ * charged it returns `{ battery: 0.8 }`. Any other name is refused and logged.
  */
 export type EffectorResult = string | {
   success: boolean
@@ -374,6 +376,12 @@ export interface CreateWillOptions {
    * pass the head you last persisted as `resume` to continue the same chain.
    */
   anchoring?: AnchoringOptions
+  /**
+   * The body this Will has. Absent, none: it feels no fatigue. `{ body: 'simulated' }`
+   * for a companion that tires and rests; `{ body: { reserves: { battery: 1 } } }`
+   * for what really limits it, read with `body()`. See `WillConfig.energy`.
+   */
+  energy?: WillEnergy
 }
 
 type WillEvent = 'message' | 'state' | 'effector' | 'emotion' | 'error'
@@ -657,6 +665,21 @@ export class Will {
     return this
   }
 
+  // ── Its body ───────────────────────────────────────────────
+
+  /**
+   * Say how this Will's body stands: a reading of the reserves it declared at
+   * launch, each 0 to 1, any of them. Its energy is the lowest, from the next tick.
+   *
+   *   will.body( { battery: 0.42 } )
+   *
+   * Throws on a reserve it did not declare, or a level out of range.
+   */
+  body( reserves: Record<string, number> ): this {
+    this.stem.reportBody( this.id, reserves )
+    return this
+  }
+
   /**
    * What the Will makes of its world: what you told it, the kinds and things it knows, how
    * they stand to each other, how sure it is, and where it found otherwise (`differs`).
@@ -805,6 +828,7 @@ export class Will {
       initialGoals: opts.initialGoals ?? [],
       ...( opts.seed !== undefined ? { randomSeed: opts.seed, clock: { fixedDeltaMs: 1000, startTime: 0 } } : {} ),
       ...( opts.anchoring ? { anchoring: this._anchoring( opts.anchoring ) } : {} ),
+      ...( opts.energy ? { energy: opts.energy } : {} ),
     }
   }
 

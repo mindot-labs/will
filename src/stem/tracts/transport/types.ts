@@ -21,6 +21,7 @@
 
 import type { effectorInvocation, OutboxMessage } from '#types'
 import type { BudgetSignal } from '#cognition/felt.budget'
+import type { BodySignal } from '#cognition/felt.body'
 
 // ── Shared base ────────────────────────────────────────────────
 
@@ -216,6 +217,14 @@ export interface BudgetEnvelope extends BaseEnvelope, BudgetSignal {
   channel: 'budget'
 }
 
+/**
+ * A reading of the reserves the Will declared (energy note, E7): each 0 to 1,
+ * any of them. The mind's energy is the lowest, from the next tick.
+ */
+export interface BodyEnvelope extends BaseEnvelope, BodySignal {
+  channel: 'body'
+}
+
 export type InboundEnvelope =
   | InboundMessageEnvelope
   | InboundPerceptEnvelope
@@ -225,6 +234,7 @@ export type InboundEnvelope =
   | EscalationEnvelope
   | WorldEnvelope
   | BudgetEnvelope
+  | BodyEnvelope
 
 export type Envelope = OutboundEnvelope | InboundEnvelope
 

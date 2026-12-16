@@ -10,7 +10,8 @@
 //                   these are reportorial: they yield an honest outcome grounded
 //                   in body state and DO NOT directly mutate regulated metrics
 //                   (energy/stress are owned by the regulators — we don't fight
-//                   them). Wiring stance→regulator signals is a later concern.
+//                   them). `rest` alone sets a stance the regulators read: resting
+//                   or sleeping, for a span (energy note, E1).
 //   • communicate — an outward message; dispatched now, confirmed later (async).
 //   • external    — a host-owned effector; emitted now, acked later (async).
 //
@@ -19,6 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { MotorSchema } from '#agency/types'
+import { REST_REMAINING, DEFAULT_REST_SECONDS, DEFAULT_SLEEP_SECONDS } from '#cognition/felt.body'
 
 export type EnactionMode = 'sync' | 'communicate' | 'external'
 
@@ -40,7 +42,14 @@ export interface EnactionContext {
   targetEntityId?: string
   energy:          number   // 0..100
   stress:          number   // 0..100
+  /** A simulated body whose sleep drive's goal is active: a rest carries it out as sleep (E1). */
+  sleepGoal?:      boolean
+  /** How much the body asks for rest, 0..1 (`restNeed`): the share of a default rest it takes. */
+  restNeed?:       number
 }
+
+/** The longest span a rest or sleep may name: a night. */
+const MAX_REST_SECONDS = 8 * 3600
 
 const COMM_SCHEMAS = new Set([ 'reach-out', 'talk', 'text', 'broadcast', 'gesture' ])
 
@@ -80,9 +89,26 @@ function syncStance( ctx: EnactionContext ): Enaction {
   const s01 = clamp01( stress / 100 )
 
   switch( schema.id ){
-    case 'rest':
-      // More restorative the more depleted the Will was.
-      return sync( 0.5 + ( 1 - e01 ) * 0.4, 0.15, 'I let myself recover; the pressure eases a little.')
+    case 'rest': {
+      // A real rest (E1): resting, or sleeping when it carries out the sleep
+      // drive's goal, for the span it names in seconds. The master stands down
+      // until it ends; what refills, if anything, is the body's to say. A rest
+      // nobody named a span for lasts as long as the body asks: rest is the
+      // floor's warmest act, and a reflex reaching for it at a battery of 80%
+      // must not stand the master down for ten minutes.
+      const sleeping = ctx.sleepGoal === true
+      const named    = parameters['seconds']
+      const seconds  = typeof named === 'number' && named > 0
+        ? Math.min( MAX_REST_SECONDS, named )
+        : sleeping ? DEFAULT_SLEEP_SECONDS : Math.round( DEFAULT_REST_SECONDS * ( ctx.restNeed ?? 0 ) )
+      if( seconds <= 0 )
+        return sync( 0.5, 0.05, 'I pause a moment. Nothing in me asks for rest.')
+      return {
+        ...sync( 0.5 + ( 1 - e01 ) * 0.4, 0.15,
+          sleeping ? `I sleep, for ${ Math.round( seconds / 60 ) } minutes.` : `I rest, for ${ Math.round( seconds / 60 ) } minutes.` ),
+        metricDeltas: [ [ sleeping ? 'state.sleeping' : 'state.resting', 1 ], [ REST_REMAINING, seconds ] ],
+      }
+    }
     case 'withdraw':
       return sync( 0.5 + s01 * 0.3, 0.05 + s01 * 0.1, 'I pull back from the press of things; the world quietens.')
     case 'reflect':

@@ -36,6 +36,7 @@ const willId = await stem.createWill({
   persistentMemory: false,
   snapshotInterval: 1000,
   tickIntervalMs:   100,          // fast ticks for the demo (production default: 1000)
+  energy:           { body: 'simulated' },   // a body that tires and rests; none declared, no fatigue
 
   // Communication is opt-in: without these the Will can neither hear nor speak.
   allowedGenericEffectors: [ 'listen', 'talk', 'text' ],

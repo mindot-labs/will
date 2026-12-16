@@ -74,7 +74,7 @@ function createFullMind( config?: Partial<SimulationConfig> ): {
   const engines = new Map<string, any>()
 
   // Shard 0: Regulatory & Perceptual
-  engines.set('energy-regulator', new EnergyRegulator() )
+  engines.set('energy-regulator', new EnergyRegulator({ simulated: true }) )   // a body that tires, as this mind's checks of drain and drive need
   engines.set('sleep-pressure-regulator', new SleepPressureRegulator() )
   engines.set('circadian-oscillator', new CircadianOscillator() )
   engines.set('attention-allocator', new AttentionAllocator() )

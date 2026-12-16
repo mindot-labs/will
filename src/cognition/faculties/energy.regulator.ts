@@ -3,17 +3,17 @@
 // ─────────────────────────────────────────────────────────────
 
 /**
- * EnergyRegulator — maintains the mind's energy pool.
+ * EnergyRegulator — the mind's energy, read from the body it has (felt.body.ts).
  *
- * Energy decays continuously (cognitive work consumes resources).
- * It replenishes during rest states or when external replenishment
- * events occur. Depletion triggers hunger-like drive signals and
- * degrades cognitive performance via modulation.
+ *   none       nothing declared: energy holds at full and never collapses.
+ *   declared   energy is 100 × the lowest reserve the host declared. Rest
+ *              restores none of it; the host does, through the stem's door.
+ *   simulated  the countdown, chosen by the host: being awake drains it,
+ *              rest and sleep refill it, and at 1 the body may collapse into
+ *              forced rest, as the host's collapse policy allows (E3).
  *
- * NEW: Enforces hard system collapse when energy drops below 1.
- * This is the biological equivalent of losing consciousness —
- * the body forces recovery regardless of the Will's decisions.
- * The forced rest state clears when energy recovers past 15.
+ * Whatever the body, a rest or sleep the Will chose (E1) lasts the span it
+ * named, counted here on the clock's delta, and ends here.
  *
  * Part of Shard 0 (Regulatory Layer) — runs every tick, synchronous.
  */
@@ -34,6 +34,8 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel, type GenerativeModelSnapshot } from '#cognition/generative.model'
 
+import { bodyKind, lowestReserve, REST_REMAINING, SINCE_COLLAPSE } from '#cognition/felt.body'
+
 export interface EnergyRegulatorConfig {
   maxEnergy?: number
   baseDecayRate?: number
@@ -44,6 +46,12 @@ export interface EnergyRegulatorConfig {
   collapseThreshold?: number
   /** Energy level at which forced recovery ends and consciousness returns */
   recoveryThreshold?: number
+  /** The countdown body, when no seeded `engine-config-energy` says which. Default false: no fatigue. */
+  simulated?: boolean
+  /** Whether a simulated body may collapse (E3). Default true. */
+  collapse?: boolean
+  /** Seconds a simulated body must go between collapses; 0 for no bound (E3). */
+  collapseMinGapSeconds?: number
   bus?: CognitiveBus
 }
 
@@ -59,6 +67,8 @@ const EFFORT_DECAY_GAIN = 1.0   // ×base decay per unit effort above the homeos
 const EFFORT_BASELINE   = 0.7   // attention's homeostatic effort set-point — cost-neutral
                                 // (mirrors EFFORT_BASELINE in attention.allocator.ts)
 
+type Events = Array<Omit<SimulationEvent, 'id' | 'timestamp' | 'tick'>>
+
 export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
   readonly name     = 'energy-regulator'
   
@@ -69,6 +79,9 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
   private _criticalThreshold: number
   private _collapseThreshold: number
   private _recoveryThreshold: number
+  private _simulated: boolean
+  private _collapse: boolean
+  private _collapseMinGap: number
 
   private _bus: CognitiveBus | null = null
 
@@ -84,6 +97,9 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
     this._criticalThreshold = config.criticalEnergyThreshold ?? 10
     this._collapseThreshold = config.collapseThreshold ?? 1
     this._recoveryThreshold = config.recoveryThreshold ?? 15
+    this._simulated         = config.simulated ?? false
+    this._collapse          = config.collapse ?? true
+    this._collapseMinGap    = config.collapseMinGapSeconds ?? 0
   }
   attachBus( bus: CognitiveBus ): void { this._bus = bus }
 
@@ -119,124 +135,57 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
     state: ReadonlySimulationState,
     context: SimulationContext
   ): Promise<EngineResult> {
+    void context
     this._readConfigFromState( state )
 
     const
+    seconds        = delta / 1000,
+    kind           = bodyKind( state, this._simulated ),
     currentEnergy  = state.metrics.get('energy.level') ?? this._maxEnergy,
-    isResting      = state.metrics.get('state.resting') ?? 0,
-    isSleeping     = state.metrics.get('state.sleeping') ?? 0,
     isForcedRest   = state.metrics.get('state.forced_rest') ?? 0,
-    // Cognitive load (how much is being attended) and voluntary effort (how hard
-    // the mind is engaging its capacity ceiling) are read straight from the
-    // attention metrics. effort's homeostatic baseline is cost-neutral; focusing
-    // above it burns the energy pool faster, standing down (rest) slower.
-    cognitiveLoad  = state.metrics.get('attention.usage')  ?? 0,
-    effort         = state.metrics.get('attention.effort') ?? EFFORT_BASELINE,
-    events:        Array<Omit<SimulationEvent, 'id' | 'timestamp' | 'tick'>> = [],
+    restLeft       = state.metrics.get( REST_REMAINING ) ?? 0,
+    events:        Events = [],
     commands:      StateCommands = { metrics: [] }
 
-    // Metabolic cost of cognition: cognitive load and sustained effort both raise
-    // the rate at which being awake drains energy. Clamped ≥ 0.5 so a calm, idle
-    // mind still ticks down at roughly half the base rate.
-    const activityMultiplier = Math.max(
-      0.5,
-      1.0 + cognitiveLoad * LOAD_DECAY_GAIN + ( effort - EFFORT_BASELINE ) * EFFORT_DECAY_GAIN
-    )
+    // ── A rest or sleep the Will chose ends with its span (E1) ──
+    // Counted on the clock's delta, never the wall: fixed in tests, from the
+    // tape in a replay. A forced rest is the body's, and outlasts it.
+    if( restLeft > 0 ){
+      const left = Math.max( 0, restLeft - seconds )
+      commands.metrics!.push([ REST_REMAINING, left ])
+      if( left === 0 ){
+        commands.metrics!.push([ 'state.sleeping', 0 ])
+        if( isForcedRest === 0 ) commands.metrics!.push([ 'state.resting', 0 ])
+      }
+    }
 
     let newEnergy: number
 
-    // ── Forced rest (system collapse) — guaranteed recovery ──
-    if( isForcedRest > 0 || currentEnergy < this._collapseThreshold ){
-      // Body is forcing recovery. Energy always increases during forced rest.
-      // This is stronger than normal rest — the system is unconscious.
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * 1.5 * ( delta / 1000 )
-      )
+    if( kind === 'simulated')
+      newEnergy = this._simulate( seconds, tick, state, currentEnergy, isForcedRest, events, commands )
 
-      // Ensure forced_rest stays set
-      commands.metrics!.push([ 'state.forced_rest', 1 ])
-      commands.metrics!.push([ 'state.resting', 1 ])
+    else {
+      // Read from the body, never counted down: the lowest declared reserve, or
+      // full with none. Rest restores none of it; the host does (Direction 5).
+      const lowest = lowestReserve( state )
+      newEnergy = lowest ? this._maxEnergy * Math.max( 0, Math.min( 1, lowest.level ) ) : this._maxEnergy
 
-      // Clear forced rest when recovered past the recovery threshold
-      if( newEnergy >= this._recoveryThreshold ){
+      // Only a simulated body collapses. One left from before (a Will whose
+      // host stopped simulating it) is let go.
+      if( isForcedRest > 0 ){
         commands.metrics!.push([ 'state.forced_rest', 0 ])
         commands.metrics!.push([ 'state.resting', 0 ])
-
-        events.push({
-          type: 'energy.consciousness_regained',
-          source: this.name,
-          payload: { energy: newEnergy, recoveryThreshold: this._recoveryThreshold },
-        })
-      }
-
-      // Periodic log during forced rest
-      if( tick % 100 === 0 ){
-        logger.info(`[energy] forced recovery — unconscious (energy=${newEnergy.toFixed(0)}, target=${this._recoveryThreshold})`)
       }
     }
-    // ── Voluntary rest or sleep ─────────────────────────────
-    else if( isSleeping > 0 ){
-      // Deep rest — rapid dissipation
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * 2 * ( delta / 1000 )
-      )
 
-      if( currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8 )
-        events.push({
-          type: 'energy.replenished',
-          source: this.name,
-          payload: { previous: currentEnergy, current: newEnergy },
-        })
-    }
-    else if( isResting > 0 ){
-      // Light rest — moderate dissipation
-      newEnergy = Math.min(
-        this._maxEnergy,
-        currentEnergy + this._restReplenishRate * ( delta / 1000 )
-      )
-
-      if( currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8 )
-        events.push({
-          type: 'energy.replenished',
-          source: this.name,
-          payload: { previous: currentEnergy, current: newEnergy },
-        })
-    }
-    else {
-      // Awake — accumulate pressure
-      const decay = this._baseDecayRate * activityMultiplier * ( delta / 1000 )
-      const passiveRecovery = currentEnergy <= this._criticalThreshold
-        ? this._baseDecayRate * 0.5 * ( delta / 1000 )
-        : 0
-      newEnergy = Math.max( 0, currentEnergy - decay + passiveRecovery )
-
-      // ── System collapse event ───────────────────────────
-      if( currentEnergy > this._collapseThreshold && newEnergy <= this._collapseThreshold ){
-        events.push({
-          type: 'energy.system_collapse',
-          source: this.name,
-          payload: {
-            energy: newEnergy,
-            reason: 'Energy depleted below critical threshold. Body forcing recovery.',
-            collapseThreshold: this._collapseThreshold,
-          },
-        })
-
-        // Immediately enter forced rest
-        commands.metrics!.push([ 'state.forced_rest', 1 ])
-        commands.metrics!.push([ 'state.resting', 1 ])
-      }
-
-      // Critical depletion event
-      if( currentEnergy > this._criticalThreshold && newEnergy <= this._criticalThreshold )
-        events.push({
-          type: 'energy.critical',
-          source: this.name,
-          payload: { level: newEnergy, threshold: this._criticalThreshold },
-        })
-    }
+    // Critical depletion: said once, at the crossing (E5).
+    const crossedIntoCritical = currentEnergy > this._criticalThreshold && newEnergy <= this._criticalThreshold
+    if( crossedIntoCritical )
+      events.push({
+        type: 'energy.critical',
+        source: this.name,
+        payload: { level: newEnergy, threshold: this._criticalThreshold },
+      })
 
     // Clamp and store
     newEnergy = Math.max( 0, Math.min( this._maxEnergy, newEnergy ) )
@@ -289,7 +238,10 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
 
     // Phase C: publish cognitive event
     const _bus = this._bus
-    if( _bus && newEnergy < 20 )
+    // A crossing into critical ignites once, by its salience (E5). Published on
+    // every tick below 20 it charged the workspace without end, and the master
+    // thought more often the weaker the body.
+    if( _bus && crossedIntoCritical )
       _bus.publish({ type: 'energy.level.critical', version: 1, sourceEngine: this.name, salience: Math.max( 0.8, this._model.observe('energy.critical', 1 - newEnergy / 100 ).salience ), payload: { level: newEnergy } })
     // Phase D + F: rich state-change event — gated by prediction error
     if( _bus ){
@@ -299,6 +251,132 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
         _bus.publish({ type: 'energy.state.changed', version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { level: newEnergy, zoneCode, stressLoad: state.metrics.get('stress.load') ?? 0, interoceptionComfort: state.metrics.get('interoception.comfort') ?? 0.5 } })
     }
     return { events: events.length > 0 ? events : undefined, commands }
+  }
+
+  // ── The simulated body ──────────────────────────────────
+
+  /**
+   * The countdown a host chose (`body: 'simulated'`): being awake drains,
+   * rest and sleep refill, and at the collapse threshold the body forces a
+   * rest, as the collapse policy allows (E3). Returns the new energy; pushes
+   * what it changes onto `events` and `commands`.
+   */
+  private _simulate(
+    seconds:       number,
+    tick:          Tick,
+    state:         ReadonlySimulationState,
+    currentEnergy: number,
+    isForcedRest:  number,
+    events:        Events,
+    commands:      StateCommands,
+  ): number {
+    const
+    isResting      = state.metrics.get('state.resting') ?? 0,
+    isSleeping     = state.metrics.get('state.sleeping') ?? 0,
+    sinceCollapse  = state.metrics.get( SINCE_COLLAPSE ),
+    mayCollapse    = this._mayCollapse( sinceCollapse ),
+    // Cognitive load (how much is being attended) and voluntary effort (how hard
+    // the mind is engaging its capacity ceiling) are read straight from the
+    // attention metrics. effort's homeostatic baseline is cost-neutral; focusing
+    // above it burns the energy pool faster, standing down (rest) slower.
+    cognitiveLoad  = state.metrics.get('attention.usage')  ?? 0,
+    effort         = state.metrics.get('attention.effort') ?? EFFORT_BASELINE
+
+    if( sinceCollapse !== undefined ) commands.metrics!.push([ SINCE_COLLAPSE, sinceCollapse + seconds ])
+
+    // Metabolic cost of cognition: cognitive load and sustained effort both raise
+    // the rate at which being awake drains energy. Clamped ≥ 0.5 so a calm, idle
+    // mind still ticks down at roughly half the base rate.
+    const activityMultiplier = Math.max(
+      0.5,
+      1.0 + cognitiveLoad * LOAD_DECAY_GAIN + ( effort - EFFORT_BASELINE ) * EFFORT_DECAY_GAIN
+    )
+
+    let newEnergy: number
+
+    // ── Forced rest (system collapse) — guaranteed recovery ──
+    if( isForcedRest > 0 || ( mayCollapse && currentEnergy < this._collapseThreshold ) ){
+      // Body is forcing recovery. Energy always increases during forced rest.
+      // This is stronger than normal rest — the system is unconscious.
+      newEnergy = Math.min(
+        this._maxEnergy,
+        currentEnergy + this._restReplenishRate * 1.5 * seconds
+      )
+
+      // Ensure forced_rest stays set
+      commands.metrics!.push([ 'state.forced_rest', 1 ])
+      commands.metrics!.push([ 'state.resting', 1 ])
+
+      // Clear forced rest when recovered past the recovery threshold
+      if( newEnergy >= this._recoveryThreshold ){
+        commands.metrics!.push([ 'state.forced_rest', 0 ])
+        commands.metrics!.push([ 'state.resting', 0 ])
+
+        events.push({
+          type: 'energy.consciousness_regained',
+          source: this.name,
+          payload: { energy: newEnergy, recoveryThreshold: this._recoveryThreshold },
+        })
+      }
+
+      // Periodic log during forced rest
+      if( tick % 100 === 0 ){
+        logger.info(`[energy] forced rest (energy=${newEnergy.toFixed(0)}, until ${this._recoveryThreshold})`)
+      }
+    }
+    // ── Voluntary rest or sleep ─────────────────────────────
+    else if( isSleeping > 0 || isResting > 0 ){
+      // Sleep refills twice as fast as rest.
+      newEnergy = Math.min(
+        this._maxEnergy,
+        currentEnergy + this._restReplenishRate * ( isSleeping > 0 ? 2 : 1 ) * seconds
+      )
+
+      if( currentEnergy < this._maxEnergy * 0.5 && newEnergy >= this._maxEnergy * 0.8 )
+        events.push({
+          type: 'energy.replenished',
+          source: this.name,
+          payload: { previous: currentEnergy, current: newEnergy },
+        })
+    }
+    else {
+      // Awake — accumulate pressure
+      const decay = this._baseDecayRate * activityMultiplier * seconds
+      const passiveRecovery = currentEnergy <= this._criticalThreshold
+        ? this._baseDecayRate * 0.5 * seconds
+        : 0
+      newEnergy = Math.max( 0, currentEnergy - decay + passiveRecovery )
+
+      // A collapse the policy does not allow now: energy floors at critical.
+      if( !mayCollapse )
+        newEnergy = Math.max( newEnergy, Math.min( currentEnergy, this._criticalThreshold ) )
+
+      // ── System collapse event ───────────────────────────
+      else if( currentEnergy > this._collapseThreshold && newEnergy <= this._collapseThreshold ){
+        events.push({
+          type: 'energy.system_collapse',
+          source: this.name,
+          payload: {
+            energy: newEnergy,
+            reason: 'Energy depleted below critical threshold. Body forcing recovery.',
+            collapseThreshold: this._collapseThreshold,
+          },
+        })
+
+        // Immediately enter forced rest
+        commands.metrics!.push([ 'state.forced_rest', 1 ])
+        commands.metrics!.push([ 'state.resting', 1 ])
+        commands.metrics!.push([ SINCE_COLLAPSE, 0 ])
+      }
+    }
+
+    return newEnergy
+  }
+
+  /** Whether the collapse policy lets the body collapse now (E3). */
+  private _mayCollapse( sinceCollapse: number | undefined ): boolean {
+    if( !this._collapse ) return false
+    return this._collapseMinGap <= 0 || sinceCollapse === undefined || sinceCollapse >= this._collapseMinGap
   }
 
   // ── Config hot-reload ────────────────────────────────────
@@ -316,5 +394,7 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
     if( p.criticalEnergyThreshold != null ) this._criticalThreshold = p.criticalEnergyThreshold
     if( p.collapseThreshold     != null ) this._collapseThreshold = p.collapseThreshold
     if( p.recoveryThreshold     != null ) this._recoveryThreshold = p.recoveryThreshold
+    if( p.collapse              != null ) this._collapse          = p.collapse === 1
+    if( p.collapseMinGapSeconds != null ) this._collapseMinGap    = p.collapseMinGapSeconds
   }
 }

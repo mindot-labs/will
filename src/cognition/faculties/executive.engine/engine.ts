@@ -913,7 +913,8 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     // Evaluate gating
     const gatingDeps: GatingDependencies = {
       generativeModel: this._generativeModel,
-      hasPendingWork: this.hasPendingWork
+      hasPendingWork: this.hasPendingWork,
+      hasPendingEscalation: this._escalations.size > 0
     }
 
     const result = evaluateGating( state, tick, gatingDeps, this._gatingState )
