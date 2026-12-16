@@ -149,14 +149,14 @@ export class EnergyRegulator implements SimulationEngine, CognitiveEngine {
 
     // ── A rest or sleep the Will chose ends with its span (E1) ──
     // Counted on the clock's delta, never the wall: fixed in tests, from the
-    // tape in a replay. A forced rest is the body's, and outlasts it.
+    // tape in a replay.
     if( restLeft > 0 ){
       const left = Math.max( 0, restLeft - seconds )
       commands.metrics!.push([ REST_REMAINING, left ])
-      if( left === 0 ){
-        commands.metrics!.push([ 'state.sleeping', 0 ])
-        if( isForcedRest === 0 ) commands.metrics!.push([ 'state.resting', 0 ])
-      }
+      // A forced rest outlasts it: the forced branch below sets resting again,
+      // after this, and the last write wins.
+      if( left === 0 )
+        commands.metrics!.push([ 'state.sleeping', 0 ], [ 'state.resting', 0 ])
     }
 
     let newEnergy: number
