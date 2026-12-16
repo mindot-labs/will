@@ -129,6 +129,13 @@ export class DeliberationEngine implements CognitiveEngine {
       return { commands: { set: [ this._commit( id, meta, { chosen: provisional }, candidates, 'no-executive') ],
         ...( del.length > 0 ? { delete: del } : {} ) } }
 
+    // A rest stands the master down, and its deliberation with it (E1, S3): the
+    // facet is the master's own thinking. The substrate's winner stands, as
+    // with no executive; what is asked of the Will still wakes the master.
+    if( standsDown( state ) )
+      return { commands: { set: [ this._commit( id, meta, { chosen: provisional }, candidates, 'resting') ],
+        ...( del.length > 0 ? { delete: del } : {} ) } }
+
     // Deliberate through a UNIFIED facet (same persona/context as the master).
     const decided = await this._deliberate( state, candidates, provisional, meta )
     const chosen  = decided.chosen
@@ -362,4 +369,10 @@ function opaqueToTheMind( id: string ): boolean {
 
 function isRecord( v: unknown ): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray( v )
+}
+
+/** The master is standing down: a rest or sleep it chose, an idle one, or a simulated body's collapse. */
+function standsDown( state: ReadonlySimulationState ): boolean {
+  const m = state.metrics
+  return ( m.get('state.resting') ?? 0 ) > 0 || ( m.get('state.sleeping') ?? 0 ) > 0 || ( m.get('state.forced_rest') ?? 0 ) > 0
 }

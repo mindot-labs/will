@@ -18,6 +18,7 @@ import { DEFAULT_FORGETTING_RATE_PER_SECOND } from '#faculties/forgetting.curve'
 import { DEFAULT_BELIEF_DECAY_PER_SECOND } from '#faculties/semantic.engine/types'
 import { POSITION_LEAN } from '#cognition/my.place'
 import { energyParams } from '#stem/tracts/body.door'
+import { IDLE_REST_CONFIG, idleRestParams } from '#cognition/idle.rest'
 
 export interface EngineConfigEntity {
   id:     string
@@ -59,6 +60,12 @@ export function buildEngineConfigEntities( config: WillConfig, executiveInterval
         // The body the host declared (E7) and a simulated one's collapse policy (E3).
         ...energyParams( config.energy ),
       },
+    },
+    // Resting when nothing is owed (energy note, S3): a host's option, off (0) by default.
+    {
+      id: IDLE_REST_CONFIG,
+      engine: 'idle-rest',
+      params: idleRestParams( config.idleRest ),
     },
     {
       id: 'engine-config-sleep',

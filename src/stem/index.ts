@@ -56,6 +56,7 @@ import { stateHash, type RestoredStart } from '#stem/tracts/anchor.controller'
 import type { InboundEnvelope } from '#stem/tracts/transport/types'
 import { mergeIdentity } from '#cognition/identity.entity'
 import { declareWorld } from '#cognition/declared.world'
+import { resolveIdleRest } from '#cognition/idle.rest'
 import type { WorldDescription } from '#cognition/world.description'
 import { guardedWorld } from '#stem/guards/world.guard'
 
@@ -261,6 +262,7 @@ export class WillStem {
     if( config.anchoring ) checkAnchoring( config.anchoring )
     if( config.budget ) resolveBudget( config.budget )   // refused before a mind is assembled
     if( config.energy ) resolveEnergy( config.energy )
+    if( config.idleRest ) resolveIdleRest( config.idleRest )
 
     const
     { simulation, cognition, outbox, world } = assembleMind( config.id, config )

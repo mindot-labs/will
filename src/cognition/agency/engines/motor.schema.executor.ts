@@ -42,7 +42,7 @@ import { enact, type Enaction } from '#agency/execution.primitives'
 import { revokedIntentIds, revocationId, staleRevocationIds } from '#agency/revocation'
 import { addressesOf } from '#cognition/social.identity'
 import { lastAnsweredByEntity } from '#agency/conversation.aim'
-import { bodyKind, restNeed } from '#cognition/felt.body'
+import { bodyKind, restNeed, hasSleepGoal } from '#cognition/felt.body'
 import {
   CONSEQUENCE_TYPE, CONSEQUENCE_TTL_TICKS, ENACTED_TYPE,
   consequenceEntity, enactedEntity, fnv1a, paramsKey, spokenAtByEntity } from '#agency/consequence'
@@ -1056,14 +1056,6 @@ function outcomeEntity( tick: Tick, intent: Intent, enaction: Enaction, predicte
 }
 
 /** The sleep drive's goal is active (goal.manager's `drive.sleep` mapping, tagged `sleep`). */
-function hasSleepGoal( state: ReadonlySimulationState ): boolean {
-  for( const e of state.entities.values() )
-    if( e.type === 'goal' && e.metadata?.['status'] === 'active' && Array.isArray( e.metadata?.['tags'] )
-        && ( e.metadata['tags'] as unknown[] ).includes('sleep') ) return true
-
-  return false
-}
-
 function readIntent( id: string, m: ReadonlyMap<string, unknown> | Record<string, unknown> | undefined ): Intent {
   const meta = ( m ?? {} ) as Record<string, unknown>
   return {

@@ -34,6 +34,7 @@ import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import type { SessionLogger } from '#stem/tracts/session.logger'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { GenerativeModel } from '#cognition/generative.model'
+import { DRIVE_GOAL_TAG } from '#cognition/idle.rest'
 
 export interface GoalManagerConfig {
   /** Maximum active goals at once */
@@ -174,6 +175,8 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
   // ── Blocked-goal detection ─────────────────────────────────
   private _goalLastProgress = new Map<string, number>()  // goalId → last progress
   private _goalStuckSince   = new Map<string, Tick>()    // goalId → tick stuck began
+  /** Drives whose goal the Will gave up on, by the goal's first two tags: not re-adopted until the drive eases. */
+  private _gaveUpOn         = new Set<string>()
 
   private _energyLevel: number = 100
   private _sleepPressure: number = 0
@@ -648,6 +651,7 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
       // threw and the goal stayed active forever — still competing for salience,
       // with the rest of the deferred-effects flush for that tick lost with it.
       if( reason ) goal.abandonedReason = reason
+      this._noteGaveUp( goal )
 
       this._sessionLogger?.write({
         type:        'goal.abandoned',
@@ -738,7 +742,13 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
 
     for( const mapping of driveMappings ){
       const driveIntensity = state.metrics.get( mapping.drive ) ?? 0
-      if( driveIntensity < mapping.threshold ) continue
+      const kind = `${ mapping.tags[0] }|${ mapping.tags[1] }`
+      // Hysteresis on giving up, as on completing: a goal the Will gave up on is
+      // re-adopted once its drive has eased and risen again. Re-adopted at once, a
+      // goal it could not move was abandoned and respawned every few minutes, and
+      // each round restarted the frustration that had ended it (GWT gate 6e).
+      if( driveIntensity < mapping.threshold ){ this._gaveUpOn.delete( kind ); continue }
+      if( this._gaveUpOn.has( kind ) ) continue
 
       const existing = Array.from( this._goals.values() )
                             .find( g => {
@@ -758,7 +768,7 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
       // threshold mismatch found in a session log: seek-engagement spawned while
       // `emotion.boredom < 40` was already true, producing one age-0 "achievement" per tick.)
       if( !existing && !this._isConditionMet( mapping.completionCondition, state ) )
-        this.addGoal( mapping.goalDesc, mapping.priority, mapping.tags, undefined, undefined, mapping.completionType ?? 'metric', mapping.completionCondition )
+        this.addGoal( mapping.goalDesc, mapping.priority, [ ...mapping.tags, DRIVE_GOAL_TAG ], undefined, undefined, mapping.completionType ?? 'metric', mapping.completionCondition )
     }
   }
 
@@ -1136,6 +1146,7 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
       if( goal.status !== 'active') continue
       if( goal.priority < this._deactivationThreshold ){
         goal.status = 'abandoned'
+        this._noteGaveUp( goal )
         continue
       }
 
@@ -1148,9 +1159,16 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
       // stuck goal is pursued much longer before the mind gives up on it.
       const scaledPatience = patienceTicks * ( 1 + goal.priority * this._gritPatienceScale )
       const age = tick - goal.activatedAt
-      if( age > scaledPatience && goal.progress < 0.1 )
+      if( age > scaledPatience && goal.progress < 0.1 ){
         goal.status = 'abandoned'
+        this._noteGaveUp( goal )
+      }
     }
+  }
+
+  /** A drive's goal given up is not taken straight back up (GWT gate 6e): see the drive loop. */
+  private _noteGaveUp( goal: GoalState ): void {
+    if( goal.tags.includes( DRIVE_GOAL_TAG ) ) this._gaveUpOn.add( `${ goal.tags[0] }|${ goal.tags[1] }` )
   }
 
   // ── Internal: persistence ────────────────────────────────

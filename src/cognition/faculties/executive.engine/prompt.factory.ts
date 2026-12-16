@@ -56,6 +56,7 @@ import { beingWord, oneLine } from '#cognition/social.identity'
 import { sayAbout, type SignalReferent } from '#senses/about'
 import { listing } from '#cognition/declared.world'
 import { readBudgetBand, budgetWords } from '#cognition/felt.budget'
+import { readIdleRest, IDLE_SECONDS, IDLE_WOKE } from '#cognition/idle.rest'
 import { bodyKind, lowestReserve } from '#cognition/felt.body'
 import { renderItemData, renderBroughtBack, moreLine, sectionPage, compactText, type CallView, type BroughtBack, type BroughtBackList, type RecallSection } from '#faculties/executive.engine/view'
 
@@ -975,6 +976,7 @@ completionType guide:
     const stressGuidance = this._buildStressGuidance( stress )
     const sleepGuidance  = this._buildSleepGuidance( sleepPressure )
     const dayReserve     = this._buildDayReserve( state )
+    const idleRest       = this._buildIdleRest( state )
 
     // Tonic threat line — only when elevated. This keeps a sustained threat in
     // view even once its events have habituated out of the workspace (so
@@ -1024,7 +1026,7 @@ ${temporalLine( timeOfDay, circadian )}
 Cognitive capacity:${capacityNote}
 Epistemic uncertainty: ${( epistemicUncertainty * 100 ).toFixed( 0 )}%${uncertaintyLabel}
 Tick: ${state.tick}
-${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}`
+${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}${idleRest}`
 
     const affectBlock =
 `## How I Feel
@@ -1358,6 +1360,24 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
     const words = budgetWords( readBudgetBand( state ) )
     if( !words ) return ''
     return `\n## Today's Reserve\nI am ${words} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`
+  }
+
+  /**
+   * Resting when nothing is owed (energy note, S3), when the host chose it. With
+   * nothing owed, the Will is told it may rest and what wakes it; the first cycle
+   * after an idle rest is told how long it rested and why it woke.
+   */
+  private static _buildIdleRest( state: ReadonlySimulationState ): string {
+    const woke = state.entities.get( IDLE_WOKE )?.metadata
+    if( woke ){
+      const minutes = Math.max( 1, Math.round( ( woke['seconds'] as number ) / 60 ) )
+      return `\n## Back From Rest\nI rested for ${ minutes } minute${ minutes === 1 ? '' : 's' }, with nothing asked of me. ${ woke['by'] === 'its span ending' ? 'The rest ran its span.' : `${ String( woke['by'] ).replace( /^./, c => c.toUpperCase() ) } woke me.` }`
+    }
+
+    const { afterSeconds } = readIdleRest( state )
+    if( afterSeconds <= 0 || ( state.metrics.get( IDLE_SECONDS ) ?? 0 ) <= 0 ) return ''
+    const minutes = Math.max( 1, Math.round( afterSeconds / 60 ) )
+    return `\n## Nothing Is Owed\nNothing is asked of me, no goal is open and no one is talking with me. I may rest a while (the rest act, with seconds); an instruction, a message for me, a goal or something striking wakes me. After ${ minutes } quiet minute${ minutes === 1 ? '' : 's' } I rest of myself.`
   }
 
   /**

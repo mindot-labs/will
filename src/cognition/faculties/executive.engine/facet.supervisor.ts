@@ -215,6 +215,16 @@ export class FacetSupervisor {
   get size(): number { return this._facets.size }
 
   /**
+   * Whether someone is in conversation with the Will: a facet keyed to a thread
+   * (`conversation:<who>`, audition's spawn). A deliberation's or an outreach's
+   * facet is the mind's own work, not something owed (energy note, S3).
+   */
+  get inConversation(): boolean {
+    for( const key of this._byKey.keys() ) if( key.startsWith('conversation:') ) return true
+    return false
+  }
+
+  /**
    * The facet already carrying `key`, if any — WITHOUT opening one.
    *
    * Lets a caller ask "am I already attending to this?" and act differently when

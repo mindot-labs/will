@@ -30,6 +30,17 @@ export const SINCE_COLLAPSE  = 'energy.since_collapse'
 export const DEFAULT_REST_SECONDS  = 600
 /** How long a sleep lasts when the act names no span: long enough to clear a sleep drive's pressure. */
 export const DEFAULT_SLEEP_SECONDS = 900
+/** The longest span a rest or sleep may name: a night. */
+export const MAX_REST_SECONDS = 8 * 3600
+
+/** The sleep drive's goal is active: a rest carries it out as sleep, for a simulated body (E1). */
+export function hasSleepGoal( state: ReadonlySimulationState ): boolean {
+  for( const e of state.entities.values() )
+    if( e.type === 'goal' && e.metadata?.['status'] === 'active' && Array.isArray( e.metadata?.['tags'] )
+        && ( e.metadata['tags'] as unknown[] ).includes('sleep') ) return true
+
+  return false
+}
 
 export const reserveMetric = ( name: string ): string => `${RESERVE_PREFIX}${name}`
 

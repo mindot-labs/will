@@ -19,6 +19,8 @@ import { GOAL_STILL_BLOCKED_SALIENCE } from '#faculties/goal.manager'
 import { AffectiveBlender } from '#faculties/affective.blender'
 import { settlementEntity, settlementId } from '#agency/settlement'
 import { WorkingMemory } from '#faculties/working.memory'
+import { FrustrationEvaluator } from '#faculties/frustration.evaluator'
+import { EARLY_IGNITION_SALIENCE } from '#faculties/executive.engine/config'
 
 const CTX = {} as unknown as SimulationContext
 
@@ -210,5 +212,39 @@ describe('an active goal does not flicker in working memory (6e)', () => {
     expect( Math.min( ...loads ) ).toBe( 1 )
     const late = spy.events.filter( e => e.type === 'memory.working.changed').slice( 20 )
     expect( late.every( e => e.salience < WORKSPACE_THRESHOLD ) ).toBe( true )
+  })
+})
+
+describe('a held frustration is not a fresh surprise (6e)', () => {
+  it('a goal stuck for minutes publishes elevated frustration by its surprise, so it does not keep waking the master', async () => {
+    const fe = new FrustrationEvaluator(); const spy = busSpy(); fe.attachBus( spy.bus )
+    for( let t = 1; t <= 400; t++ ){
+      if( t % 20 === 0 ) for( const g of [ 'g1', 'g2', 'g3' ] )
+        fe.onCognitiveEvent( { type: 'goal.blocked', version: 1, sourceEngine: 'goal-manager', salience: 0.3, payload: { goalId: g, ticksStuck: t, priority: 0.9 } } as never )
+      await fe.react( 1000, t, state( t ), CTX )
+    }
+    const elevated = spy.events.filter( e => e.type === 'emotion.frustration.elevated')
+    expect( elevated.length ).toBeGreaterThan( 0 )
+    expect( elevated.every( e => ( e.payload['frustration'] as number ) > 0.5 ) ).toBe( true )
+    expect( elevated.filter( e => e.salience >= EARLY_IGNITION_SALIENCE ).length ).toBeLessThanOrEqual( 2 )
+  })
+})
+
+describe('a drive\'s goal given up is not taken straight back up (6e)', () => {
+  it('is re-adopted only once the drive has eased and risen again', async () => {
+    const gm = new GoalManager()
+    const bored  = { 'drive.seek_engagement': 0.8, 'emotion.boredom': 0.95, 'emotion.frustration': 0.9 }
+    const engaged = ( t: number ) => gm.getActiveGoals().filter( g => g.tags.includes('engagement') ).length + 0 * t
+    let t = 1, adopted = 0, last = 0
+    const step = async ( metrics: Record<string, number> ) => {
+      await gm.react( 1000 as never, t as never, state( t, metrics ), CTX )
+      const now = engaged( t ); if( now > last ) adopted++; last = now; t++
+    }
+    while( t <= 1500 ) await step( bored )
+    expect( adopted ).toBe( 1 )                    // given up once, never respawned while still bored
+    expect( engaged( t ) ).toBe( 0 )
+    for( let i = 0; i < 5; i++ ) await step( { 'drive.seek_engagement': 0.1, 'emotion.boredom': 0.95 } )
+    await step( bored )
+    expect( engaged( t ) ).toBe( 1 )               // eased and rose again: taken up anew
   })
 })
