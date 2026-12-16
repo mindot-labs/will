@@ -3770,6 +3770,35 @@ var SleepPressureRegulator = class {
 // src/cognition/acp.ts
 var ACP_SELF_PRECISION = 0.35;
 
+// src/cognition/felt.budget.ts
+var BUDGET_BAND = "budget.band";
+var BUDGET_DELIBERATE_RISE = "budget.deliberate_rise";
+var BUDGET_INTERVAL_FACTOR = "budget.interval_factor";
+function isBudgetMetric(key) {
+  return key.startsWith("budget.");
+}
+var SPENT = 3;
+function readBudgetBand(state) {
+  return state.metrics?.get(BUDGET_BAND) ?? 0;
+}
+function isSpent(state) {
+  return readBudgetBand(state) >= SPENT;
+}
+function budgetWords(band) {
+  return band >= 3 ? "spent" : band >= 2 ? "nearly spent" : band >= 1 ? "running low" : null;
+}
+function applyBudgetTerm(state, engineConfigId, params) {
+  if (engineConfigId !== "engine-config-executive") return;
+  const rise = state.metrics?.get(BUDGET_DELIBERATE_RISE) ?? 0, factor = state.metrics?.get(BUDGET_INTERVAL_FACTOR) ?? 1;
+  if (typeof params.deliberateThreshold === "number") params.deliberateThreshold += rise;
+  if (typeof params.executiveInterval === "number") params.executiveInterval *= factor;
+}
+function budgetEventType(from, to) {
+  if (to === from) return null;
+  if (to < from) return "budget.restored";
+  return to >= SPENT ? "budget.spent" : "budget.low";
+}
+
 // src/cognition/persona.prior.ts
 var PERSONA_PRIOR_ID = "persona-prior";
 var PERSONA_PRIOR_TYPE = "persona.prior";
@@ -3784,6 +3813,7 @@ function readEffectiveParams(state, engineConfigId) {
   for (const [key, delta] of Object.entries(prior))
     if (typeof out[key] === "number" && typeof delta === "number")
       out[key] = out[key] + delta;
+  applyBudgetTerm(state, engineConfigId, out);
   return out;
 }
 function readBaseParams(state, engineConfigId) {
@@ -6605,7 +6635,8 @@ var Interoception = class {
       "circadian.alertness",
       "circadian.mood_baseline",
       "attention.usage",
-      "cognitive.load"
+      "cognitive.load",
+      BUDGET_BAND
     ];
     this._emitDetailEvent = config.emitDetailEvent ?? false;
   }
@@ -6713,6 +6744,7 @@ var Interoception = class {
     for (const metric3 of this._monitoredMetrics) {
       const value = state.metrics.get(metric3);
       if (value === void 0) continue;
+      if (metric3 === BUDGET_BAND && value < 1) continue;
       const interpretation = this._interpret(metric3, value);
       const intensity = this._computeIntensity(metric3, value);
       signals.push({ metric: metric3, value, interpretation, intensity });
@@ -6724,6 +6756,8 @@ var Interoception = class {
    */
   _interpret(metric3, value) {
     switch (metric3) {
+      case BUDGET_BAND:
+        return budgetWords(value) ?? "within my means";
       case "energy.level":
         return value < 10 ? "exhausted" : value < 30 ? "tired" : value < 50 ? "low energy" : value < 70 ? "energetic" : "fully energized";
       case "sleep.pressure":
@@ -6761,6 +6795,8 @@ var Interoception = class {
         return value < 0.3 ? 0.5 - value : value > 0.8 ? (value - 0.8) * 2.5 : 0.1;
       case "cognitive.load":
         return value;
+      case BUDGET_BAND:
+        return value / 3;
       default:
         return Math.min(1, Math.abs(value));
     }
@@ -6796,7 +6832,8 @@ var Interoception = class {
       "stress.load": 0.3,
       "circadian.mood_baseline": 0.1,
       "attention.usage": 0.05,
-      "cognitive.load": 0.05
+      "cognitive.load": 0.05,
+      [BUDGET_BAND]: 0.15
     };
     let weightedComfort = 0;
     let totalWeight = 0;
@@ -6824,6 +6861,8 @@ var Interoception = class {
         return value > 0.8 ? 0.3 : value < 0.2 ? 0.4 : 0.8;
       case "cognitive.load":
         return 1 - value;
+      case BUDGET_BAND:
+        return 1 - value / 3;
       default:
         return 0.5;
     }
@@ -14265,7 +14304,7 @@ ${continuity}` : "";
     const energyGuidance = this._buildEnergyGuidance(energy);
     const stressGuidance = this._buildStressGuidance(stress);
     const sleepGuidance = this._buildSleepGuidance(sleepPressure);
-    const energyBudget = this._buildEnergyBudget(energy);
+    const energyBudget = this._buildEnergyBudget(energy) + this._buildDayReserve(state);
     const threatLine = threatLevel > 0.4 ? `
 Threat level: ${threatLevel.toFixed(2)}/1 \u2014 sustained; stay aware even if it now feels familiar` : "";
     const capacityNote = qualityModulation < 0.5 ? ` ${(qualityModulation * 100).toFixed(0)}% \u2014 degraded, be conservative and prioritize essential outputs` : ` ${(qualityModulation * 100).toFixed(0)}%`;
@@ -14487,6 +14526,19 @@ Respond with a single JSON object (optionally wrapped in a \`\`\`json code block
       return `
 ## Note: Sleep pressure is building (${sleepPressure.toFixed(0)}/100). I am functioning adequately but would benefit from rest.`;
     return "";
+  }
+  /**
+   * How much of today is left to think with (model-gateway §7.5, F7), beside the
+   * energy, from the first band that runs low. In words, never a number: the
+   * mind knows how spent it is, not how much. It changes only at a crossing, so
+   * the prompt's cache holds between them.
+   */
+  static _buildDayReserve(state) {
+    const words3 = budgetWords(readBudgetBand(state));
+    if (!words3) return "";
+    return `
+## Today's Reserve
+I am ${words3} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`;
   }
   static _buildEnergyBudget(energy) {
     const available = Math.max(0, energy);
@@ -14734,18 +14786,7 @@ var BUFFER_MAX_AGE_TICKS = 30;
 var DEFAULT_EXECUTIVE_INTERVAL = 15;
 var DEFAULT_COOLDOWN_TICKS = 5;
 function readRuntimeConfig(state, base) {
-  const cfg = state.entities.get("engine-config-executive");
-  if (!cfg)
-    return {
-      executiveInterval: base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,
-      cooldownTicks: base.cooldownTicks ?? DEFAULT_COOLDOWN_TICKS
-    };
-  const p = cfg.metadata?.params;
-  if (!p)
-    return {
-      executiveInterval: base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,
-      cooldownTicks: base.cooldownTicks ?? DEFAULT_COOLDOWN_TICKS
-    };
+  const p = readEffectiveParams(state, "engine-config-executive");
   return {
     executiveInterval: p.executiveInterval ?? base.executiveInterval ?? DEFAULT_EXECUTIVE_INTERVAL,
     cooldownTicks: p.cooldownTicks ?? base.cooldownTicks ?? DEFAULT_COOLDOWN_TICKS
@@ -14766,6 +14807,12 @@ function evaluateGating(state, tick, deps, gs) {
     return {
       shouldActivate: false,
       reason: "hasPendingWork",
+      cleanedBuffer: gs.salienceBuffer
+    };
+  if (isSpent(state))
+    return {
+      shouldActivate: false,
+      reason: "spent",
       cleanedBuffer: gs.salienceBuffer
     };
   if (tick - gs.lastExecutiveTick < gs.cooldownTicks)
@@ -16369,6 +16416,10 @@ var ExecutiveFacet = class {
    * after the report that started it.
    */
   _launchReason(report) {
+    if (this._currentStateRef && isSpent(this._currentStateRef)) {
+      logger.info(`[executive.facet] ${this.facetId} is spent for the day \u2014 ${report.type} not answered`);
+      return;
+    }
     this._inflight++;
     const run = this._reason(report).catch((err) => logger.error(`[executive.facet] ${this.facetId} reasoning error:`, err)).finally(() => {
       this._inflight--;
@@ -16939,6 +16990,7 @@ var FacetSupervisor = class {
     if (!deps.stateRef)
       throw new Error("Cannot spawn facet \u2014 no state snapshot available. Wait for first tick.");
     this._lastStateRef = deps.stateRef;
+    if (isSpent(deps.stateRef)) return { attention: "spent" };
     if (deps.key) {
       const openId = this._byKey.get(deps.key);
       const open = openId ? this._handles.get(openId) : void 0;
@@ -17285,7 +17337,7 @@ var ExecutiveEngine = class extends AsyncEngine {
     return this._lastExecutiveOutput;
   }
   isFresh(currentTick) {
-    return this._lastExecutiveOutput !== null && currentTick - this._lastExecutiveTick < this._executiveInterval;
+    return this._lastExecutiveOutput !== null && currentTick - this._lastExecutiveTick < this._gatingState.executiveInterval;
   }
   // ── Facets ─────────────────────────────────────────────────
   /**
@@ -17650,7 +17702,7 @@ var ExecutiveEngine = class extends AsyncEngine {
     updateGatingState(this._gatingState, state, tick, result.shouldActivate, result.cleanedBuffer);
     if (result.reason === "hasPendingWork") {
       this._mutedSince ??= tick;
-      if (!this._mutedWarned && tick - this._mutedSince >= this._executiveInterval * 3) {
+      if (!this._mutedWarned && tick - this._mutedSince >= this._gatingState.executiveInterval * 3) {
         this._mutedWarned = true;
         logger.warn(
           `[executive] no cycle for ${tick - this._mutedSince} ticks \u2014 a reasoning pass has not settled and is holding the seat (tick=${tick})`
@@ -19579,8 +19631,7 @@ var InhibitionController = class {
     if (p.baseInhibitionStrength != null) this._baseInhibitionStrength = p.baseInhibitionStrength;
     if (p.arousalThreshold != null) this._arousalThreshold = p.arousalThreshold;
     if (p.maxDeferralsPerTick != null) this._maxDeferralsPerTick = p.maxDeferralsPerTick;
-    const orbCfg = state.entities.get("engine-config-executive");
-    const orbInterval = orbCfg?.metadata?.params?.executiveInterval;
+    const orbInterval = readEffectiveParams(state, "engine-config-executive").executiveInterval;
     this._inhibitionStrength = orbInterval != null ? this._baseInhibitionStrength * (30 / Math.max(30, orbInterval)) : this._baseInhibitionStrength;
   }
   subscribes() {
@@ -32125,6 +32176,27 @@ var TransportController = class {
       }
     }
   }
+  /**
+   * How spent the Will is, as the mind holds it (model-gateway §7.5, F2 and F8):
+   * the band and its pace into state, and the moment it moved onto the bus, for
+   * the host's `will.budget.*`. Checked here as well as where the meter made it:
+   * a peer may send this channel, and a recorded one is replayed through it.
+   */
+  _feelBudget(instance, env) {
+    const { band, deliberateRise, intervalFactor } = env;
+    if (![0, 1, 2, 3].includes(band) || !(deliberateRise >= 0) || !(intervalFactor >= 1)) {
+      logger.warn(`[transport] budget refused: band ${band}, rise ${deliberateRise}, factor ${intervalFactor}`);
+      return;
+    }
+    const sm = instance.simulation.stateManager;
+    const from = sm.getMetric(BUDGET_BAND) ?? 0;
+    sm.setMetric(BUDGET_BAND, band);
+    sm.setMetric(BUDGET_DELIBERATE_RISE, deliberateRise);
+    sm.setMetric(BUDGET_INTERVAL_FACTOR, intervalFactor);
+    const type = budgetEventType(from, band);
+    if (type)
+      instance.simulation.eventBus.publish({ type, source: "will-manager", payload: { band, from } }, instance.simulation.context, instance.simulation.clock.currentTick);
+  }
   _dispatch(instance, env, deps) {
     switch (env.channel) {
       case "inbound_message": {
@@ -32163,6 +32235,9 @@ var TransportController = class {
         declareWorld(instance.simulation.stateManager, guardedWorld(instance.config.id, env.world), {
           left: (words3) => instance.cognition.episodicConsolidator.remember(words3)
         });
+        break;
+      case "budget":
+        this._feelBudget(instance, env);
         break;
       case "escalation":
         deps.effector.resolveEscalation(instance, env.intentId, env.approved, env.finality);
@@ -32205,6 +32280,89 @@ var InboundQueue = class {
   /** Discard everything without applying (teardown). */
   clear() {
     this._pending = [];
+  }
+};
+
+// src/stem/tracts/budget.meter.ts
+var DAY_MS = 864e5;
+var DEFAULT_BUDGET_BANDS = {
+  lowAt: 0.8,
+  lowRise: 0.15,
+  nearAt: 0.9,
+  nearRise: 0.3,
+  nearIntervalFactor: 2
+};
+function resolveBudget(budget) {
+  const bands = { ...DEFAULT_BUDGET_BANDS, ...budget.bands };
+  const spentUsd = budget.spentUsd ?? 0;
+  if (!Number.isFinite(budget.usdPerDay) || budget.usdPerDay <= 0)
+    throw new Error(`budget.usdPerDay must be a positive number of dollars, not ${budget.usdPerDay}`);
+  if (!Number.isFinite(spentUsd) || spentUsd < 0)
+    throw new Error(`budget.spentUsd must be zero or more dollars, not ${spentUsd}`);
+  if (!(0 < bands.lowAt && bands.lowAt < bands.nearAt && bands.nearAt < 1))
+    throw new Error(`budget.bands must begin in order between 0 and 1 (lowAt ${bands.lowAt}, nearAt ${bands.nearAt})`);
+  if (!(bands.lowRise >= 0 && bands.nearRise >= 0 && bands.nearIntervalFactor >= 1))
+    throw new Error("budget.bands may only slow a Will: rises of 0 or more, an interval factor of 1 or more");
+  return { usdPerDay: budget.usdPerDay, spentUsd, bands };
+}
+function bandOf(share, bands) {
+  return share >= 1 ? 3 : share >= bands.nearAt ? 2 : share >= bands.lowAt ? 1 : 0;
+}
+function signalOf(band, bands) {
+  return {
+    band,
+    deliberateRise: band >= 2 ? bands.nearRise : band === 1 ? bands.lowRise : 0,
+    intervalFactor: band >= 2 ? bands.nearIntervalFactor : 1
+  };
+}
+var BudgetMeter = class {
+  // a mind starts at band 0: metrics are not restored
+  constructor(budget, _send, _now = () => Date.now()) {
+    this._send = _send;
+    this._now = _now;
+    const resolved = resolveBudget(budget);
+    this._usdPerDay = resolved.usdPerDay;
+    this._bands = resolved.bands;
+    this._spent = resolved.spentUsd;
+    this._day = this._today();
+  }
+  _send;
+  _now;
+  _usdPerDay;
+  _bands;
+  _spent;
+  _day;
+  _band = 0;
+  /** The band now. */
+  get band() {
+    return this._band;
+  }
+  /** At launch: a day already spent in part is felt from the first tick. */
+  start() {
+    this._update();
+  }
+  /** A priced call, from `tokenTracker.onRecord`. Counted to the day it lands in. */
+  spend(costUsd) {
+    this.turn();
+    if (Number.isFinite(costUsd) && costUsd > 0) this._spent += costUsd;
+    this._update();
+  }
+  /** At each tick: at 00:00 UTC the day's spend starts again. */
+  turn() {
+    const today = this._today();
+    if (today === this._day) return;
+    this._day = today;
+    this._spent = 0;
+    this._update();
+  }
+  _today() {
+    return Math.floor(this._now() / DAY_MS);
+  }
+  _update() {
+    const band = bandOf(this._spent / this._usdPerDay, this._bands);
+    if (band === this._band) return;
+    this._band = band;
+    this._send(signalOf(band, this._bands));
   }
 };
 
@@ -32819,7 +32977,9 @@ var effectorController = class {
       });
     if (result.metrics)
       for (const [k, v] of Object.entries(result.metrics)) {
-        if (typeof v === "number" && Number.isFinite(v))
+        if (isBudgetMetric(k))
+          logger.warn(`[effector] confirmExecution: refused "${k}" from host ack (${schema}) \u2014 the budget is the stem's to say`);
+        else if (typeof v === "number" && Number.isFinite(v))
           instance.simulation.stateManager.setMetric(k, v);
         else
           logger.warn(`[effector] confirmExecution: dropped non-finite metric "${k}"=${String(v)} from host ack (${schema})`);
@@ -33369,6 +33529,7 @@ var WillStem = class {
     if (this._wills.has(config.id))
       throw new Error(`Will already exists: ${config.id}`);
     if (config.anchoring) checkAnchoring(config.anchoring);
+    if (config.budget) resolveBudget(config.budget);
     const { simulation, cognition, outbox, world } = assembleMind(config.id, config);
     if (opts.steps) simulation.clock.setStepSource(opts.steps);
     let restored = null;
@@ -33420,6 +33581,7 @@ var WillStem = class {
       _hostWaits: /* @__PURE__ */ new Map(),
       _hostSeq: 0,
       _settled: false,
+      budget: null,
       pausedAt: null,
       chunkListeners: /* @__PURE__ */ new Set(),
       sensoryChunkListeners: /* @__PURE__ */ new Map(),
@@ -33456,6 +33618,14 @@ var WillStem = class {
     this._anchor.attach(instance, restored);
     this._bridgeSessionLog(instance, sessionLogger);
     cognition.tokenTracker.onRecord((record) => this._transport.emitTokenReport(instance, record));
+    if (config.budget) {
+      const meter = new BudgetMeter(config.budget, (signal) => {
+        void this._hostInput(instance, { channel: "budget", correlationId: `budget-${instance._hostSeq + 1}`, ...signal });
+      });
+      instance.budget = meter;
+      cognition.tokenTracker.onRecord((record) => meter.spend(Number(record.costUsd)));
+      meter.start();
+    }
     sessionLogger.write({
       type: "session.start",
       willId: config.id,
@@ -34158,6 +34328,7 @@ var WillStem = class {
   /** One tick: everything the loop does between two sleeps. */
   async _tick(instance) {
     const id = instance.config.id;
+    instance.budget?.turn();
     this._transport.applyInbound(instance, instance.simulation.clock.currentTick, {
       effector: this._effector,
       outbox: this._outbox,
@@ -35437,6 +35608,6 @@ function describe(c) {
   return null;
 }
 
-export { ActionSelector, AestheticEvaluator, AffectiveBlender, AffordanceSynthesizer, AsyncEngine, AttachmentEvaluator, AttentionAllocator, AuditionEngine, AutobiographicalNarrator, BACKGROUND_DEMAND, BiasDetector, BunStorageAdapter, CircadianOscillator, ConfidenceCalibrator, ConflictDetector, ConsistentHashRouter, ConsoleLogger, DefaultEventBus, DefaultMetricCollector, DefaultOrchestrator, DefaultPartitionRouter, DefaultReplayRecorder, DefaultReplaySession, DefaultScenario, DefaultSerializer, DefaultSimulation, DefaultSimulationClock, DefaultStateManager, DefaultVectorMemoryAdapter, DeliberationEngine, DeltaEncoder, DistributedOrchestrator, DistributedStateManager, DreamSimulator, ESCALATION_DEMAND, EmpathySimulator, EnergyRegulator, EpisodicConsolidator, ExecutiveEngine, Exteroception, ForgettingCurve, FrustrationEvaluator, GENESIS_HASH, GoalManager, GustationEngine, InhibitionController, Interoception, IntrospectionEngine, KNOWN_PROVIDERS, KnownEntityTracker, LocalTransport, LoopbackTransport, LossEvaluator, MockEmbedder, MoralEvaluator, MotorSchemaExecutor, NULL_ARBITER, NULL_ROUTER, NoveltyDetector, OUTBOX_TTL_TICKS, OlfactionEngine, OpenAICompatibleEmbedder, PMAEvalHarness, PersonaConsolidator, PlanningEngine, RECORD_CHAIN, ReafferenceEngine, RecordChain, ReplayManager, ReputationTracker, RewardEvaluator, RuleTableArbiter, SelfModelUpdater, SemanticIntegrator, SilentLogger, SleepPressureRegulator, SocialPerception, SocketIoTransport, SomatosensationEngine, SpacedRepetition, StreamTransport, StressRegulator, TableRouter, TaskSwitcher, TheoryOfMind, ThreatEvaluator, TokenTracker, VisionEngine, Will, WillStem, WorkingMemory, asFinality, asProvenance, assembleMind, canonical, chainRouters, clearCompletionRecorder, createContext, createPRNG, defaultBaseFor, ed25519Signer, ed25519Verifier, fileAnchoring, fileLoggingEnabled, finalityOf, getCompletionRecorder, getLogger, isNullArbiter, isNullRouter, knownWireFor, listProfiles, logger, readJsonLines, recordHash, registerProfile, replayChain, resetLogger, resolvePricing, resolveProfile, setCompletionRecorder, setLogger, validateWorld, verifyChain, verifyRecords, viewWorld };
+export { ActionSelector, AestheticEvaluator, AffectiveBlender, AffordanceSynthesizer, AsyncEngine, AttachmentEvaluator, AttentionAllocator, AuditionEngine, AutobiographicalNarrator, BACKGROUND_DEMAND, BiasDetector, BunStorageAdapter, CircadianOscillator, ConfidenceCalibrator, ConflictDetector, ConsistentHashRouter, ConsoleLogger, DEFAULT_BUDGET_BANDS, DefaultEventBus, DefaultMetricCollector, DefaultOrchestrator, DefaultPartitionRouter, DefaultReplayRecorder, DefaultReplaySession, DefaultScenario, DefaultSerializer, DefaultSimulation, DefaultSimulationClock, DefaultStateManager, DefaultVectorMemoryAdapter, DeliberationEngine, DeltaEncoder, DistributedOrchestrator, DistributedStateManager, DreamSimulator, ESCALATION_DEMAND, EmpathySimulator, EnergyRegulator, EpisodicConsolidator, ExecutiveEngine, Exteroception, ForgettingCurve, FrustrationEvaluator, GENESIS_HASH, GoalManager, GustationEngine, InhibitionController, Interoception, IntrospectionEngine, KNOWN_PROVIDERS, KnownEntityTracker, LocalTransport, LoopbackTransport, LossEvaluator, MockEmbedder, MoralEvaluator, MotorSchemaExecutor, NULL_ARBITER, NULL_ROUTER, NoveltyDetector, OUTBOX_TTL_TICKS, OlfactionEngine, OpenAICompatibleEmbedder, PMAEvalHarness, PersonaConsolidator, PlanningEngine, RECORD_CHAIN, ReafferenceEngine, RecordChain, ReplayManager, ReputationTracker, RewardEvaluator, RuleTableArbiter, SelfModelUpdater, SemanticIntegrator, SilentLogger, SleepPressureRegulator, SocialPerception, SocketIoTransport, SomatosensationEngine, SpacedRepetition, StreamTransport, StressRegulator, TableRouter, TaskSwitcher, TheoryOfMind, ThreatEvaluator, TokenTracker, VisionEngine, Will, WillStem, WorkingMemory, asFinality, asProvenance, assembleMind, canonical, chainRouters, clearCompletionRecorder, createContext, createPRNG, defaultBaseFor, ed25519Signer, ed25519Verifier, fileAnchoring, fileLoggingEnabled, finalityOf, getCompletionRecorder, getLogger, isNullArbiter, isNullRouter, knownWireFor, listProfiles, logger, readJsonLines, recordHash, registerProfile, replayChain, resetLogger, resolvePricing, resolveProfile, setCompletionRecorder, setLogger, validateWorld, verifyChain, verifyRecords, viewWorld };
 //# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map
