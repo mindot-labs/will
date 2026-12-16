@@ -79,6 +79,9 @@ const DRIVE_TAGS = new Set([ 'energy', 'sleep', 'stress', 'survival', 'wellbeing
  * `actionType` depending on which path emitted it, and only the second set was
  * ever recognised here. Mirrors `COMM_SCHEMAS` in agency/execution.primitives.
  */
+/** `goal.blocked` past its first crossing: still published, below the workspace threshold (0.4). */
+export const GOAL_STILL_BLOCKED_SALIENCE = 0.3
+
 const COMMUNICATIVE_SCHEMAS = new Set([
   'reach-out', 'reach_out', 'communicate', 'talk', 'text', 'broadcast', 'gesture',
 ])
@@ -470,10 +473,12 @@ export class GoalManager implements SimulationEngine, CognitiveEngine {
         // Fire on every _STUCK_THRESHOLD crossing so subscribers get
         // escalating ticksStuck values (20, 40, 60...) and can detect resolution
         // when events stop arriving.
+        // The first crossing is news; a goal still stuck is the same news, so
+        // later crossings publish below the workspace threshold (GWT gate 6e).
         if( ticksStuck > 0 && ticksStuck % this._STUCK_THRESHOLD === 0 )
           bus.publish({
             type: 'goal.blocked', version: 1, sourceEngine: this.name,
-            salience: Math.min( 1, 0.5 + goal.priority * 0.5 ),
+            salience: ticksStuck === this._STUCK_THRESHOLD ? Math.min( 1, 0.5 + goal.priority * 0.5 ) : GOAL_STILL_BLOCKED_SALIENCE,
             payload: { goalId: goal.id, ticksStuck, priority: goal.priority },
           })
       }

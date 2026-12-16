@@ -193,9 +193,13 @@ export class GenerativeModel {
     // A second, independent read of the same error: how much should this grab the
     // Global Workspace? Normalised against the stream's exponentially-weighted
     // variance and amplified by its top-down precision weight (which mean-reverts).
+    // `m2` is the EW mean of the squared error, so its root is the typical
+    // deviation: a 1σ error scores 1/NORMALISE_SCALE (⅓), a 3σ one 1. The error
+    // is scored against the spread seen before it, then folded in; scored after,
+    // a jump dampened its own score. (Until GWT gate 6d the spread was shrunk by
+    // α(1−α), so a typical error scored ≈ 0.93 and a real surprise read as noise.)
+    const baseSalience = Math.min( 1, rawError / ( Math.sqrt( s.m2 ) * NORMALISE_SCALE + SALIENCE_EPSILON ) )
     s.m2 = ( 1 - s.scaleAlpha ) * s.m2 + s.scaleAlpha * rawError * rawError
-    const variance = s.scaleAlpha * ( 1 - s.scaleAlpha ) * s.m2
-    const baseSalience = Math.min( 1, rawError / ( Math.sqrt( variance ) * NORMALISE_SCALE + SALIENCE_EPSILON ) )
     const precision = this._precision.get( signal ) ?? 1.0
     if( precision !== 1.0 )
       this._precision.set( signal, Math.max( PRECISION_MIN, Math.min( PRECISION_MAX, precision + ( 1.0 - precision ) * PRECISION_DECAY ) ) )

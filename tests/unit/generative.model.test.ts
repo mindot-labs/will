@@ -220,3 +220,44 @@ describe('GenerativeModel — scale-alpha decoupling (1e)', () => {
     expect( m.observe('legacy', 8 ) ).toEqual( ref.observe('legacy', 8 ) )
   })
 })
+
+// GWT gate 6d: salience is calibrated to the stream's own spread. `m2` is the
+// EW mean of the squared error, so its root is the typical deviation; a 1σ
+// error scores ⅓ and 3σ saturates. Until 6d the spread was shrunk by α(1−α),
+// so a typical error scored ≈ 0.93 and a real surprise read as noise.
+describe('GenerativeModel — salience is calibrated (GWT gate 6d)', () => {
+  const spreadOf = ( m: GenerativeModel, sig: string ) => {
+    const st = new Map( m.snapshot().streams ).get( sig ) as { m2: number }
+    return Math.sqrt( st.m2 )
+  }
+  /** A seeded Gaussian stream: deterministic noise around 100, σ = 1. */
+  const noise = () => {
+    let x = 12345
+    const u = () => ( x = ( x * 1103515245 + 12345 ) % 2147483648 ) / 2147483648 || 1e-9
+    return () => 100 + Math.sqrt( -2 * Math.log( u() ) ) * Math.cos( 2 * Math.PI * u() )
+  }
+
+  it('a 1σ error scores ⅓, a 3σ one 1, against the spread seen before it', () => {
+    for( const k of [ 1, 3 ] ){
+      const m = new GenerativeModel(); const next = noise()
+      for( let i = 0; i < 300; i++ ) m.observe('n', next() )
+      const sigma = spreadOf( m, 'n' )
+      const sal = m.observe('n', m.predict('n') + k * sigma ).salience
+      expect( sal ).toBeCloseTo( Math.min( 1, k / 3 ), 3 )
+    }
+  })
+
+  it('a 5σ jump stands out of the noise around it; the noise stays out of the workspace', () => {
+    const m = new GenerativeModel(); const next = noise()
+    let total = 0, count = 0
+    for( let i = 0; i < 2000; i++ ){
+      const s = m.observe('n', next() ).salience
+      if( i >= 100 ){ total += s; count++ }
+    }
+    const meanNoise = total / count
+    const jump = m.observe('n', m.predict('n') + 5 * spreadOf( m, 'n' ) ).salience
+    expect( jump ).toBe( 1 )
+    expect( meanNoise ).toBeLessThan( 0.4 )   // WORKSPACE_THRESHOLD: typical noise is not news
+    expect( meanNoise ).toBeGreaterThan( 0.15 )
+  })
+})

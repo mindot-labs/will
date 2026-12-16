@@ -15,6 +15,9 @@ import { AestheticEvaluator, DRIVE_CHANGE_STEP } from '#faculties/aesthetic.eval
 import { ActionSelector, ROUTINE_SELECTION_SALIENCE } from '#agency/engines/action.selector'
 import { MotorSchemaExecutor } from '#agency/engines/motor.schema.executor'
 import { WORKSPACE_THRESHOLD } from '#faculties/executive.engine/config'
+import { GOAL_STILL_BLOCKED_SALIENCE } from '#faculties/goal.manager'
+import { AffectiveBlender } from '#faculties/affective.blender'
+import { settlementEntity, settlementId } from '#agency/settlement'
 
 const CTX = {} as unknown as SimulationContext
 
@@ -49,6 +52,14 @@ describe('GoalManager — the goal count is news when it changes (6a)', () => {
     expect( changed() ).toHaveLength( 1 )
     expect( changed()[0]!.payload['activeCount'] ).toBe( 1 )
     expect( changed()[0]!.salience ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+
+    // While the prediction catches up, the count keeps missing it by less: the
+    // trailing errors publish at their own salience, not floored at the
+    // threshold, and most stay out of the workspace.
+    for( let t = 102; t <= 130; t++ ) await gm.react( 1000 as never, t as never, state( t, { 'emotion.boredom': 0.7 } ), CTX )
+    const admitted = changed().filter( e => e.salience >= WORKSPACE_THRESHOLD )
+    expect( changed().length ).toBeGreaterThan( admitted.length )
+    expect( admitted.length ).toBeLessThanOrEqual( 3 )
   })
 })
 
@@ -129,5 +140,59 @@ describe('AestheticEvaluator — the seek-engagement drive is published on chang
     const second = all[1]!
     // Close to the first level: only the lapse makes it news.
     expect( Math.abs( ( second.payload['boredom'] as number ) - ( first.payload['boredom'] as number ) ) * 1.2 ).toBeLessThan( DRIVE_CHANGE_STEP )
+  })
+})
+
+// ── What the calibrated scale (6d) brought to light ─────────────────────────
+
+describe('a goal still blocked is the same news (6e)', () => {
+  it('the first crossing reaches the workspace; later ones publish below it', async () => {
+    const gm = new GoalManager(); const spy = busSpy(); gm.attachBus( spy.bus )
+    const boredStill = { 'emotion.boredom': 0.7 }
+    await gm.react( 1000 as never, 1 as never, state( 1, { 'drive.seek_engagement': 0.8, ...boredStill } ), CTX )
+    for( let t = 2; t <= 70; t++ ) await gm.react( 1000 as never, t as never, state( t, boredStill ), CTX )
+    const blocked = spy.events.filter( e => e.type === 'goal.blocked')
+    expect( blocked.map( e => e.payload['ticksStuck'] ) ).toEqual( [ 20, 40, 60 ] )
+    expect( blocked[0]!.salience ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+    expect( blocked.slice( 1 ).map( e => e.salience ) ).toEqual( [ GOAL_STILL_BLOCKED_SALIENCE, GOAL_STILL_BLOCKED_SALIENCE ] )
+    expect( GOAL_STILL_BLOCKED_SALIENCE ).toBeLessThan( WORKSPACE_THRESHOLD )
+  })
+})
+
+describe('a steady mood is not news (6d)', () => {
+  const CALM = { 'emotion.contentment': 0.3 }
+  const JOLT = { 'emotion.fear': 0.9, 'emotion.vigilance': 0.8 }
+
+  it('publishes affect.state.shifted on a shift, by its surprise, not every tick at its level', async () => {
+    const blender = new AffectiveBlender(); const spy = busSpy(); blender.attachBus( spy.bus )
+    for( let t = 0; t < 60; t++ ) await blender.react( 1000, t, state( t, CALM ), CTX )
+    spy.events.length = 0
+    for( let t = 60; t < 120; t++ ) await blender.react( 1000, t, state( t, CALM ), CTX )
+    expect( spy.events.filter( e => e.type === 'affect.state.shifted') ).toHaveLength( 0 )
+
+    await blender.react( 1000, 120, state( 120, JOLT ), CTX )
+    const shifted = spy.events.filter( e => e.type === 'affect.state.shifted')
+    expect( shifted ).toHaveLength( 1 )
+    expect( shifted[0]!.salience ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+  })
+})
+
+describe('a settled act that fails lapses its settlement', () => {
+  const settled = settlementEntity( { schema: 'reach-out', targetEntityId: 'ada', tick: 1 as never, expiresAt: 500 as never } )
+  const outcome = ( metadata: Record<string, unknown> ) => ( { id: 'agency-outcome-1', type: 'agency.outcome', metadata: { schema: 'reach-out', targetEntityId: 'ada', tick: 5, ...metadata } } )
+  const affordance = { id: 'a1', type: 'affordance', metadata: { schema: 'wait', source: 'innate', parameters: {}, expectedValence: 0, expectedReward: 0.3, cost: 0.05, habitStrength: 0, available: true, tags: [], tick: 5 } }
+  const deletes = async ( out: Record<string, unknown> ) => {
+    const r = await new ActionSelector().react( 0, 5, state( 5, {}, [ settled as never, outcome( out ), affordance ] ), CTX )
+    return r.commands?.delete ?? []
+  }
+
+  it('a failure drops the settlement on that act', async () => {
+    expect( await deletes( { success: false } ) ).toContain( settlementId('reach-out', 'ada') )
+  })
+
+  it('a success, a withheld turn, or another target\'s failure leaves it', async () => {
+    expect( await deletes( { success: true } ) ).not.toContain( settlementId('reach-out', 'ada') )
+    expect( await deletes( { withheld: true } ) ).not.toContain( settlementId('reach-out', 'ada') )
+    expect( await deletes( { success: false, targetEntityId: 'bo' } ) ).not.toContain( settlementId('reach-out', 'ada') )
   })
 })

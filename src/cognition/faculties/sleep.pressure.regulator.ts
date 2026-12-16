@@ -30,6 +30,10 @@ import type { SimulationEngine, EngineResult, CognitiveEngine } from '#cognition
 import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import type { CognitiveEvent, CognitiveBus } from '#cognition/bus'
 import { GenerativeModel } from '#cognition/generative.model'
+import { bodyKind } from '#cognition/felt.body'
+
+/** Pressure past which the body is critically sleepy, said once at the crossing. */
+export const SLEEP_CRITICAL_PRESSURE = 70
 
 export interface SleepPressureConfig {
   /** Rate at which sleep pressure accumulates while awake (per second of sim time) */
@@ -42,6 +46,8 @@ export interface SleepPressureConfig {
   fatigueThreshold?: number
   /** Pressure threshold for severe impairment */
   exhaustionThreshold?: number
+  /** The countdown body, when no seeded `engine-config-energy` says which. Default false, as energy's. */
+  simulated?: boolean
   bus?: CognitiveBus
 }
 
@@ -55,6 +61,7 @@ export class SleepPressureRegulator implements SimulationEngine, CognitiveEngine
   private _exhaustionThreshold: number
 
   private _wasSleeping: boolean = false
+  private _simulated: boolean
 
   private _bus: CognitiveBus | null = null
 
@@ -68,6 +75,7 @@ export class SleepPressureRegulator implements SimulationEngine, CognitiveEngine
     this._maxPressure          = config.maxPressure          ?? 100
     this._fatigueThreshold     = config.fatigueThreshold     ?? 40
     this._exhaustionThreshold  = config.exhaustionThreshold  ?? 70
+    this._simulated            = config.simulated            ?? false
   }
   attachBus( bus: CognitiveBus ): void { this._bus = bus }
 
@@ -107,6 +115,15 @@ export class SleepPressureRegulator implements SimulationEngine, CognitiveEngine
     isSleeping      = state.metrics.get('state.sleeping') ?? 0,
     events:         Array<Omit<SimulationEvent, 'id' | 'timestamp' | 'tick'>> = [],
     commands:       StateCommands = { metrics: [] }
+
+    // Sleep pressure is the simulated body's, as sleep is (energy note, S1). A
+    // declared body, or none, has nothing for sleep to restore, so nothing to
+    // feel: built on wall time it saturated and woke the master for good.
+    if( bodyKind( state, this._simulated ) !== 'simulated' ){
+      this._wasSleeping = false
+      commands.metrics!.push( [ 'sleep.pressure', 0 ], [ 'drive.sleep', 0 ] )
+      return { commands }
+    }
 
     const deltaSeconds = delta / 1000
     let newPressure: number
@@ -223,7 +240,9 @@ export class SleepPressureRegulator implements SimulationEngine, CognitiveEngine
 
     // Phase C: publish cognitive event
     const _bus = this._bus
-    if( _bus && newPressure > 70 )
+    // A crossing into critical ignites once, by its salience (S2, as energy's
+    // E5). Published on every tick past 70 it charged the workspace without end.
+    if( _bus && currentPressure <= SLEEP_CRITICAL_PRESSURE && newPressure > SLEEP_CRITICAL_PRESSURE )
       _bus.publish({ type: 'sleep.pressure.critical', version: 1, sourceEngine: this.name, salience: Math.max( 0.7, this._model.observe('sleep.critical', newPressure ).salience ), payload: { pressure: newPressure } })
     // Phase D + F: rich state-change event — gated by prediction error
     if( _bus ){

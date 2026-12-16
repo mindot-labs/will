@@ -320,9 +320,18 @@ export class ActionSelector implements CognitiveEngine {
     // Deliberately NOT conditioned on something being deliberated right now: the
     // entire point of a settlement is that it outlives the intent that formed
     // it, so it has to be able to lapse without one.
-    const settlementDrops = rupture >= RUPTURE_REVOKE_GATE
-      ? liveSettlements( state.entities, tick ).map( s => settlementId( s.schema, s.targetEntityId ) )
-      : []
+    //
+    // A settled act that fails lapses its own settlement: the verdict held only
+    // while the situation that produced it stood, and the failure says it does
+    // not. Without this a Will settled on an act that keeps failing renewed the
+    // verdict each time it faded and never chose otherwise (found when GWT gate
+    // 6d ended the false ruptures that had wiped every settlement each tick).
+    const settlementDrops = [ ...new Set( [
+      ...( rupture >= RUPTURE_REVOKE_GATE
+        ? liveSettlements( state.entities, tick ).map( s => settlementId( s.schema, s.targetEntityId ) )
+        : [] ),
+      ...failedSettlements( state ),
+    ] ) ]
     const dropSettled = settlementDrops.length > 0 ? { delete: settlementDrops } : {}
 
     const busy = ( n: number ): EngineResult => ({
@@ -785,6 +794,23 @@ function refusedClassSchemas( state: ReadonlySimulationState ): Set<string> {
     if( m?.['refused'] !== true || asFinality( m?.['finality'] ) !== 'class') continue
     const schema = str( m?.['schema'] )
     if( schema ) out.add( schema )
+  }
+  return out
+}
+
+/**
+ * The settlements an act's failure contradicts: one per failed `agency.outcome`
+ * in frozen state whose (schema, target) has a settlement standing. A withheld
+ * turn carries no `success` and is not a failure.
+ */
+function failedSettlements( state: ReadonlySimulationState ): string[] {
+  const out: string[] = []
+  for( const e of state.entities.values() ){
+    if( e.type !== 'agency.outcome' || e.metadata?.['success'] !== false ) continue
+    const schema = str( e.metadata?.['schema'] )
+    if( !schema ) continue
+    const id = settlementId( schema, str( e.metadata?.['targetEntityId'] ) )
+    if( state.entities.has( id ) ) out.push( id )
   }
   return out
 }

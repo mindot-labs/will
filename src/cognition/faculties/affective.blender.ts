@@ -433,10 +433,13 @@ export class AffectiveBlender implements SimulationEngine, CognitiveEngine {
       })
 
 
-    // Phase C: publish cognitive event
+    // Phase C: publish cognitive event — on a shift, by its surprise. Published
+    // every tick at the mood's level, a steady bad mood held the workspace
+    // charged and a low body thought more often than a well one (GWT gate 6d).
     const _bus = this._bus
-    if( _bus )
-      _bus.publish({ type: 'affect.state.shifted', version: 1, sourceEngine: this.name, salience: Math.min(1, Math.abs(modulatedPAD.valence) + modulatedPAD.arousal * 0.5), payload: { valence: modulatedPAD.valence, arousal: modulatedPAD.arousal, dominantEmotion: dominant } })
+    const moodErr = this._model.observe('affect.intensity', Math.min( 1, Math.abs( modulatedPAD.valence ) + modulatedPAD.arousal * 0.5 ) )
+    if( _bus && !moodErr.gated )
+      _bus.publish({ type: 'affect.state.shifted', version: 1, sourceEngine: this.name, salience: moodErr.salience, payload: { valence: modulatedPAD.valence, arousal: modulatedPAD.arousal, dominantEmotion: dominant } })
     // Phase D: rich state-change event
     if( _bus ){
       const arousalErr = this._model.observe('affect.arousal', modulatedPAD.arousal )

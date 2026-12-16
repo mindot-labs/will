@@ -1635,9 +1635,9 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     }
 
     // Unconditional (not gated on WORKSPACE_THRESHOLD like ordinary traffic):
-    // a facet reporting back is the master's own attention returning, and the
-    // point of the spike is that it re-evaluates rather than waiting out its
-    // interval.
+    // a facet reporting back is the master's own attention returning. It wakes
+    // the master early by its salience, as any event does (GWT gate 6f): a
+    // confident report does, a hesitant one waits for the interval.
     this._gatingState.salienceBuffer.push({
       event,
       tick: payload.tick ?? event.logicalTime ?? 0,
