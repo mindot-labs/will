@@ -242,6 +242,11 @@ export class WorkingMemory implements SimulationEngine, CognitiveEngine {
     this._items   = this._items.filter( i => i.activation >= this._retrievalThreshold )
     const dropped = before - this._items.length
 
+    // An active goal that lapsed is held again in the same pass. Re-held on the
+    // next tick instead, it left the load empty for one tick in every eight, and
+    // on a flat stream each dip read as a surprise that woke the master (GWT gate 6e).
+    if( dropped > 0 ) this._ingestGoals( state, tick )
+
     // Persist items as state entities + clean up stale ones
     this._persistItems( tick, state, commands )
 

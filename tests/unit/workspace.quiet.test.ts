@@ -18,6 +18,7 @@ import { WORKSPACE_THRESHOLD } from '#faculties/executive.engine/config'
 import { GOAL_STILL_BLOCKED_SALIENCE } from '#faculties/goal.manager'
 import { AffectiveBlender } from '#faculties/affective.blender'
 import { settlementEntity, settlementId } from '#agency/settlement'
+import { WorkingMemory } from '#faculties/working.memory'
 
 const CTX = {} as unknown as SimulationContext
 
@@ -194,5 +195,20 @@ describe('a settled act that fails lapses its settlement', () => {
     expect( await deletes( { success: true } ) ).not.toContain( settlementId('reach-out', 'ada') )
     expect( await deletes( { withheld: true } ) ).not.toContain( settlementId('reach-out', 'ada') )
     expect( await deletes( { success: false, targetEntityId: 'bo' } ) ).not.toContain( settlementId('reach-out', 'ada') )
+  })
+})
+
+describe('an active goal does not flicker in working memory (6e)', () => {
+  it('a lapsed active goal is held again in the same pass, so the load never empties and nothing is news', async () => {
+    const wm = new WorkingMemory(); const spy = busSpy(); wm.attachBus( spy.bus )
+    const goal = { id: 'goal-1', type: 'goal', metadata: { status: 'active', description: 'stay engaged', priority: 0.5 } }
+    const loads: number[] = []
+    for( let t = 1; t <= 120; t++ ){
+      const r = await wm.react( 1000, t, state( t, {}, [ goal ] ), CTX )
+      loads.push( r.commands!.metrics!.find( ( [ k ] ) => k === 'memory.working.items' )![1] )
+    }
+    expect( Math.min( ...loads ) ).toBe( 1 )
+    const late = spy.events.filter( e => e.type === 'memory.working.changed').slice( 20 )
+    expect( late.every( e => e.salience < WORKSPACE_THRESHOLD ) ).toBe( true )
   })
 })
