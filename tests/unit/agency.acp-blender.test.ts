@@ -11,6 +11,8 @@ import { describe, it, expect } from 'vitest'
 import type { ReadonlySimulationState, SimulationContext, SimulationEntity } from '#core/types'
 import { AffectiveBlender } from '#faculties/affective.blender'
 import { WORKSPACE_THRESHOLD } from '#faculties/executive.engine/config'
+import { ACP_SELF_PRECISION } from '#cognition/acp'
+import type { GenerativeModel } from '#cognition/generative.model'
 
 const CTX = {} as unknown as SimulationContext
 
@@ -41,6 +43,9 @@ async function primed(): Promise<{ blender: AffectiveBlender; events: Array<{ ty
   return { blender, events: spy.events }
 }
 
+const precisionOf = ( blender: AffectiveBlender ) =>
+  ( blender as never as { _model: GenerativeModel } )._model.getPrecision('affect.arousal')
+
 const changedSalience = ( events: Array<{ type: string; salience: number }> ) =>
   events.find( e => e.type === 'affect.state.changed')?.salience
 
@@ -68,9 +73,20 @@ describe('AffectiveBlender — efferent anticipation (ACP-P2 second consumer)', 
     await acp.blender.react( 1000, 31, emotionState( JOLT ), CTX )    // self-caused, attenuated
     acp.events.length = 0
     await acp.blender.react( 1000, 32, emotionState( CALM ), CTX )    // the world swings back
-    const sal = changedSalience( acp.events )
-    expect( sal ).toBeDefined()
-    expect( sal! ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+    expect( changedSalience( acp.events ) ).toBeDefined()
+
+    // Full weight is the precision back at 1 once the self-caused observe is
+    // done, not a salience value: acting also moved the arousal prior, so the
+    // swing back's score depends on that too.
+    expect( precisionOf( acp.blender ) ).toBe( 1 )
+  })
+
+  it('holds the self-caused weight for that one observe only', async () => {
+    const acp = await primed()
+    acp.blender.onCognitiveEvent( enaction('agency.enacted') )
+    expect( precisionOf( acp.blender ) ).toBe( ACP_SELF_PRECISION )
+    await acp.blender.react( 1000, 31, emotionState( JOLT ), CTX )
+    expect( precisionOf( acp.blender ) ).toBe( 1 )
   })
 
   it('subscribes to all three enaction events', () => {

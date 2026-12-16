@@ -20,7 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { MotorSchema } from '#agency/types'
-import { REST_REMAINING, DEFAULT_REST_SECONDS, DEFAULT_SLEEP_SECONDS } from '#cognition/felt.body'
+import { REST_REMAINING, DEFAULT_REST_SECONDS, DEFAULT_SLEEP_SECONDS, MAX_REST_SECONDS } from '#cognition/felt.body'
 
 export type EnactionMode = 'sync' | 'communicate' | 'external'
 
@@ -47,9 +47,6 @@ export interface EnactionContext {
   /** How much the body asks for rest, 0..1 (`restNeed`): the share of a default rest it takes. */
   restNeed?:       number
 }
-
-/** The longest span a rest or sleep may name: a night. */
-const MAX_REST_SECONDS = 8 * 3600
 
 const COMM_SCHEMAS = new Set([ 'reach-out', 'talk', 'text', 'broadcast', 'gesture' ])
 

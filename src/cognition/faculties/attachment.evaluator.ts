@@ -227,12 +227,12 @@ export class AttachmentEvaluator implements SimulationEngine, CognitiveEngine {
       })
 
 
-    // Phase C: publish cognitive event
+    // Phase C: publish cognitive event — as salient as it is surprising (GWT gate 6e)
     const _bus = this._bus
     if( _bus && love > 0.5 ){
       const predErr = this._model.observe('emotion.love', love )
       if( !predErr.gated )
-        _bus.publish({ type: 'emotion.love.significant', version: 1, sourceEngine: this.name, salience: Math.min(1, love), payload: { love } })
+        _bus.publish({ type: 'emotion.love.significant', version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { love } })
     }
     return { events: events.length > 0 ? events : undefined, commands }
   }

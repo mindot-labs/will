@@ -46,8 +46,10 @@ describe('precision → perception (the workspace-entry lever)', () => {
     const plain = prime()
     const amp   = prime(); amp.setPrecision('sig', 3.0 )
 
-    const plainSal = plain.observe('sig', 100.3 ).salience
-    const ampSal   = amp.observe('sig', 100.3 ).salience
+    // About half a typical deviation (the priming swings ±1): a third of the way
+    // to the 3σ that saturates salience, so un-boosted it scores near 0.2.
+    const plainSal = plain.observe('sig', 100.6 ).salience
+    const ampSal   = amp.observe('sig', 100.6 ).salience
 
     // Un-boosted it would NOT enter the Global Workspace …
     expect( plainSal ).toBeLessThan( WORKSPACE_THRESHOLD )

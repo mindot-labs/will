@@ -7,6 +7,7 @@ import type { GenerativeModel } from '#cognition/generative.model'
 import {
   BUFFER_SALIENCE_TRIGGER,
   BUFFER_MAX_AGE_TICKS,
+  EARLY_IGNITION_SALIENCE,
 } from '#faculties/executive.engine/config'
 import type { CognitiveEvent } from '#cognition/bus'
 import { isSpent } from '#cognition/felt.budget'
@@ -45,7 +46,7 @@ function hasMessageForSelf( state: ReadonlySimulationState ): boolean {
  * wakes a resting mind, a forced rest included: a company does not accept
  * "it ignored my instruction because it was unconscious".
  */
-function obligationWaits( state: ReadonlySimulationState, deps: GatingDependencies ): boolean {
+export function obligationWaits( state: ReadonlySimulationState, deps: GatingDependencies ): boolean {
   return deps.hasPendingEscalation === true || hasPendingInstructions( state ) || hasMessageForSelf( state )
 }
 
@@ -121,7 +122,6 @@ export function evaluateGating(
   const isSleeping    = state.metrics.get('state.sleeping')     ?? 0
   const isForcedRest  = state.metrics.get('state.forced_rest')  ?? 0
   const novelty       = state.metrics.get('perception.novelty') ?? 0
-  const sleepPressure = state.metrics.get('sleep.pressure')     ?? 0
   const stressLoad    = state.metrics.get('stress.load')        ?? 0
   const valence       = state.metrics.get('affect.valence')     ?? 0
 
@@ -169,15 +169,12 @@ export function evaluateGating(
       activeGoalCount++
 
   // ── Physiological crises — bypass executiveInterval ───────
-  if( sleepPressure > 65 )
-    return { shouldActivate: true, reason: 'sleep_pressure_critical', cleanedBuffer }
-  
   if( stressLoad > 75 )
     return { shouldActivate: true, reason: 'stress_overload', cleanedBuffer }
 
-  // Low energy bypasses nothing (E5): a body crossing into critical says so
-  // once, by its salience, which the workspace above already weighs. A bypass
-  // here thought more often the weaker the body.
+  // Low energy and sleep pressure bypass nothing (E5, S2): a body crossing into
+  // critical says so once, by its salience, which the workspace above already
+  // weighs. A bypass here thought more often the weaker or sleepier the body.
 
   // ── Normal interval scheduling ────────────────────────────
   if( tick - gs.lastExecutiveTick >= gs.executiveInterval ){
@@ -203,9 +200,13 @@ export function evaluateGating(
     }
   }
 
-  // ── Salience competition — early trigger (pre-interval) ───
-  if( salienceCharged )
-    return { shouldActivate: true, reason: 'salience_charged', cleanedBuffer }
+  // ── Early ignition (pre-interval): a real surprise ────────
+  // Not the charge alone (GWT gate 6f): the mind's own echoes each clear the
+  // workspace threshold a little and, summed, woke the master at every cooldown,
+  // so the interval paced nothing. They still charge the buffer, read above at
+  // the interval. A facet's handoff (0.9) and a confident report ignite here.
+  if( cleanedBuffer.some( e => ( e.event.salience ?? 0 ) >= EARLY_IGNITION_SALIENCE ) )
+    return { shouldActivate: true, reason: 'surprise', cleanedBuffer }
 
   // ── Cognitive crises — early trigger ──────────────────────
   // Counter values are computed here (the caller will persist them via updateGatingState)

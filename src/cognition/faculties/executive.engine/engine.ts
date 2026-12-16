@@ -66,9 +66,11 @@ import {
 import {
   evaluateGating,
   updateGatingState,
+  obligationWaits,
   type GatingDependencies,
   type GatingState
 } from '#faculties/executive.engine/gating'
+import { idleRestStep, goalOwed, IDLE_WOKE, type IdleWake } from '#cognition/idle.rest'
 import { LLMDirector } from '#llm/index'
 import { MOCK_PROVIDER, MOCK_MODEL } from '#llm/index'
 import { getCompletionSource } from '#core/completion.recorder'
@@ -714,6 +716,19 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
   // ── AsyncEngine contract ───────────────────────────────────
 
   /**
+   * What is owed now, if anything (energy note, S3): an obligation (E2), an
+   * active goal of its own or its host's (a drive's does not count), or a
+   * conversation a facet holds open.
+   */
+  private _owed( state: ReadonlySimulationState ): Exclude<IdleWake, 'its span ending'> | undefined {
+    if( obligationWaits( state, { generativeModel: this._generativeModel, hasPendingWork: false, hasPendingEscalation: this._escalations.size > 0 } ) )
+      return 'an obligation'
+    if( goalOwed( state ) ) return 'a goal'
+    if( this._facetSupervisor.inConversation ) return 'a conversation'
+    return undefined
+  }
+
+  /**
    * Tick entry point (FN11). Before delegating to AsyncEngine.react(), flush any
    * deferred manager side-effects whose tick is now confirmed committed (and drop
    * any whose tick aborted). `state` is the start-of-tick committed snapshot, so
@@ -734,7 +749,23 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     // the CompletionInbox drain in Phase 2. See .TODO/FACET_REPLAY_DETERMINISM.md.
     this._facetSupervisor.pump( state )
 
+    // Resting when nothing is owed (S3). Something owed ends an idle rest here; an
+    // obligation also wakes the master at once, through the gate (E2).
+    const idle = idleRestStep( state, delta / 1000, this._owed( state ) )
+
     const result = await super.react( delta, tick, state, context )
+
+    if( idle ){
+      result.commands ??= {}
+      result.commands.metrics = [ ...( result.commands.metrics ?? [] ), ...( idle.metrics ?? [] ) ]
+      result.commands.set     = [ ...( result.commands.set     ?? [] ), ...( idle.set     ?? [] ) ]
+    }
+    // The first cycle after an idle rest has read how long and why; it is said once.
+    const woke = state.entities.get( IDLE_WOKE )
+    if( woke && this._gatingState.lastExecutiveTick > ( woke.metadata?.['tick'] as number ) ){
+      result.commands ??= {}
+      result.commands.delete = [ ...( result.commands.delete ?? [] ), IDLE_WOKE ]
+    }
 
     // The mind's account of itself, from facets and from any cycle's [IDENTITY].
     const self = this._drainSelfAccounts( state )
@@ -1635,9 +1666,9 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
     }
 
     // Unconditional (not gated on WORKSPACE_THRESHOLD like ordinary traffic):
-    // a facet reporting back is the master's own attention returning, and the
-    // point of the spike is that it re-evaluates rather than waiting out its
-    // interval.
+    // a facet reporting back is the master's own attention returning. It wakes
+    // the master early by its salience, as any event does (GWT gate 6f): a
+    // confident report does, a hesitant one waits for the interval.
     this._gatingState.salienceBuffer.push({
       event,
       tick: payload.tick ?? event.logicalTime ?? 0,

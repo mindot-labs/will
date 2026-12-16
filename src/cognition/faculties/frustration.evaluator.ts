@@ -233,12 +233,14 @@ export class FrustrationEvaluator implements SimulationEngine, CognitiveEngine {
         payload: { frustration, irritability },
       })
 
-    // Phase C + F: publish cognitive event — gated by prediction error
+    // Phase C + F: publish cognitive event — gated by prediction error, and as
+    // salient as it is surprising (GWT gate 6e). At its level, a frustration that
+    // held at 0.9 woke the master early at every cooldown.
     const _bus = this._bus
     if( _bus && frustration > 0.5 ){
       const predErr = this._model.observe('emotion.frustration', frustration )
       if( !predErr.gated )
-        _bus.publish({ type: 'emotion.frustration.elevated', version: 1, sourceEngine: this.name, salience: Math.min(1, frustration), payload: { frustration } })
+        _bus.publish({ type: 'emotion.frustration.elevated', version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { frustration } })
     }
 
     return { events: events.length > 0 ? events : undefined, commands }

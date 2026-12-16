@@ -122,6 +122,11 @@ const STABILITY_EPSILON = 1e-4
 /** How many ticks a revocation stays "recent" enough to flavor the next
  *  deliberation formed in its wake (Channel-B hint); after this it's forgotten. */
 const REVOKE_HINT_WINDOW = 8
+/** `agency.selection.made` for a routine choice: below the workspace threshold
+ *  (0.4), so a reflex act does not wake the executive. An ambiguous choice
+ *  publishes `agency.selection.ambiguous`, a preemption `agency.action.preempted`,
+ *  each above it (GWT gate item 6b). */
+export const ROUTINE_SELECTION_SALIENCE = 0.3
 
 export class ActionSelector implements CognitiveEngine {
   readonly name = 'action-selector'
@@ -315,9 +320,18 @@ export class ActionSelector implements CognitiveEngine {
     // Deliberately NOT conditioned on something being deliberated right now: the
     // entire point of a settlement is that it outlives the intent that formed
     // it, so it has to be able to lapse without one.
-    const settlementDrops = rupture >= RUPTURE_REVOKE_GATE
-      ? liveSettlements( state.entities, tick ).map( s => settlementId( s.schema, s.targetEntityId ) )
-      : []
+    //
+    // A settled act that fails lapses its own settlement: the verdict held only
+    // while the situation that produced it stood, and the failure says it does
+    // not. Without this a Will settled on an act that keeps failing renewed the
+    // verdict each time it faded and never chose otherwise (found when GWT gate
+    // 6d ended the false ruptures that had wiped every settlement each tick).
+    const settlementDrops = [ ...new Set( [
+      ...( rupture >= RUPTURE_REVOKE_GATE
+        ? liveSettlements( state.entities, tick ).map( s => settlementId( s.schema, s.targetEntityId ) )
+        : [] ),
+      ...failedSettlements( state ),
+    ] ) ]
     const dropSettled = settlementDrops.length > 0 ? { delete: settlementDrops } : {}
 
     const busy = ( n: number ): EngineResult => ({
@@ -633,7 +647,9 @@ export class ActionSelector implements CognitiveEngine {
           type:         'agency.selection.made',
           version:      1,
           sourceEngine: this.name,
-          salience:     0.6,
+          // A routine choice stays below the workspace threshold; an ambiguous
+          // one says so below (GWT gate item 6b).
+          salience:     ROUTINE_SELECTION_SALIENCE,
           payload:      { schema: winner.affordance.schema, activation: winner.activation, entropy, tick },
         })
 
@@ -778,6 +794,23 @@ function refusedClassSchemas( state: ReadonlySimulationState ): Set<string> {
     if( m?.['refused'] !== true || asFinality( m?.['finality'] ) !== 'class') continue
     const schema = str( m?.['schema'] )
     if( schema ) out.add( schema )
+  }
+  return out
+}
+
+/**
+ * The settlements an act's failure contradicts: one per failed `agency.outcome`
+ * in frozen state whose (schema, target) has a settlement standing. A withheld
+ * turn carries no `success` and is not a failure.
+ */
+function failedSettlements( state: ReadonlySimulationState ): string[] {
+  const out: string[] = []
+  for( const e of state.entities.values() ){
+    if( e.type !== 'agency.outcome' || e.metadata?.['success'] !== false ) continue
+    const schema = str( e.metadata?.['schema'] )
+    if( !schema ) continue
+    const id = settlementId( schema, str( e.metadata?.['targetEntityId'] ) )
+    if( state.entities.has( id ) ) out.push( id )
   }
   return out
 }

@@ -58,8 +58,19 @@ describe('StressRegulator — efferent anticipation (ACP-P2 final consumer)', ()
     acp.events.length = 0
     await acp.reg.react( 1000, 32, loadMetric( 5 ), CTX )   // the world swings back
     const sal = changedSalience( acp.events )
+
+    // A regulator that never acted, through the same load history. Stress
+    // carries no directional prior, so its prediction and spread match the
+    // acting one's exactly: full weight is the same salience, not a gate value.
+    const ctrl = await primed()
+    await ctrl.reg.react( 1000, 31, loadMetric( 85 ), CTX )
+    ctrl.events.length = 0
+    await ctrl.reg.react( 1000, 32, loadMetric( 5 ), CTX )
+    const full = changedSalience( ctrl.events )
+
     expect( sal ).toBeDefined()
-    expect( sal! ).toBeGreaterThanOrEqual( WORKSPACE_THRESHOLD )
+    expect( full! ).toBeGreaterThan( 0 )
+    expect( sal! ).toBeCloseTo( full!, 9 )
   })
 
   it('subscribes to all three enaction events', () => {

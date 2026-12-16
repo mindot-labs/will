@@ -36,6 +36,7 @@ import type { DeclaredBinding, EffectorDeclaration, SchemaPrecondition } from '#
 import type { DenialFinality, PolicyArbiter } from '#stem/policy/arbiter'
 import { checkAnchoring, type AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { WillEnergy } from '#stem/tracts/body.door'
+import type { WillIdleRest } from '#cognition/idle.rest'
 import type { SignalProvenance } from '#senses/provenance'
 import type { SharedFile, SignalReferent } from '#senses/index'
 import type { WorldDescription } from '#cognition/world.description'
@@ -382,6 +383,12 @@ export interface CreateWillOptions {
    * for what really limits it, read with `body()`. See `WillConfig.energy`.
    */
   energy?: WillEnergy
+  /**
+   * Rest when nothing is owed: `{ afterSeconds: 600 }` stands the Will's own
+   * thinking down after ten idle minutes, until something is asked of it.
+   * Absent, it keeps thinking at its interval. See `WillConfig.idleRest`.
+   */
+  idleRest?: WillIdleRest
 }
 
 type WillEvent = 'message' | 'state' | 'effector' | 'emotion' | 'error'
@@ -829,6 +836,7 @@ export class Will {
       ...( opts.seed !== undefined ? { randomSeed: opts.seed, clock: { fixedDeltaMs: 1000, startTime: 0 } } : {} ),
       ...( opts.anchoring ? { anchoring: this._anchoring( opts.anchoring ) } : {} ),
       ...( opts.energy ? { energy: opts.energy } : {} ),
+      ...( opts.idleRest ? { idleRest: opts.idleRest } : {} ),
     }
   }
 

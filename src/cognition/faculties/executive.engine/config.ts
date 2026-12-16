@@ -11,6 +11,13 @@ import { readEffectiveParams } from '#cognition/persona.prior'
 export const WORKSPACE_THRESHOLD = 0.4
 export const BUFFER_SALIENCE_TRIGGER = 2.5
 export const BUFFER_MAX_AGE_TICKS = 30
+/**
+ * What may wake the master before its interval (GWT gate 6f): an event this
+ * salient, a real surprise (0.8 is about 2.4σ on the calibrated scale) or news
+ * that says so (a facet's handoff publishes 0.9). A buffer charged by the mind's
+ * own murmur, each a little above the threshold, waits for the interval.
+ */
+export const EARLY_IGNITION_SALIENCE = 0.8
 
 export const DEFAULT_EXECUTIVE_INTERVAL = 15
 export const DEFAULT_COOLDOWN_TICKS = 5

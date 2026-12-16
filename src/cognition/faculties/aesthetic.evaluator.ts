@@ -39,6 +39,9 @@ import type { CognitiveEventSchema } from '#cognition/schema.registry'
 import { GenerativeModel } from '#cognition/generative.model'
 import { readEffectiveParams } from '#cognition/persona.prior'
 
+/** How far the seek-engagement drive must move before it is news again. */
+export const DRIVE_CHANGE_STEP = 0.1
+
 export interface AestheticEvaluatorConfig {
   /** Threshold for awe (extreme novelty + coherence) */
   aweThreshold?: number
@@ -84,6 +87,10 @@ export class AestheticEvaluator implements SimulationEngine, CognitiveEngine {
   private _consecutiveBoredomTicks  = 0
   private readonly _boredomEscalationThreshold = 5
   private readonly _boredomSignificantCutoff   = 0.6
+
+  // The drive level last published. The level is a metric every tick; the event
+  // marks its onset and each move of DRIVE_CHANGE_STEP or more (GWT gate item 6c).
+  private _publishedDrive = 0
 
   private readonly _model    = new GenerativeModel()
 
@@ -234,7 +241,12 @@ export class AestheticEvaluator implements SimulationEngine, CognitiveEngine {
 
     commands.metrics!.push( [ 'drive.seek_engagement', engagementDrive ] )
 
-    if( engagementDrive > 0 && this._bus ){
+    const driveMoved = engagementDrive > 0
+      && ( this._publishedDrive === 0 || Math.abs( engagementDrive - this._publishedDrive ) >= DRIVE_CHANGE_STEP )
+    if( engagementDrive === 0 ) this._publishedDrive = 0
+
+    if( driveMoved && this._bus ){
+      this._publishedDrive = engagementDrive
       this._bus.publish({
         type: 'drive.seek_engagement', version: 1, sourceEngine: this.name,
         salience: engagementDrive * 0.7,

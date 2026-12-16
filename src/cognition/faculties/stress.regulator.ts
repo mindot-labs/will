@@ -279,7 +279,9 @@ export class StressRegulator implements SimulationEngine, CognitiveEngine {
 
     // Phase C: publish cognitive event
     const _bus = this._bus
-    if( _bus && ( zone === 'distress' || zone === 'overload') )
+    // At the transition, as its name says (GWT gate 6e): it was published every
+    // tick the load stayed high.
+    if( _bus && zone !== previousZone && ( zone === 'distress' || zone === 'overload') )
       _bus.publish({ type: 'stress.zone.transition', version: 1, sourceEngine: this.name, salience: Math.min(1, newLoad / 100), payload: { zone, load: newLoad } })
     // Phase D + F: rich state-change event — gated by prediction error
     if( _bus ){

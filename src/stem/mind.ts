@@ -37,6 +37,7 @@ import type { ExternalTransport } from '#stem/tracts/transport'
 import type { AnchoringOptions } from '#stem/tracts/anchor.controller'
 import type { WillBudget } from '#stem/tracts/budget.meter'
 import type { WillEnergy } from '#stem/tracts/body.door'
+import type { WillIdleRest } from '#cognition/idle.rest'
 import type { Cognition, OutboxMessage } from '#types'
 import type { StorageAdapter } from '#core/abstracts'
 import '#stem/profiles/built-in'
@@ -485,6 +486,15 @@ export interface WillConfig {
    * a reserve: that is `budget`.
    */
   energy?: WillEnergy
+
+  /**
+   * Rest when nothing is owed (energy note, S3). Absent, a Will keeps thinking
+   * when uncalled, at its interval. Set, after `afterSeconds` with no
+   * obligation, no goal of its own or its host's and no open conversation, the
+   * master stands down for at most `maxSeconds` (a night at most); an
+   * obligation or a goal wakes it. Conversations go on answering meanwhile.
+   */
+  idleRest?: WillIdleRest
 
   /** Whether to persist snapshots between restarts. */
   persistentMemory: boolean

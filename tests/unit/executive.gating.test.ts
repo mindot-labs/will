@@ -21,6 +21,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { evaluateGating } from '#faculties/executive.engine/gating'
+import { EARLY_IGNITION_SALIENCE } from '#faculties/executive.engine/config'
 import type {
   GatingState,
   GatingDependencies,
@@ -91,12 +92,25 @@ describe('evaluateGating — salience competition vs. prediction-gating', () => 
     expect( r.reason ).toBe('interval_elapsed')
   } )
 
-  it('triggers early — before the interval elapses — once the workspace is charged', () => {
-    // tick 10 < interval 15, but past cooldown (10 ≥ 5): the pre-interval early trigger path.
-    const gs = gatingState( { salienceBuffer: buffer( 3.0, 10 ) } )
-    const r  = evaluateGating( calmState( 10 ), 10 as Tick, deps( allGatedModel ), gs )
+  // GWT gate 6f: before the interval only a real surprise wakes the master. The
+  // mind's own murmur, each a little above the threshold, charges the buffer and
+  // is read at the interval; summed, it woke the master at every cooldown.
+  const murmur = ( n: number, tick: number ): SalienceBufferEntry[] =>
+    Array.from( { length: n }, () => ( { event: { salience: 0.45 } as unknown as CognitiveEvent, tick } ) )
 
-    expect( r.shouldActivate ).toBe( true )
-    expect( r.reason ).toBe('salience_charged')
+  it('a buffer charged by murmur waits for the interval, then ignites', () => {
+    const gs = gatingState( { salienceBuffer: murmur( 7, 10 ) } )   // 3.15 ≥ 2.5
+    expect( evaluateGating( calmState( 10 ), 10 as Tick, deps( allGatedModel ), gs ) )
+      .toMatchObject( { shouldActivate: false, reason: 'no_trigger' } )
+    expect( evaluateGating( calmState( 16 ), 16 as Tick, deps( allGatedModel ), gs ) )
+      .toMatchObject( { shouldActivate: true, reason: 'salience_charged' } )
+  } )
+
+  it('triggers early — before the interval elapses — on one real surprise', () => {
+    // tick 10 < interval 15, but past cooldown (10 ≥ 5): the pre-interval early trigger path.
+    const at = ( salience: number ) => evaluateGating( calmState( 10 ), 10 as Tick, deps( allGatedModel ),
+      gatingState( { salienceBuffer: buffer( salience, 10 ) } ) )
+    expect( at( EARLY_IGNITION_SALIENCE ) ).toMatchObject( { shouldActivate: true, reason: 'surprise' } )
+    expect( at( EARLY_IGNITION_SALIENCE - 0.01 ).shouldActivate ).toBe( false )
   } )
 } )
