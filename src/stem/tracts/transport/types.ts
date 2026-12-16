@@ -20,6 +20,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { effectorInvocation, OutboxMessage } from '#types'
+import type { BudgetSignal } from '#cognition/felt.budget'
 
 // ── Shared base ────────────────────────────────────────────────
 
@@ -206,6 +207,15 @@ export interface WorldEnvelope extends BaseEnvelope {
   world:   import('#cognition/world.description').WorldDescription
 }
 
+/**
+ * How spent the Will is today (model-gateway §7.5, F2): the band the stem's
+ * meter reached and its pace, sent when the band changes or the UTC day turns.
+ * Never dollars: the mind is told how spent it is, not how much.
+ */
+export interface BudgetEnvelope extends BaseEnvelope, BudgetSignal {
+  channel: 'budget'
+}
+
 export type InboundEnvelope =
   | InboundMessageEnvelope
   | InboundPerceptEnvelope
@@ -214,6 +224,7 @@ export type InboundEnvelope =
   | EventEnvelope
   | EscalationEnvelope
   | WorldEnvelope
+  | BudgetEnvelope
 
 export type Envelope = OutboundEnvelope | InboundEnvelope
 

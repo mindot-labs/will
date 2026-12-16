@@ -48,7 +48,7 @@ interface DeliberationFacetHandle {
   destroy(): void
 }
 export interface DeliberationFacetProvider {
-  spawnFacet( role?: 'deliberation'): { attention: 'available' | 'full'; handle?: DeliberationFacetHandle }
+  spawnFacet( role?: 'deliberation'): { attention: 'available' | 'full' | 'spent'; handle?: DeliberationFacetHandle }
 }
 
 interface Candidate {

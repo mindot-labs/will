@@ -99,8 +99,8 @@ export class InhibitionController implements SimulationEngine, CognitiveEngine {
     if( p.maxDeferralsPerTick    != null ) this._maxDeferralsPerTick    = p.maxDeferralsPerTick
 
     // Cross-read: longer executive gap → slightly relax inhibition (fewer cycles to course-correct)
-    const orbCfg = state.entities.get('engine-config-executive')
-    const orbInterval = ( orbCfg?.metadata?.params as Record<string, number> | undefined )?.executiveInterval
+    // Effective, as the executive itself paces by it (F5): a tired evening's longer gap counts.
+    const orbInterval = readEffectiveParams( state, 'engine-config-executive').executiveInterval
     this._inhibitionStrength = orbInterval != null
       ? this._baseInhibitionStrength * ( 30 / Math.max( 30, orbInterval ) )
       : this._baseInhibitionStrength

@@ -121,6 +121,10 @@ export type { WorldDescription, KindDescription, Position, Duty, DeclaredWorld, 
 export { viewWorld, type WorldView, type KindView, type ThingView, type RelationView, type Difference, type Found, type Named } from '#cognition/world.view'
 export { validateWorld, type WorldGuardResult } from '#stem/guards/world.guard'
 
+// The felt budget: a day's dollars, metered by the stem, felt as a band (model-gateway §7.5).
+export { DEFAULT_BUDGET_BANDS, type WillBudget, type BudgetBands } from '#stem/tracts/budget.meter'
+export type { BudgetBand, BudgetSignal } from '#cognition/felt.budget'
+
 // PMA (Personal Mind Archive) snapshot types
 export type {
   PMASnapshot,

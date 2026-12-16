@@ -56,6 +56,7 @@ import type { CompletionInbox } from '#cognition/completion.inbox'
 import type { ContextDependencies } from '#faculties/executive.engine/context'
 import type { PromptDependencies } from '#faculties/executive.engine/prompt.factory'
 import { readEffectiveParams } from '#cognition/persona.prior'
+import { isSpent } from '#cognition/felt.budget'
 
 /**
  * Facets a Will can hold at once when nothing is seeded — the same value
@@ -116,7 +117,8 @@ export interface FacetSpawnDeps {
   key?:         string
 }
 
-export type SpawnResult = { attention: 'available' | 'full', handle?: ExecutiveFacetHandle }
+/** `spent`: the day's budget is spent, and no facet is opened or reused until it turns (§7.5, F6). */
+export type SpawnResult = { attention: 'available' | 'full' | 'spent', handle?: ExecutiveFacetHandle }
 
 /**
  * How a facet gets built. Exists so a caller can stand something else in place of
@@ -406,6 +408,10 @@ export class FacetSupervisor {
     // Authoritative current state ref from the engine — keep it so a later
     // destroy() logs the same tick the engine would.
     this._lastStateRef = deps.stateRef
+
+    // Spent for the day: no thread of attention opens, an open one included,
+    // since every facet's work is a call (model-gateway §7.5, F6).
+    if( isSpent( deps.stateRef ) ) return { attention: 'spent' }
 
     // Same key ⇒ same thread of attention. Hand back the facet already carrying
     // it rather than opening a rival on the same subject: two facets on one person
