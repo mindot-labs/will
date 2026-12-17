@@ -117,6 +117,8 @@ describe('messageLoad — how much a message asks, by its shape', () => {
   } )
 
   it('a Han character is a word by itself; a fullwidth or Arabic question mark is a question', () => {
+    expect( messageLoad('谁来检查') ).toBe( messageLoad('who will check it') )
+    expect( messageLoad('谁来检查') ).toBeGreaterThan( 0 )
     expect( messageLoad('谁来？') ).toBe( messageLoad('who comes?') )
     expect( messageLoad('من؟') ).toBe( messageLoad('who?') )
   } )
