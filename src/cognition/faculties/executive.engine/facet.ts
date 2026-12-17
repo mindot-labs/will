@@ -36,7 +36,7 @@ import {
   type FocusSection
 } from '#faculties/executive.engine/prompt.factory'
 import { parseResponse, buildFallbackOutput } from '#faculties/executive.engine/parser'
-import { selectProcess, ideationTemperature, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
+import { selectProcess, ideationTemperature, messageLoad, DELIBERATE_THRESHOLD } from '#faculties/executive.engine/effort.gate'
 import { proposeCandidates } from '#faculties/executive.engine/deliberate.reasoning'
 import { readEffectiveParams } from '#cognition/persona.prior'
 import { isSpent } from '#cognition/felt.budget'
@@ -191,8 +191,12 @@ export class ExecutiveFacet {
     this._facetReasoningHistory = [ ...history ]
   }
 
-  /** Confidence of this facet's *previous* decision — a dual-process gate signal. */
-  private _lastConfidence = 0.5
+  /**
+   * Confidence of this facet's *previous* decision — a dual-process gate signal.
+   * None until it has answered once: a fresh facet is not unsure, it has not
+   * decided yet, and the gate leaves the term out (§7.6 M4).
+   */
+  private _lastConfidence: number | undefined = undefined
 
   /** What this facet asked, on its last completed call, to have brought back (LOSSLESS P5a). */
   private _pendingRecall: RecallRequest[] = []
@@ -491,9 +495,13 @@ export class ExecutiveFacet {
       priorConfidence:   this._lastConfidence,
       novelty:           currentState.metrics.get('perception.novelty') ?? 0,
       stressLoad:        currentState.metrics.get('stress.load') ?? 0,
-      // A facet's "stakes-bearing moment" is a live message awaiting reply (conversation
-      // facets set focus.recallQuery to it); planning/other facets rely on uncertainty.
-      hasPendingMessage: !!reportFocus.recallQuery,
+      // A facet's "stakes-bearing moment" is a live message awaiting reply — the engine
+      // that heard it says so in focus.awaiting (a conversation facet). A recall query
+      // is not someone waiting: outreach sets one and nobody is (§7.6 M3).
+      hasPendingMessage: !!reportFocus.awaiting,
+      message:           reportFocus.awaiting
+        ? messageLoad( reportFocus.awaiting.text, reportFocus.awaiting.files )
+        : undefined,
     }, deliberateThreshold )
 
     // What this facet asked, on its last call, to have brought back.
@@ -588,7 +596,9 @@ export class ExecutiveFacet {
       view: { window: fitted.view.window, budget: fitted.view.budget, mode: fitted.view.mode,
               inlineTokens: fitted.view.inlineTokens, tightened: fitted.tightened, overBudget: fitted.overBudget },
       systemChars: systemPrompt.length,
-      userChars: userMessage.length
+      userChars: userMessage.length,
+      // What made the rating, term by term, so it can be tuned on the record (§7.6 M6).
+      effort: { score: processSelection.effortScore, process: processSelection.process, terms: processSelection.terms },
     } )
 
     let output: ExecutiveOutputFull
