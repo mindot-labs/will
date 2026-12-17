@@ -64,8 +64,8 @@ export interface ProcessSelection {
   /** The dominant contributor (auditability), e.g. `deliberate:uncertainty`. */
   reason: string
   /**
-   * Each known term's weighted contribution; `effortScore` is their sum over
-   * their weights. For the session record, so a rating is tuned on what made
+   * Each known term's share of the score: they add up to `effortScore`. A term
+   * left out as unknown has no entry. For the session record, so a rating is tuned on what made
    * it (model-gateway.md §7.6 M6). Never state, never the prompt.
    */
   terms: EffortTerms
@@ -114,12 +114,12 @@ export function selectProcess(
       : [] ),
   ]
 
-  const terms: EffortTerms = {}
-  for( const [ term, w, v ] of known ) terms[ term ] = w * v
-
   const sum         = known.reduce( ( a, [ , w, v ] ) => a + w * v, 0 )
   const weight      = known.reduce( ( a, [ , w ] ) => a + w, 0 )
   const effortScore = sum / weight
+
+  const terms: EffortTerms = {}
+  for( const [ term, w, v ] of known ) terms[ term ] = w * v / weight
   const dominant    = known.reduce( ( a, b ) => ( b[ 1 ] * b[ 2 ] > a[ 1 ] * a[ 2 ] ? b : a ) )[ 0 ]
   const deliberate  = effortScore >= threshold
 
