@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { S as SignalReferent, D as DeclaredBinding, E as EffectorHandler, W as Will } from '../../will-CE3RDeGR.js';
+import { cC as SignalReferent, Z as DeclaredBinding, an as EffectorHandler, ds as Will } from '../../will-CZGz8yOG.js';
 
 /** Where the tools live: spawn a local server, reach a remote one, or bring a connected client. */
 type McpToolsSource = {
