@@ -110,7 +110,7 @@ director at all).
 | identity guard — `stem/guards/identity.coherence.ts` | `BACKGROUND_DEMAND` |
 | *(fallback)* `DEFAULT_CALL_META` | left **absent** — unknown, not zero |
 
-**The rating reads the message** (cloud `model-gateway.md` §7.6). Measured on a
+**The rating reads the message** (cloud model-gateway §7.6). Measured on a
 host's record, the five state terms rated small talk highest ("Hi" crossed 0.5)
 while a 58 KB document and a 300-word briefing with two questions stayed fast,
 and reaching out counted someone as waiting on every call. So a conversation

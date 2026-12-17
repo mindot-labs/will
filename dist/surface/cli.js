@@ -19503,7 +19503,7 @@ var ExecutiveEngine = class extends AsyncEngine {
       beliefCount: execContext.beliefs.length,
       beliefsOmitted: execContext.beliefsOmitted,
       promptPath: this._llmDirector?.writeDebugPrompt(state.tick, systemPrompt, userMessage) ?? "",
-      // What made the rating, term by term (model-gateway.md §7.6 M6).
+      // What made the rating, term by term (model-gateway §7.6 M6).
       effort: { score: processSelection.effortScore, process: processSelection.process, terms: processSelection.terms }
     });
     if (!this._llmDirector)
@@ -25619,7 +25619,7 @@ var AuditionEngine = class extends BaseSenseEngine {
       // one recall surface, message-relevant, instead of a separate per-focus block.
       recallQuery: percept.about ? `${percept.content} (about ${sayAbout(percept.about)})` : percept.content,
       // Someone is waiting on this message: the effort gate reads how much it asks,
-      // its words and the files handed over with it (model-gateway.md §7.6 M3).
+      // its words and the files handed over with it (model-gateway §7.6 M3).
       awaiting: { text: percept.content, files: [...files] },
       // Be precise about plans when asked: add the 'plans' awareness scope so the
       // conversation facet sees live plan/step state, scoped to THIS speaker so the

@@ -963,7 +963,7 @@ export class AuditionEngine extends BaseSenseEngine {
       recallQuery: percept.about ? `${ percept.content } (about ${ sayAbout( percept.about ) })` : percept.content,
 
       // Someone is waiting on this message: the effort gate reads how much it asks,
-      // its words and the files handed over with it (model-gateway.md §7.6 M3).
+      // its words and the files handed over with it (model-gateway §7.6 M3).
       awaiting: { text: percept.content, files: [ ...files ] },
 
       // Be precise about plans when asked: add the 'plans' awareness scope so the

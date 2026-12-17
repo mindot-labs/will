@@ -66,14 +66,14 @@ export interface ProcessSelection {
   /**
    * Each known term's share of the score: they add up to `effortScore`. A term
    * left out as unknown has no entry. For the session record, so a rating is tuned on what made
-   * it (model-gateway.md §7.6 M6). Never state, never the prompt.
+   * it (model-gateway §7.6 M6). Never state, never the prompt.
    */
   terms: EffortTerms
 }
 
 // The five original weights sum to 1, so with all five known and no message the
 // score is their plain sum, as it always was. `message` is weighed beside them
-// (model-gateway.md §7.6 M5); a term whose signal is unknown is left out and the
+// (model-gateway §7.6 M5); a term whose signal is unknown is left out and the
 // rest are weighed as a whole, so effortScore stays in [0,1].
 const W_UNCERTAINTY    = 0.30
 const W_LOW_CONFIDENCE = 0.25
@@ -133,7 +133,7 @@ export function selectProcess(
 
 // ── How much a message asks ───────────────────────────────────
 
-// model-gateway.md §7.6 M1. Its shape alone, in any script: no word list (it
+// model-gateway §7.6 M1. Its shape alone, in any script: no word list (it
 // would know one language, and be a behaviour wired in), no embedding (a mock
 // in replay), no model. Plain arithmetic: the language standard lets each
 // engine round Math.log its own way, and this is replayed (R2).

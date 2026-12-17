@@ -1221,7 +1221,7 @@ export class ExecutiveEngine extends AsyncEngine implements CognitiveEngine {
       beliefCount:        execContext.beliefs.length,
       beliefsOmitted:     execContext.beliefsOmitted,
       promptPath: this._llmDirector?.writeDebugPrompt( state.tick, systemPrompt, userMessage ) ?? '',
-      // What made the rating, term by term (model-gateway.md §7.6 M6).
+      // What made the rating, term by term (model-gateway §7.6 M6).
       effort: { score: processSelection.effortScore, process: processSelection.process, terms: processSelection.terms },
     } )
 
