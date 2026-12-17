@@ -154,10 +154,18 @@ interface MemoryEntity {
 interface CoalesceWindow {
   base:    TextMessage | VoiceChunk
   parts:   string[]
+  /** Every file read whole across the window's messages — what the turn was handed. */
+  files:   string[]
   started: boolean
   done:    Promise<void>
   resolve: () => void
 }
+
+/** The texts of the files a message handed over and the channel read whole. */
+const readFiles = ( msg: TextMessage | VoiceChunk ): string[] =>
+  msg.kind === 'text'
+    ? ( ( msg as TextMessage ).attachments ?? [] ).flatMap( f => f.text !== undefined ? [ f.text ] : [] )
+    : []
 
 
 /**
@@ -570,13 +578,14 @@ export class AuditionEngine extends BaseSenseEngine {
       const about = [ ...( asAbout( open.base.about ) ?? [] ), ...( asAbout( msg.about ) ?? [] ) ]
       open.base = about.length > 0 ? { ...msg, about } : msg
       open.parts.push( this._contentOf( msg ) )
+      open.files.push( ...readFiles( msg ) )
       return open.done
     }
 
     // Otherwise open a new window and enqueue its turn behind any in-flight one.
     let resolve!: () => void
     const done  = new Promise<void>( r => { resolve = r } )
-    const entry: CoalesceWindow = { base: msg, parts: [ this._contentOf( msg ) ], started: false, done, resolve }
+    const entry: CoalesceWindow = { base: msg, parts: [ this._contentOf( msg ) ], files: readFiles( msg ), started: false, done, resolve }
     this._coalesce.set( entityId, entry )
     void this._enqueue( entityId, () => this._runCoalesced( entityId, entry ) )
     return done
@@ -647,7 +656,7 @@ export class AuditionEngine extends BaseSenseEngine {
         ? { ...( entry.base as TextMessage ),  content:       entry.parts.join('\n') }
         : { ...( entry.base as VoiceChunk ),   transcription: entry.parts.join('\n') }
 
-    try { await this._processMessage( merged ) }
+    try { await this._processMessage( merged, entry.files ) }
     finally { entry.resolve() }
   }
 
@@ -677,7 +686,7 @@ export class AuditionEngine extends BaseSenseEngine {
   }
 
   /** Process one conversational turn end-to-end (runs serialized per entity). */
-  private async _processMessage( msg: TextMessage | VoiceChunk ): Promise<void> {
+  private async _processMessage( msg: TextMessage | VoiceChunk, files: readonly string[] = [] ): Promise<void> {
     const content = msg.kind === 'text'
       ? msg.content
       : ( ( msg as VoiceChunk ).transcription ?? '[voice — transcription pending]')
@@ -765,7 +774,7 @@ export class AuditionEngine extends BaseSenseEngine {
     // Recall is unified into the facet's "## Relevant Memories" section, driven by
     // focus.recallQuery (the message) — no separate recall step here (§5).
     const turn     = this._beginTurn( entityId )
-    const reported = await this._routeToFacet( percept, speakerName )
+    const reported = await this._routeToFacet( percept, speakerName, files )
     if( !reported ){
       this._endTurn( entityId )   // nothing dispatched — release immediately
       return
@@ -816,7 +825,7 @@ export class AuditionEngine extends BaseSenseEngine {
 
   // ── Facet lifecycle ─────────────────────────────────────────
 
-  private async _routeToFacet( percept: LanguagePercept, speakerName: string ): Promise<boolean> {
+  private async _routeToFacet( percept: LanguagePercept, speakerName: string, files: readonly string[] = [] ): Promise<boolean> {
     if( !this._executiveEngine ){
       logger.warn('[audition-engine] No executive engine attached — cannot spawn facet.')
       return false
@@ -870,7 +879,7 @@ export class AuditionEngine extends BaseSenseEngine {
 
     // (Re)build focus with current percept content. Recall is unified into the
     // facet's single "## Relevant Memories" section, driven by focus.recallQuery.
-    const focus = this._buildFocus( percept, speakerName )
+    const focus = this._buildFocus( percept, speakerName, files )
     handle.setFocus( focus )
 
     // Report triggers the facet's next reasoning cycle
@@ -934,7 +943,7 @@ export class AuditionEngine extends BaseSenseEngine {
     }
   }
 
-  private _buildFocus( percept: LanguagePercept, speakerName: string ): FocusSection {
+  private _buildFocus( percept: LanguagePercept, speakerName: string, files: readonly string[] ): FocusSection {
     const digestBlock = percept.digest ? `${percept.digest}\n\n` : ''
 
     return {
@@ -952,6 +961,10 @@ export class AuditionEngine extends BaseSenseEngine {
       // Drive the single "## Relevant Memories" recall with the live message (§5) —
       // one recall surface, message-relevant, instead of a separate per-focus block.
       recallQuery: percept.about ? `${ percept.content } (about ${ sayAbout( percept.about ) })` : percept.content,
+
+      // Someone is waiting on this message: the effort gate reads how much it asks,
+      // its words and the files handed over with it (model-gateway §7.6 M3).
+      awaiting: { text: percept.content, files: [ ...files ] },
 
       // Be precise about plans when asked: add the 'plans' awareness scope so the
       // conversation facet sees live plan/step state, scoped to THIS speaker so the

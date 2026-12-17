@@ -32,15 +32,30 @@ export type CognitiveProcess = 'fast' | 'deliberate'
 export interface EffortSignals {
   /** Epistemic uncertainty for this tick (0..1). Higher ⇒ deliberate. */
   epistemicUncertainty: number
-  /** Confidence on the master's *previous* decision (0..1). Lower ⇒ deliberate. */
-  priorConfidence: number
+  /**
+   * Confidence on the *previous* decision (0..1). Lower ⇒ deliberate. Absent
+   * when there has been no decision yet — a conversation that has not answered
+   * once — and then the term is left out: not knowing is not being unsure.
+   */
+  priorConfidence?:     number
   /** Perceptual novelty (0..1). Higher ⇒ deliberate. */
-  novelty: number
+  novelty:              number
   /** Stress load (0..100). High load flags a situation that matters ⇒ deliberate. */
-  stressLoad: number
+  stressLoad:           number
   /** A human message is awaiting a reply this tick. A social, stakes-bearing moment. */
-  hasPendingMessage: boolean
+  hasPendingMessage:    boolean
+  /**
+   * How much the message awaiting reply asks (0..1, `messageLoad`). Absent when
+   * no message waits — the master, a planning facet, reaching out — and then
+   * the term is left out, so such a call scores as it did before the term.
+   */
+  message?:             number
 }
+
+/** What each term put into the score, before it was weighed as a whole. */
+export type EffortTerms = Partial<Record<EffortTerm, number>>
+
+export type EffortTerm = 'uncertainty' | 'low_confidence' | 'novelty' | 'pending_reply' | 'load' | 'message'
 
 export interface ProcessSelection {
   process: CognitiveProcess
@@ -48,15 +63,24 @@ export interface ProcessSelection {
   effortScore: number
   /** The dominant contributor (auditability), e.g. `deliberate:uncertainty`. */
   reason: string
+  /**
+   * Each known term's share of the score: they add up to `effortScore`. A term
+   * left out as unknown has no entry. For the session record, so a rating is tuned on what made
+   * it (model-gateway §7.6 M6). Never state, never the prompt.
+   */
+  terms: EffortTerms
 }
 
-// Contribution weights sum to 1, so effortScore ∈ [0,1]. Tunable; see the module note
-// on making the threshold persona-prior-developable.
+// The five original weights sum to 1, so with all five known and no message the
+// score is their plain sum, as it always was. `message` is weighed beside them
+// (model-gateway §7.6 M5); a term whose signal is unknown is left out and the
+// rest are weighed as a whole, so effortScore stays in [0,1].
 const W_UNCERTAINTY    = 0.30
 const W_LOW_CONFIDENCE = 0.25
 const W_NOVELTY        = 0.20
 const W_PENDING        = 0.15
 const W_STRESS         = 0.10
+const W_MESSAGE        = 0.60
 
 /** Effort demand at/above which the master engages System 2 (deliberate). */
 export const DELIBERATE_THRESHOLD = 0.5
@@ -76,23 +100,70 @@ export function selectProcess(
   signals: EffortSignals,
   threshold: number = DELIBERATE_THRESHOLD,
 ): ProcessSelection {
-  const contributions: Array<[ string, number ]> = [
-    [ 'uncertainty',    W_UNCERTAINTY    * clamp01( signals.epistemicUncertainty ) ],
-    [ 'low_confidence', W_LOW_CONFIDENCE * ( 1 - clamp01( signals.priorConfidence ) ) ],
-    [ 'novelty',        W_NOVELTY        * clamp01( signals.novelty ) ],
-    [ 'pending_reply',  W_PENDING        * ( signals.hasPendingMessage ? 1 : 0 ) ],
-    [ 'load',           W_STRESS         * clamp01( signals.stressLoad / 100 ) ],
+  // [ term, weight, signal (0..1) ] — undefined signal ⇒ unknown ⇒ left out.
+  const known: Array<[ EffortTerm, number, number ]> = [
+    [ 'uncertainty',    W_UNCERTAINTY,    clamp01( signals.epistemicUncertainty ) ],
+    ...( signals.priorConfidence !== undefined
+      ? [ [ 'low_confidence', W_LOW_CONFIDENCE, 1 - clamp01( signals.priorConfidence ) ] as [ EffortTerm, number, number ] ]
+      : [] ),
+    [ 'novelty',        W_NOVELTY,        clamp01( signals.novelty ) ],
+    [ 'pending_reply',  W_PENDING,        signals.hasPendingMessage ? 1 : 0 ],
+    [ 'load',           W_STRESS,         clamp01( signals.stressLoad / 100 ) ],
+    ...( signals.message !== undefined
+      ? [ [ 'message', W_MESSAGE, clamp01( signals.message ) ] as [ EffortTerm, number, number ] ]
+      : [] ),
   ]
 
-  const effortScore = contributions.reduce( ( sum, [ , v ] ) => sum + v, 0 )
-  const dominant    = contributions.reduce( ( a, b ) => ( b[ 1 ] > a[ 1 ] ? b : a ) )[ 0 ]
+  const sum         = known.reduce( ( a, [ , w, v ] ) => a + w * v, 0 )
+  const weight      = known.reduce( ( a, [ , w ] ) => a + w, 0 )
+  const effortScore = sum / weight
+
+  const terms: EffortTerms = {}
+  for( const [ term, w, v ] of known ) terms[ term ] = w * v / weight
+  const dominant    = known.reduce( ( a, b ) => ( b[ 1 ] * b[ 2 ] > a[ 1 ] * a[ 2 ] ? b : a ) )[ 0 ]
   const deliberate  = effortScore >= threshold
 
   return {
     process:     deliberate ? 'deliberate' : 'fast',
     effortScore,
     reason:      deliberate ? `deliberate:${dominant}` : 'fast',
+    terms,
   }
+}
+
+// ── How much a message asks ───────────────────────────────────
+
+// model-gateway §7.6 M1. Its shape alone, in any script: no word list (it
+// would know one language, and be a behaviour wired in), no embedding (a mock
+// in replay), no model. Plain arithmetic: the language standard lets each
+// engine round Math.log its own way, and this is replayed (R2).
+const LOAD_WORDS      = 0.6
+const LOAD_QUESTIONS  = 0.4
+const LOAD_HALF_WORDS = 20     // words beyond the free ones at which that part is half full
+const LOAD_FREE_WORDS = 2      // "Hi Lora", "Alright. Thanks" ask nothing of their length
+const LOAD_QUESTIONS_FULL = 2
+
+// A run of letters or digits is a word; a Han or kana character is one by itself.
+const WORD     = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]+/gu
+const QUESTION = /[?？؟]/g
+
+const count = ( text: string, re: RegExp ): number => text.match( re )?.length ?? 0
+
+/**
+ * How much a message asks of the mind (0..1): its words — with the words of
+ * every file handed over with it and read whole — and the questions it asks.
+ * Pure, deterministic. It does not know what the words mean: a short hard
+ * question and a pleasantry asked as one read alike (§7.6, what stays out).
+ */
+export function messageLoad( text: string, files: readonly string[] = [] ): number {
+  const words     = [ text, ...files ].reduce( ( n, t ) => n + count( t, WORD ), 0 )
+  const beyond    = Math.max( 0, words - LOAD_FREE_WORDS )
+  const questions = Math.min( count( text, QUESTION ), LOAD_QUESTIONS_FULL )
+
+  return clamp01(
+    LOAD_WORDS     * beyond / ( beyond + LOAD_HALF_WORDS ) +
+    LOAD_QUESTIONS * questions / LOAD_QUESTIONS_FULL
+  )
 }
 
 // ── Ideation temperature (closes TODO edge #4) ────────────────

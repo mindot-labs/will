@@ -62,7 +62,7 @@ Most of the substrate is here. This is a wiring job, not a build.
 | Piece | Where | State |
 | :--- | :--- | :--- |
 | **Per-call attribution** — `category` / `attribute` / `function` / `scope` on every call | `llm/index.ts` `LLMCallMeta` | ✅ the routing discriminator, already tagged at every site |
-| **`effortScore`** — physiology-derived demand (uncertainty, prior confidence, novelty, pending reply, stress), pure + deterministic, computed **before** the call | `faculties/executive.engine/effort.gate.ts` | ✅ already consumed by master + facets |
+| **`effortScore`** — physiology-derived demand (uncertainty, prior confidence, novelty, pending reply, stress) and, where someone waits on a reply, how much their message asks (`messageLoad`), pure + deterministic, computed **before** the call | `faculties/executive.engine/effort.gate.ts` | ✅ already consumed by master + facets; reads the message since the cloud model-gateway §7.6 |
 | **`stakes( winner, bias )`** — consequence of the leading choice (threat, affective charge, novelty) | `agency/selection.scoring.ts` | ✅ computed; not yet carried to the deliberation call |
 | **Completion tape records `provider` + `model`** per call; replay re-feeds recorded completions | `core/completion.recorder.ts` | ✅ **replay determinism under routing is already solved** |
 | **Multi-provider wire** — 12 providers with built-in wire + base URL, any other name once it declares its own | `llm/index.ts` | ✅ widened in W10 (was 5) |
@@ -109,6 +109,21 @@ director at all).
 | summariser — `llm/summarizer.ts` | `BACKGROUND_DEMAND` |
 | identity guard — `stem/guards/identity.coherence.ts` | `BACKGROUND_DEMAND` |
 | *(fallback)* `DEFAULT_CALL_META` | left **absent** — unknown, not zero |
+
+**The rating reads the message** (cloud model-gateway §7.6). Measured on a
+host's record, the five state terms rated small talk highest ("Hi" crossed 0.5)
+while a 58 KB document and a 300-word briefing with two questions stayed fast,
+and reaching out counted someone as waiting on every call. So a conversation
+facet's focus now says what is awaited (`focus.awaiting`: the words and the
+files handed over, set by the audition engine; outreach sets none), and a sixth
+term, `messageLoad`, reads its shape: words beyond the first two, Han and kana
+one per character, and `?` `？` `؟`. No word list, no embedding, no model call.
+A term whose signal is unknown is left out and the rest weighed as a whole, so
+the master and every call with no message score byte-identically, and a facet
+that has not answered once leaves out its confidence. The terms ride on the
+`executive.call` / `executive.facet.call` session records as shares that add
+up to the score; never state, never the prompt. Known limit: shape cannot tell
+a short hard question from a pleasantry asked as one.
 
 **Four of six sites carry a real, physiology-derived value**, because the effort
 gate already computed it — central derivation from physiology is not future

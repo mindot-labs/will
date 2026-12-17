@@ -1579,9 +1579,9 @@ var DefaultOrchestrator = class {
     return new Promise((resolve2) => setTimeout(resolve2, ms));
   }
   // ── Utility run modes ────────────────────────────────────
-  async step(count = 1, { simulationId, runId, seed } = { simulationId: "step", runId: "single" }) {
+  async step(count2 = 1, { simulationId, runId, seed } = { simulationId: "step", runId: "single" }) {
     const fullContext = createContext(simulationId, runId, seed ?? 42);
-    for (let i = 0; i < count; i++)
+    for (let i = 0; i < count2; i++)
       await this._executeTick(fullContext);
   }
   async runUntilTick(targetTick, { simulationId, runId, seed } = { simulationId: "batch", runId: "until-tick" }) {
@@ -1664,8 +1664,8 @@ var DefaultSimulation = class {
   resume() {
     this.orchestrator.resume();
   }
-  async step(count = 1) {
-    await this.orchestrator.step(count, {
+  async step(count2 = 1) {
+    await this.orchestrator.step(count2, {
       simulationId: this.context.simulationId,
       runId: this.context.runId
     });
@@ -3752,9 +3752,9 @@ function humanSize(text) {
 }
 var recallHint = (handle, page) => `{"recall": [{"doc": "${handle}", "page": ${page}}]}`;
 var RECALL_SECTIONS = ["beliefs", "known", "kinds", "percepts", "memories", "self-observations", "said", "traits"];
-function moreLine(count, noun, section) {
-  if (count <= 0) return "";
-  return `${count} more ${noun} not in view \u2014 {"recall": [{"section": "${section}", "page": 2}]} brings the next page; {"section": "${section}", "query": "\u2026"} the ones about something.`;
+function moreLine(count2, noun, section) {
+  if (count2 <= 0) return "";
+  return `${count2} more ${noun} not in view \u2014 {"recall": [{"section": "${section}", "page": 2}]} brings the next page; {"section": "${section}", "query": "\u2026"} the ones about something.`;
 }
 var words = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
 function queryMatch(query, text) {
@@ -6780,9 +6780,8 @@ var GenerativeModel = class {
     const scale = s.range > 0 ? s.range : Math.max(SCALE_FLOOR, scaleBasis * SURPRISE_SCALE);
     const normalized = Math.min(1, rawError / scale);
     const gated = normalized < s.gateThreshold;
+    const baseSalience = Math.min(1, rawError / (Math.sqrt(s.m2) * NORMALISE_SCALE + SALIENCE_EPSILON));
     s.m2 = (1 - s.scaleAlpha) * s.m2 + s.scaleAlpha * rawError * rawError;
-    const variance = s.scaleAlpha * (1 - s.scaleAlpha) * s.m2;
-    const baseSalience = Math.min(1, rawError / (Math.sqrt(variance) * NORMALISE_SCALE + SALIENCE_EPSILON));
     const precision = this._precision.get(signal) ?? 1;
     if (precision !== 1)
       this._precision.set(signal, Math.max(PRECISION_MIN, Math.min(PRECISION_MAX, precision + (1 - precision) * PRECISION_DECAY)));
@@ -6913,6 +6912,12 @@ var REST_REMAINING = "state.rest_remaining";
 var SINCE_COLLAPSE = "energy.since_collapse";
 var DEFAULT_REST_SECONDS = 600;
 var DEFAULT_SLEEP_SECONDS = 900;
+var MAX_REST_SECONDS = 8 * 3600;
+function hasSleepGoal(state) {
+  for (const e of state.entities.values())
+    if (e.type === "goal" && e.metadata?.["status"] === "active" && Array.isArray(e.metadata?.["tags"]) && e.metadata["tags"].includes("sleep")) return true;
+  return false;
+}
 var reserveMetric = (name) => `${RESERVE_PREFIX}${name}`;
 function readReserves(state) {
   const out = [];
@@ -7151,6 +7156,7 @@ var EnergyRegulator = class {
 };
 
 // src/cognition/faculties/sleep.pressure.regulator.ts
+var SLEEP_CRITICAL_PRESSURE = 70;
 var SleepPressureRegulator = class {
   name = "sleep-pressure-regulator";
   _wakeAccumulationRate;
@@ -7159,6 +7165,7 @@ var SleepPressureRegulator = class {
   _fatigueThreshold;
   _exhaustionThreshold;
   _wasSleeping = false;
+  _simulated;
   _bus = null;
   _model = new GenerativeModel();
   constructor(config = {}) {
@@ -7168,6 +7175,7 @@ var SleepPressureRegulator = class {
     this._maxPressure = config.maxPressure ?? 100;
     this._fatigueThreshold = config.fatigueThreshold ?? 40;
     this._exhaustionThreshold = config.exhaustionThreshold ?? 70;
+    this._simulated = config.simulated ?? false;
   }
   attachBus(bus) {
     this._bus = bus;
@@ -7196,6 +7204,11 @@ var SleepPressureRegulator = class {
   async react(delta, _tick, state, context) {
     this._readConfigFromState(state);
     const currentPressure = state.metrics.get("sleep.pressure") ?? 0, isResting = state.metrics.get("state.resting") ?? 0, isSleeping = state.metrics.get("state.sleeping") ?? 0, events = [], commands = { metrics: [] };
+    if (bodyKind(state, this._simulated) !== "simulated") {
+      this._wasSleeping = false;
+      commands.metrics.push(["sleep.pressure", 0], ["drive.sleep", 0]);
+      return { commands };
+    }
     const deltaSeconds = delta / 1e3;
     let newPressure;
     if (isSleeping > 0) {
@@ -7271,7 +7284,7 @@ var SleepPressureRegulator = class {
       });
     }
     const _bus = this._bus;
-    if (_bus && newPressure > 70)
+    if (_bus && currentPressure <= SLEEP_CRITICAL_PRESSURE && newPressure > SLEEP_CRITICAL_PRESSURE)
       _bus.publish({ type: "sleep.pressure.critical", version: 1, sourceEngine: this.name, salience: Math.max(0.7, this._model.observe("sleep.critical", newPressure).salience), payload: { pressure: newPressure } });
     if (_bus) {
       const predErr = this._model.observe("sleep.pressure", newPressure);
@@ -8011,7 +8024,7 @@ var StressRegulator = class {
       });
     }
     const _bus = this._bus;
-    if (_bus && (zone === "distress" || zone === "overload"))
+    if (_bus && zone !== previousZone && (zone === "distress" || zone === "overload"))
       _bus.publish({ type: "stress.zone.transition", version: 1, sourceEngine: this.name, salience: Math.min(1, newLoad / 100), payload: { zone, load: newLoad } });
     if (_bus) {
       const zoneCode = zone === "low" ? 0 : zone === "optimal" ? 1 : zone === "distress" ? 2 : 3;
@@ -8734,7 +8747,7 @@ var SocialPerception = class {
    * instruments counted itself in company (ONTOLOGY §3.8).
    */
   _countActiveAgents(state) {
-    let count = 0;
+    let count2 = 0;
     for (const entity of state.entities.values()) {
       if (!this._agentTypes.has(entity.type)) continue;
       if (entity.type === DOSSIER_TYPE) {
@@ -8742,9 +8755,9 @@ var SocialPerception = class {
         if (!mindsOf(m)) continue;
         if (readVouched(m).some((v) => v.id !== entity.id && this._agentTypes.has(state.entities.get(v.id)?.type ?? ""))) continue;
       }
-      count++;
+      count2++;
     }
-    return count;
+    return count2;
   }
   /**
    * Compute social evaluation threat — how much social scrutiny is perceived.
@@ -8899,8 +8912,8 @@ var Exteroception = class {
       const countByCategory = /* @__PURE__ */ new Map();
       for (const rp of perceived)
         countByCategory.set(rp.category, (countByCategory.get(rp.category) ?? 0) + 1);
-      for (const [category, count] of countByCategory)
-        _bus.publish({ type: "percept.category.updated", version: 1, sourceEngine: this.name, salience: Math.min(1, count * 0.15 + 0.2), payload: { category, count } });
+      for (const [category, count2] of countByCategory)
+        _bus.publish({ type: "percept.category.updated", version: 1, sourceEngine: this.name, salience: Math.min(1, count2 * 0.15 + 0.2), payload: { category, count: count2 } });
     }
     return { commands };
   }
@@ -9448,9 +9461,9 @@ var NoveltyDetector = class {
         prevSalience + this._learningRate * (s.averageSalience - prevSalience)
       );
     }
-    for (const [category, count] of this._expectedCounts) {
+    for (const [category, count2] of this._expectedCounts) {
       if (!stats.has(category))
-        this._expectedCounts.set(category, count * (1 - this._learningRate * 0.5));
+        this._expectedCounts.set(category, count2 * (1 - this._learningRate * 0.5));
     }
   }
   _updateHistory(stats) {
@@ -10087,7 +10100,7 @@ var FrustrationEvaluator = class {
     if (_bus && frustration > 0.5) {
       const predErr = this._model.observe("emotion.frustration", frustration);
       if (!predErr.gated)
-        _bus.publish({ type: "emotion.frustration.elevated", version: 1, sourceEngine: this.name, salience: Math.min(1, frustration), payload: { frustration } });
+        _bus.publish({ type: "emotion.frustration.elevated", version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { frustration } });
     }
     return { events: events.length > 0 ? events : void 0, commands };
   }
@@ -10103,12 +10116,12 @@ var FrustrationEvaluator = class {
     );
   }
   _assessRepeatedFailures() {
-    const repeatedGoals = Array.from(this._goalBlockedCounts.values()).filter((count) => count >= 3);
+    const repeatedGoals = Array.from(this._goalBlockedCounts.values()).filter((count2) => count2 >= 3);
     if (repeatedGoals.length === 0) return 0;
     return Math.min(
       1,
       repeatedGoals.reduce(
-        (sum, count) => sum + Math.min(1, count / 10) * 0.25,
+        (sum, count2) => sum + Math.min(1, count2 / 10) * 0.25,
         0
       )
     );
@@ -10234,7 +10247,7 @@ var AttachmentEvaluator = class {
     if (_bus && love > 0.5) {
       const predErr = this._model.observe("emotion.love", love);
       if (!predErr.gated)
-        _bus.publish({ type: "emotion.love.significant", version: 1, sourceEngine: this.name, salience: Math.min(1, love), payload: { love } });
+        _bus.publish({ type: "emotion.love.significant", version: 1, sourceEngine: this.name, salience: predErr.salience, payload: { love } });
     }
     return { events: events.length > 0 ? events : void 0, commands };
   }
@@ -10377,6 +10390,7 @@ var AttachmentEvaluator = class {
 };
 
 // src/cognition/faculties/aesthetic.evaluator.ts
+var DRIVE_CHANGE_STEP = 0.1;
 var AestheticEvaluator = class {
   name = "aesthetic-evaluator";
   _aweThreshold;
@@ -10405,6 +10419,9 @@ var AestheticEvaluator = class {
   _consecutiveBoredomTicks = 0;
   _boredomEscalationThreshold = 5;
   _boredomSignificantCutoff = 0.6;
+  // The drive level last published. The level is a metric every tick; the event
+  // marks its onset and each move of DRIVE_CHANGE_STEP or more (GWT gate item 6c).
+  _publishedDrive = 0;
   _model = new GenerativeModel();
   constructor(config = {}) {
     this._bus = config.bus ?? null;
@@ -10507,7 +10524,10 @@ var AestheticEvaluator = class {
     }
     const engagementDrive = this._consecutiveBoredomTicks >= this._boredomEscalationThreshold ? Math.min(1, boredom * 1.2) : 0;
     commands.metrics.push(["drive.seek_engagement", engagementDrive]);
-    if (engagementDrive > 0 && this._bus) {
+    const driveMoved = engagementDrive > 0 && (this._publishedDrive === 0 || Math.abs(engagementDrive - this._publishedDrive) >= DRIVE_CHANGE_STEP);
+    if (engagementDrive === 0) this._publishedDrive = 0;
+    if (driveMoved && this._bus) {
+      this._publishedDrive = engagementDrive;
       this._bus.publish({
         type: "drive.seek_engagement",
         version: 1,
@@ -11078,8 +11098,9 @@ var AffectiveBlender = class {
         }
       });
     const _bus = this._bus;
-    if (_bus)
-      _bus.publish({ type: "affect.state.shifted", version: 1, sourceEngine: this.name, salience: Math.min(1, Math.abs(modulatedPAD.valence) + modulatedPAD.arousal * 0.5), payload: { valence: modulatedPAD.valence, arousal: modulatedPAD.arousal, dominantEmotion: dominant } });
+    const moodErr = this._model.observe("affect.intensity", Math.min(1, Math.abs(modulatedPAD.valence) + modulatedPAD.arousal * 0.5));
+    if (_bus && !moodErr.gated)
+      _bus.publish({ type: "affect.state.shifted", version: 1, sourceEngine: this.name, salience: moodErr.salience, payload: { valence: modulatedPAD.valence, arousal: modulatedPAD.arousal, dominantEmotion: dominant } });
     if (_bus) {
       const arousalErr = this._model.observe("affect.arousal", modulatedPAD.arousal);
       if (this._acpOneShot) {
@@ -11323,6 +11344,7 @@ var WorkingMemory = class {
     const before = this._items.length;
     this._items = this._items.filter((i) => i.activation >= this._retrievalThreshold);
     const dropped = before - this._items.length;
+    if (dropped > 0) this._ingestGoals(state, tick);
     this._persistItems(tick, state, commands);
     const load = this._items.length / this._maxChunks;
     commands.metrics.push(
@@ -12860,14 +12882,14 @@ var SemanticIntegrator = class _SemanticIntegrator {
       const sourceTypes = /* @__PURE__ */ new Map();
       for (const ep of newEpisodes)
         sourceTypes.set(ep.sourceType, (sourceTypes.get(ep.sourceType) ?? 0) + 1);
-      for (const [sourceType, count] of sourceTypes) {
-        if (count >= 3)
+      for (const [sourceType, count2] of sourceTypes) {
+        if (count2 >= 3)
           beliefs.push({
             id: `belief-heuristic-${(this._idSeq++).toString(36)}`,
             statement: `I frequently encounter situations of type: ${sourceType}`,
             category: "pattern",
-            confidence: Math.min(0.6, count / 10),
-            supportingEpisodes: count,
+            confidence: Math.min(0.6, count2 / 10),
+            supportingEpisodes: count2,
             lastUpdatedAt: tick,
             tags: [sourceType, "frequency", "pattern"]
           });
@@ -12960,7 +12982,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
         tagFrequency.set(tag, (tagFrequency.get(tag) ?? 0) + 1);
       }
     }
-    const dominantTag = Array.from(tagFrequency.entries()).sort((a, b) => b[1] - a[1]).find(([, count]) => count > semanticResults.length * 0.6);
+    const dominantTag = Array.from(tagFrequency.entries()).sort((a, b) => b[1] - a[1]).find(([, count2]) => count2 > semanticResults.length * 0.6);
     if (dominantTag) {
       beliefs.push({
         id: `belief-semantic-tag-${(this._idSeq++).toString(36)}`,
@@ -12976,7 +12998,7 @@ var SemanticIntegrator = class _SemanticIntegrator {
     for (const ep of semanticResults) {
       sourceTypes.set(ep.sourceType, (sourceTypes.get(ep.sourceType) ?? 0) + 1);
     }
-    const dominantSource = Array.from(sourceTypes.entries()).sort((a, b) => b[1] - a[1]).find(([, count]) => count > semanticResults.length * 0.5);
+    const dominantSource = Array.from(sourceTypes.entries()).sort((a, b) => b[1] - a[1]).find(([, count2]) => count2 > semanticResults.length * 0.5);
     if (dominantSource && dominantSource[0] !== "unknown") {
       beliefs.push({
         id: `belief-semantic-source-${(this._idSeq++).toString(36)}`,
@@ -13811,7 +13833,58 @@ var DreamSimulator = class {
   }
 };
 
+// src/cognition/idle.rest.ts
+var IDLE_REST_CONFIG = "engine-config-idle-rest";
+function resolveIdleRest(idle) {
+  if (!(Number.isFinite(idle.afterSeconds) && idle.afterSeconds > 0))
+    throw new Error(`idleRest.afterSeconds must be a positive number of seconds, not ${idle.afterSeconds}`);
+  if (idle.maxSeconds !== void 0 && !(Number.isFinite(idle.maxSeconds) && idle.maxSeconds > 0))
+    throw new Error(`idleRest.maxSeconds must be a positive number of seconds, not ${idle.maxSeconds}`);
+}
+function idleRestParams(idle) {
+  return {
+    afterSeconds: idle?.afterSeconds ?? 0,
+    maxSeconds: Math.min(MAX_REST_SECONDS, idle?.maxSeconds ?? MAX_REST_SECONDS)
+  };
+}
+function readIdleRest(state) {
+  const p = readEffectiveParams(state, IDLE_REST_CONFIG);
+  return { afterSeconds: p.afterSeconds ?? 0, maxSeconds: Math.min(MAX_REST_SECONDS, p.maxSeconds ?? MAX_REST_SECONDS) };
+}
+var IDLE_SECONDS = "state.idle_seconds";
+var IDLE_RESTING = "state.rest_idle";
+var IDLE_WOKE = "idle-rest-woke";
+var DRIVE_GOAL_TAG = "drive";
+function goalOwed(state) {
+  for (const e of state.entities.values())
+    if (e.type === "goal" && e.metadata?.["status"] === "active" && !(Array.isArray(e.metadata?.["tags"]) && e.metadata["tags"].includes(DRIVE_GOAL_TAG)))
+      return true;
+  return false;
+}
+function idleRestStep(state, seconds, owed) {
+  const { afterSeconds, maxSeconds } = readIdleRest(state);
+  if (afterSeconds <= 0) return void 0;
+  const m = state.metrics, idle = m.get(IDLE_SECONDS) ?? 0, idleRest = (m.get(IDLE_RESTING) ?? 0) > 0, resting = (m.get("state.resting") ?? 0) > 0 || (m.get("state.sleeping") ?? 0) > 0 || (m.get("state.forced_rest") ?? 0) > 0, woke = (by) => ({
+    metrics: [
+      [IDLE_RESTING, 0],
+      [IDLE_SECONDS, 0],
+      ...by === "its span ending" ? [] : [["state.resting", 0], ["state.sleeping", 0], [REST_REMAINING, 0]]
+    ],
+    set: [{ id: IDLE_WOKE, type: "idle.rest.woke", metadata: { by, seconds: Math.round(maxSeconds - (m.get(REST_REMAINING) ?? 0)), tick: state.tick } }]
+  });
+  if (idleRest) {
+    if (!resting) return woke("its span ending");
+    return owed ? woke(owed) : void 0;
+  }
+  if (resting || owed) return idle > 0 ? { metrics: [[IDLE_SECONDS, 0]] } : void 0;
+  const now = idle + seconds;
+  if (now < afterSeconds) return { metrics: [[IDLE_SECONDS, now]] };
+  const sleeps = bodyKind(state) === "simulated" && hasSleepGoal(state);
+  return { metrics: [[IDLE_SECONDS, 0], [IDLE_RESTING, 1], [sleeps ? "state.sleeping" : "state.resting", 1], [REST_REMAINING, maxSeconds]] };
+}
+
 // src/cognition/faculties/goal.manager.ts
+var GOAL_STILL_BLOCKED_SALIENCE = 0.3;
 var COMMUNICATIVE_SCHEMAS = /* @__PURE__ */ new Set([
   "reach-out",
   "reach_out",
@@ -13852,6 +13925,8 @@ var GoalManager = class {
   // goalId → last progress
   _goalStuckSince = /* @__PURE__ */ new Map();
   // goalId → tick stuck began
+  /** Drives whose goal the Will gave up on, by the goal's first two tags: not re-adopted until the drive eases. */
+  _gaveUpOn = /* @__PURE__ */ new Set();
   _energyLevel = 100;
   _sleepPressure = 0;
   _stressLoad = 0;
@@ -14016,12 +14091,13 @@ var GoalManager = class {
         });
       }
     const _bus = this._bus;
-    if (_bus && activeGoals.length >= 0)
+    const countErr = this._model.observe("goal.active_count", activeGoals.length);
+    if (_bus && !countErr.gated)
       _bus.publish({
         type: "goal.state.changed",
         version: 1,
         sourceEngine: this.name,
-        salience: Math.max(0.4, this._model.observe("goal.active_count", activeGoals.length).salience),
+        salience: countErr.salience,
         payload: { activeCount: activeGoals.length }
       });
     if (_bus) {
@@ -14053,7 +14129,7 @@ var GoalManager = class {
             type: "goal.blocked",
             version: 1,
             sourceEngine: this.name,
-            salience: Math.min(1, 0.5 + goal.priority * 0.5),
+            salience: ticksStuck === this._STUCK_THRESHOLD ? Math.min(1, 0.5 + goal.priority * 0.5) : GOAL_STILL_BLOCKED_SALIENCE,
             payload: { goalId: goal.id, ticksStuck, priority: goal.priority }
           });
       } else {
@@ -14181,6 +14257,7 @@ var GoalManager = class {
     if (goal && goal.status === "active") {
       goal.status = "abandoned";
       if (reason) goal.abandonedReason = reason;
+      this._noteGaveUp(goal);
       this._sessionLogger?.write({
         type: "goal.abandoned",
         tick: this._currentTick,
@@ -14256,12 +14333,17 @@ var GoalManager = class {
     ];
     for (const mapping of driveMappings) {
       const driveIntensity = state.metrics.get(mapping.drive) ?? 0;
-      if (driveIntensity < mapping.threshold) continue;
+      const kind = `${mapping.tags[0]}|${mapping.tags[1]}`;
+      if (driveIntensity < mapping.threshold) {
+        this._gaveUpOn.delete(kind);
+        continue;
+      }
+      if (this._gaveUpOn.has(kind)) continue;
       const existing = Array.from(this._goals.values()).find((g) => {
         return g.tags.includes(mapping.tags[0]) && g.tags.includes(mapping.tags[1]) && (g.status === "active" || g.status === "pending");
       });
       if (!existing && !this._isConditionMet(mapping.completionCondition, state))
-        this.addGoal(mapping.goalDesc, mapping.priority, mapping.tags, void 0, void 0, mapping.completionType ?? "metric", mapping.completionCondition);
+        this.addGoal(mapping.goalDesc, mapping.priority, [...mapping.tags, DRIVE_GOAL_TAG], void 0, void 0, mapping.completionType ?? "metric", mapping.completionCondition);
     }
   }
   _activateFromPercepts(state, _tick) {
@@ -14511,14 +14593,21 @@ var GoalManager = class {
       if (goal.status !== "active") continue;
       if (goal.priority < this._deactivationThreshold) {
         goal.status = "abandoned";
+        this._noteGaveUp(goal);
         continue;
       }
       if (goal.priority >= this._gritPriority) continue;
       const scaledPatience = patienceTicks * (1 + goal.priority * this._gritPatienceScale);
       const age = tick - goal.activatedAt;
-      if (age > scaledPatience && goal.progress < 0.1)
+      if (age > scaledPatience && goal.progress < 0.1) {
         goal.status = "abandoned";
+        this._noteGaveUp(goal);
+      }
     }
+  }
+  /** A drive's goal given up is not taken straight back up (GWT gate 6e): see the drive loop. */
+  _noteGaveUp(goal) {
+    if (goal.tags.includes(DRIVE_GOAL_TAG)) this._gaveUpOn.add(`${goal.tags[0]}|${goal.tags[1]}`);
   }
   // ── Internal: persistence ────────────────────────────────
   _persistGoals(commands, tick) {
@@ -14780,14 +14869,14 @@ var AsyncEngine = class {
    * which are drained each tick by _drainIntermediates().
    */
   _createStream(footprint, context, events, commands) {
-    let count = 0;
+    let count2 = 0;
     return {
       footprint,
       get count() {
-        return count;
+        return count2;
       },
       report: (step, result) => {
-        count++;
+        count2++;
         const intermediateCommands = this.onIntermediateResult(
           step,
           result,
@@ -14960,7 +15049,7 @@ function extractFingerprint(state) {
   while (idx < FINGERPRINT_DIM) vec[idx++] = 0;
   return vec;
 }
-function _topEntityScalars(state, type, field, fallback, vec, idx, count) {
+function _topEntityScalars(state, type, field, fallback, vec, idx, count2) {
   const vals = [];
   for (const e of state.entities.values()) {
     if (e.type !== type) continue;
@@ -14968,7 +15057,7 @@ function _topEntityScalars(state, type, field, fallback, vec, idx, count) {
     vals.push(typeof raw === "number" ? raw : fallback);
   }
   vals.sort((a, b) => b - a);
-  for (let i = 0; i < count; i++)
+  for (let i = 0; i < count2; i++)
     vec[idx++] = _clamp01(vals[i] ?? 0);
   return idx;
 }
@@ -15415,7 +15504,7 @@ function viewBeliefs(o) {
   const known = new Map([...o.kinds, ...o.known].map((k) => [k.keid, k]));
   const borne = /* @__PURE__ */ new Map();
   for (const { name } of known.values()) if (name) borne.set(nameKey(name), (borne.get(nameKey(name)) ?? 0) + 1);
-  const shared = new Set([...borne].flatMap(([n, count]) => count > 1 ? [n] : []));
+  const shared = new Set([...borne].flatMap(([n, count2]) => count2 > 1 ? [n] : []));
   const goalTags = new Set(o.goals.flatMap((g) => g.tags));
   const goalAbout = new Set(resolveSubjects(o.goals.flatMap((g) => [
     ...g.tags.filter((t) => t.startsWith("keid:")).map((t) => t.slice("keid:".length)),
@@ -15486,15 +15575,15 @@ function viewBeliefs(o) {
   for (const b of ranked) {
     if (beliefs.length === BELIEFS_SHOWN) break;
     if (b.about?.some((id) => onLines.has(id))) continue;
-    const count = counts.get(b.category) ?? 0;
-    if (count === PER_CATEGORY_CAP) continue;
+    const count2 = counts.get(b.category) ?? 0;
+    if (count2 === PER_CATEGORY_CAP) continue;
     const says = saysOf(b, known);
     if (told2.has(says)) {
       repeats.add(b);
       continue;
     }
     told2.add(says);
-    counts.set(b.category, count + 1);
+    counts.set(b.category, count2 + 1);
     beliefs.push(b);
     shown.add(b);
   }
@@ -16544,8 +16633,8 @@ function recalledSection(r, context, state, has, view) {
     return { kind: "list", heading: `${name} \u2014 ${got.pages} page${got.pages === 1 ? "" : "s"}; there is no page ${r.page}`, lines: [] };
   return { kind: "list", heading: `${name}, page ${r.page} of ${got.pages}`, lines: got.lines };
 }
-function moreTail(count, noun, section) {
-  const line = moreLine(count, noun, section);
+function moreTail(count2, noun, section) {
+  const line = moreLine(count2, noun, section);
   return line ? `
 ${line}` : "";
 }
@@ -16864,6 +16953,7 @@ ${continuity}` : "";
     const stressGuidance = this._buildStressGuidance(stress);
     const sleepGuidance = this._buildSleepGuidance(sleepPressure);
     const dayReserve = this._buildDayReserve(state);
+    const idleRest = this._buildIdleRest(state);
     const threatLine = threatLevel > 0.4 ? `
 Threat level: ${threatLevel.toFixed(2)}/1 \u2014 sustained; stay aware even if it now feels familiar` : "";
     const capacityNote = qualityModulation < 0.5 ? ` ${(qualityModulation * 100).toFixed(0)}% \u2014 degraded, be conservative and prioritize essential outputs` : ` ${(qualityModulation * 100).toFixed(0)}%`;
@@ -16893,7 +16983,7 @@ ${temporalLine(timeOfDay, circadian)}
 Cognitive capacity:${capacityNote}
 Epistemic uncertainty: ${(epistemicUncertainty * 100).toFixed(0)}%${uncertaintyLabel}
 Tick: ${state.tick}
-${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}`;
+${energyGuidance}${stressGuidance}${sleepGuidance}${dayReserve}${idleRest}`;
     const affectBlock = `## How I Feel
 Dominant emotion: ${context.affect.dominantEmotion}
 Valence: ${context.affect.valence.toFixed(2)} (${context.affect.valence > 0 ? "positive" : "negative"})
@@ -17110,6 +17200,26 @@ My energy is ${level}, ${how}. Resting restores it, and sleep restores it faster
     return `
 ## Today's Reserve
 I am ${words3} for today. I keep my thinking short and my answers brief, and I rest when the day is done.`;
+  }
+  /**
+   * Resting when nothing is owed (energy note, S3), when the host chose it. With
+   * nothing owed, the Will is told it may rest and what wakes it; the first cycle
+   * after an idle rest is told how long it rested and why it woke.
+   */
+  static _buildIdleRest(state) {
+    const woke = state.entities.get(IDLE_WOKE)?.metadata;
+    if (woke) {
+      const minutes2 = Math.max(1, Math.round(woke["seconds"] / 60));
+      return `
+## Back From Rest
+I rested for ${minutes2} minute${minutes2 === 1 ? "" : "s"}, with nothing asked of me. ${woke["by"] === "its span ending" ? "The rest ran its span." : `${String(woke["by"]).replace(/^./, (c) => c.toUpperCase())} woke me.`}`;
+    }
+    const { afterSeconds } = readIdleRest(state);
+    if (afterSeconds <= 0 || (state.metrics.get(IDLE_SECONDS) ?? 0) <= 0) return "";
+    const minutes = Math.max(1, Math.round(afterSeconds / 60));
+    return `
+## Nothing Is Owed
+Nothing is asked of me, no goal is open and no one is talking with me. I may rest a while (the rest act, with seconds); an instruction, a message for me, a goal or something striking wakes me. After ${minutes} quiet minute${minutes === 1 ? "" : "s"} I rest of myself.`;
   }
   /**
    * Build the incoming messages block.
@@ -17332,6 +17442,7 @@ PromptFactory.computeEpistemicUncertainty.bind(PromptFactory);
 var WORKSPACE_THRESHOLD = 0.4;
 var BUFFER_SALIENCE_TRIGGER = 2.5;
 var BUFFER_MAX_AGE_TICKS = 30;
+var EARLY_IGNITION_SALIENCE = 0.8;
 var DEFAULT_EXECUTIVE_INTERVAL = 15;
 var DEFAULT_COOLDOWN_TICKS = 5;
 function readRuntimeConfig(state, base) {
@@ -17383,7 +17494,6 @@ function evaluateGating(state, tick, deps, gs) {
   const isSleeping = state.metrics.get("state.sleeping") ?? 0;
   const isForcedRest = state.metrics.get("state.forced_rest") ?? 0;
   const novelty2 = state.metrics.get("perception.novelty") ?? 0;
-  const sleepPressure = state.metrics.get("sleep.pressure") ?? 0;
   const stressLoad = state.metrics.get("stress.load") ?? 0;
   const valence = state.metrics.get("affect.valence") ?? 0;
   const cleanedBuffer = gs.salienceBuffer.filter((e) => tick - e.tick < BUFFER_MAX_AGE_TICKS);
@@ -17409,8 +17519,6 @@ function evaluateGating(state, tick, deps, gs) {
   for (const entity of state.entities.values())
     if (entity.type === "goal" && entity.metadata?.status === "active")
       activeGoalCount++;
-  if (sleepPressure > 65)
-    return { shouldActivate: true, reason: "sleep_pressure_critical", cleanedBuffer };
   if (stressLoad > 75)
     return { shouldActivate: true, reason: "stress_overload", cleanedBuffer };
   if (tick - gs.lastExecutiveTick >= gs.executiveInterval) {
@@ -17428,8 +17536,8 @@ function evaluateGating(state, tick, deps, gs) {
       cleanedBuffer
     };
   }
-  if (salienceCharged)
-    return { shouldActivate: true, reason: "salience_charged", cleanedBuffer };
+  if (cleanedBuffer.some((e) => (e.event.salience ?? 0) >= EARLY_IGNITION_SALIENCE))
+    return { shouldActivate: true, reason: "surprise", cleanedBuffer };
   const goallessTicks = activeGoalCount === 0 ? gs.goallessTickCount + 1 : 0;
   const lowValenceTicks = valence < -0.4 ? gs.lowValenceTickCount + 1 : 0;
   if (goallessTicks > 20)
@@ -17459,24 +17567,47 @@ var W_LOW_CONFIDENCE = 0.25;
 var W_NOVELTY = 0.2;
 var W_PENDING = 0.15;
 var W_STRESS = 0.1;
+var W_MESSAGE = 0.6;
 var DELIBERATE_THRESHOLD = 0.5;
 var clamp013 = (x) => Math.max(0, Math.min(1, x));
 function selectProcess(signals, threshold = DELIBERATE_THRESHOLD) {
-  const contributions = [
-    ["uncertainty", W_UNCERTAINTY * clamp013(signals.epistemicUncertainty)],
-    ["low_confidence", W_LOW_CONFIDENCE * (1 - clamp013(signals.priorConfidence))],
-    ["novelty", W_NOVELTY * clamp013(signals.novelty)],
-    ["pending_reply", W_PENDING * (signals.hasPendingMessage ? 1 : 0)],
-    ["load", W_STRESS * clamp013(signals.stressLoad / 100)]
+  const known = [
+    ["uncertainty", W_UNCERTAINTY, clamp013(signals.epistemicUncertainty)],
+    ...signals.priorConfidence !== void 0 ? [["low_confidence", W_LOW_CONFIDENCE, 1 - clamp013(signals.priorConfidence)]] : [],
+    ["novelty", W_NOVELTY, clamp013(signals.novelty)],
+    ["pending_reply", W_PENDING, signals.hasPendingMessage ? 1 : 0],
+    ["load", W_STRESS, clamp013(signals.stressLoad / 100)],
+    ...signals.message !== void 0 ? [["message", W_MESSAGE, clamp013(signals.message)]] : []
   ];
-  const effortScore = contributions.reduce((sum, [, v]) => sum + v, 0);
-  const dominant = contributions.reduce((a, b) => b[1] > a[1] ? b : a)[0];
+  const sum = known.reduce((a, [, w, v]) => a + w * v, 0);
+  const weight = known.reduce((a, [, w]) => a + w, 0);
+  const effortScore = sum / weight;
+  const terms = {};
+  for (const [term, w, v] of known) terms[term] = w * v / weight;
+  const dominant = known.reduce((a, b) => b[1] * b[2] > a[1] * a[2] ? b : a)[0];
   const deliberate = effortScore >= threshold;
   return {
     process: deliberate ? "deliberate" : "fast",
     effortScore,
-    reason: deliberate ? `deliberate:${dominant}` : "fast"
+    reason: deliberate ? `deliberate:${dominant}` : "fast",
+    terms
   };
+}
+var LOAD_WORDS = 0.6;
+var LOAD_QUESTIONS = 0.4;
+var LOAD_HALF_WORDS = 20;
+var LOAD_FREE_WORDS = 2;
+var LOAD_QUESTIONS_FULL = 2;
+var WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}]+/gu;
+var QUESTION = /[?？؟]/g;
+var count = (text, re) => text.match(re)?.length ?? 0;
+function messageLoad(text, files = []) {
+  const words3 = [text, ...files].reduce((n, t) => n + count(t, WORD), 0);
+  const beyond = Math.max(0, words3 - LOAD_FREE_WORDS);
+  const questions = Math.min(count(text, QUESTION), LOAD_QUESTIONS_FULL);
+  return clamp013(
+    LOAD_WORDS * beyond / (beyond + LOAD_HALF_WORDS) + LOAD_QUESTIONS * questions / LOAD_QUESTIONS_FULL
+  );
 }
 var IDEATION_TEMP_MIN = 0.6;
 var IDEATION_TEMP_MAX = 1;
@@ -17752,8 +17883,12 @@ var ExecutiveFacet = class {
   restoreReasoningHistory(history) {
     this._facetReasoningHistory = [...history];
   }
-  /** Confidence of this facet's *previous* decision — a dual-process gate signal. */
-  _lastConfidence = 0.5;
+  /**
+   * Confidence of this facet's *previous* decision — a dual-process gate signal.
+   * None until it has answered once: a fresh facet is not unsure, it has not
+   * decided yet, and the gate leaves the term out (§7.6 M4).
+   */
+  _lastConfidence = void 0;
   /** What this facet asked, on its last completed call, to have brought back (LOSSLESS P5a). */
   _pendingRecall = [];
   /** What one call may spend: the window and output ceiling of the model it will be routed to. */
@@ -17949,9 +18084,11 @@ ${this._facetReasoningHistory.join("\n")}` : "";
       priorConfidence: this._lastConfidence,
       novelty: currentState.metrics.get("perception.novelty") ?? 0,
       stressLoad: currentState.metrics.get("stress.load") ?? 0,
-      // A facet's "stakes-bearing moment" is a live message awaiting reply (conversation
-      // facets set focus.recallQuery to it); planning/other facets rely on uncertainty.
-      hasPendingMessage: !!reportFocus.recallQuery
+      // A facet's "stakes-bearing moment" is a live message awaiting reply — the engine
+      // that heard it says so in focus.awaiting (a conversation facet). A recall query
+      // is not someone waiting: outreach sets one and nobody is (§7.6 M3).
+      hasPendingMessage: !!reportFocus.awaiting,
+      message: reportFocus.awaiting ? messageLoad(reportFocus.awaiting.text, reportFocus.awaiting.files) : void 0
     }, deliberateThreshold);
     const broughtBack = await resolveRecall(this._pendingRecall, currentState, this._contextDeps, execContext);
     let ideationCandidates;
@@ -18038,7 +18175,9 @@ ${this._facetReasoningHistory.join("\n")}` : "";
         overBudget: fitted.overBudget
       },
       systemChars: systemPrompt.length,
-      userChars: userMessage.length
+      userChars: userMessage.length,
+      // What made the rating, term by term, so it can be tuned on the record (§7.6 M6).
+      effort: { score: processSelection.effortScore, process: processSelection.process, terms: processSelection.terms }
     });
     let output;
     const llmStart = wallClock();
@@ -18257,6 +18396,15 @@ var FacetSupervisor = class {
   /** Number of live facets — the engine gates `master.sync` on this. */
   get size() {
     return this._facets.size;
+  }
+  /**
+   * Whether someone is in conversation with the Will: a facet keyed to a thread
+   * (`conversation:<who>`, audition's spawn). A deliberation's or an outreach's
+   * facet is the mind's own work, not something owed (energy note, S3).
+   */
+  get inConversation() {
+    for (const key of this._byKey.keys()) if (key.startsWith("conversation:")) return true;
+    return false;
   }
   /**
    * The facet already carrying `key`, if any — WITHOUT opening one.
@@ -18998,6 +19146,18 @@ var ExecutiveEngine = class extends AsyncEngine {
   }
   // ── AsyncEngine contract ───────────────────────────────────
   /**
+   * What is owed now, if anything (energy note, S3): an obligation (E2), an
+   * active goal of its own or its host's (a drive's does not count), or a
+   * conversation a facet holds open.
+   */
+  _owed(state) {
+    if (obligationWaits(state, { generativeModel: this._generativeModel, hasPendingEscalation: this._escalations.size > 0 }))
+      return "an obligation";
+    if (goalOwed(state)) return "a goal";
+    if (this._facetSupervisor.inConversation) return "a conversation";
+    return void 0;
+  }
+  /**
    * Tick entry point (FN11). Before delegating to AsyncEngine.react(), flush any
    * deferred manager side-effects whose tick is now confirmed committed (and drop
    * any whose tick aborted). `state` is the start-of-tick committed snapshot, so
@@ -19008,7 +19168,18 @@ var ExecutiveEngine = class extends AsyncEngine {
     this._deferred.flush(state, tick);
     this._deferred.markReactTick(tick);
     this._facetSupervisor.pump(state);
+    const idle = idleRestStep(state, delta / 1e3, this._owed(state));
     const result = await super.react(delta, tick, state, context);
+    if (idle) {
+      result.commands ??= {};
+      result.commands.metrics = [...result.commands.metrics ?? [], ...idle.metrics ?? []];
+      result.commands.set = [...result.commands.set ?? [], ...idle.set ?? []];
+    }
+    const woke = state.entities.get(IDLE_WOKE);
+    if (woke && this._gatingState.lastExecutiveTick > woke.metadata?.["tick"]) {
+      result.commands ??= {};
+      result.commands.delete = [...result.commands.delete ?? [], IDLE_WOKE];
+    }
     const self = this._drainSelfAccounts(state);
     if (self.length) {
       result.commands ??= {};
@@ -19331,7 +19502,9 @@ var ExecutiveEngine = class extends AsyncEngine {
       goalCount: execContext.goals.length,
       beliefCount: execContext.beliefs.length,
       beliefsOmitted: execContext.beliefsOmitted,
-      promptPath: this._llmDirector?.writeDebugPrompt(state.tick, systemPrompt, userMessage) ?? ""
+      promptPath: this._llmDirector?.writeDebugPrompt(state.tick, systemPrompt, userMessage) ?? "",
+      // What made the rating, term by term (model-gateway §7.6 M6).
+      effort: { score: processSelection.effortScore, process: processSelection.process, terms: processSelection.terms }
     });
     if (!this._llmDirector)
       throw new Error("LLM director not initialized \u2014 willId must be set before first tick");
@@ -24808,6 +24981,7 @@ var SHARED_FILE_SALIENCE = 0.75;
 function fileSize(bytes) {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
+var readFiles = (msg) => msg.kind === "text" ? (msg.attachments ?? []).flatMap((f) => f.text !== void 0 ? [f.text] : []) : [];
 function partitionOutwardIntents(actions, boundKeid, boundName) {
   const mine = new Set([boundKeid, boundName].map((s) => s.trim().toLowerCase()).filter(Boolean));
   const out = [];
@@ -25163,13 +25337,14 @@ var AuditionEngine = class extends BaseSenseEngine {
       const about = [...asAbout(open.base.about) ?? [], ...asAbout(msg.about) ?? []];
       open.base = about.length > 0 ? { ...msg, about } : msg;
       open.parts.push(this._contentOf(msg));
+      open.files.push(...readFiles(msg));
       return open.done;
     }
     let resolve2;
     const done = new Promise((r) => {
       resolve2 = r;
     });
-    const entry = { base: msg, parts: [this._contentOf(msg)], started: false, done, resolve: resolve2 };
+    const entry = { base: msg, parts: [this._contentOf(msg)], files: readFiles(msg), started: false, done, resolve: resolve2 };
     this._coalesce.set(entityId, entry);
     void this._enqueue(entityId, () => this._runCoalesced(entityId, entry));
     return done;
@@ -25236,7 +25411,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     }
     const merged2 = entry.parts.length === 1 ? entry.base : entry.base.kind === "text" ? { ...entry.base, content: entry.parts.join("\n") } : { ...entry.base, transcription: entry.parts.join("\n") };
     try {
-      await this._processMessage(merged2);
+      await this._processMessage(merged2, entry.files);
     } finally {
       entry.resolve();
     }
@@ -25261,7 +25436,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     return next;
   }
   /** Process one conversational turn end-to-end (runs serialized per entity). */
-  async _processMessage(msg) {
+  async _processMessage(msg, files = []) {
     const content = msg.kind === "text" ? msg.content : msg.transcription ?? "[voice \u2014 transcription pending]";
     const entityId = msg.entityId;
     const threadId = msg.threadId;
@@ -25307,7 +25482,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     this._inflightThread.set(entityId, threadId);
     this._writeReceived(entityId, speakerName, content, threadId);
     const turn = this._beginTurn(entityId);
-    const reported = await this._routeToFacet(percept, speakerName);
+    const reported = await this._routeToFacet(percept, speakerName, files);
     if (!reported) {
       this._endTurn(entityId);
       return;
@@ -25350,7 +25525,7 @@ var AuditionEngine = class extends BaseSenseEngine {
     return this._turnDone.has(entityId);
   }
   // ── Facet lifecycle ─────────────────────────────────────────
-  async _routeToFacet(percept, speakerName) {
+  async _routeToFacet(percept, speakerName, files = []) {
     if (!this._executiveEngine) {
       logger.warn("[audition-engine] No executive engine attached \u2014 cannot spawn facet.");
       return false;
@@ -25378,7 +25553,7 @@ var AuditionEngine = class extends BaseSenseEngine {
       }
       logger.info(`[audition-engine] Opened conversation facet for ${percept.speakerEntityId}`);
     }
-    const focus = this._buildFocus(percept, speakerName);
+    const focus = this._buildFocus(percept, speakerName, files);
     handle.setFocus(focus);
     await handle.report({ type: "language_percept", payload: percept });
     return true;
@@ -25427,7 +25602,7 @@ var AuditionEngine = class extends BaseSenseEngine {
       }
     }
   }
-  _buildFocus(percept, speakerName) {
+  _buildFocus(percept, speakerName, files) {
     const digestBlock = percept.digest ? `${percept.digest}
 
 ` : "";
@@ -25443,6 +25618,9 @@ var AuditionEngine = class extends BaseSenseEngine {
       // Drive the single "## Relevant Memories" recall with the live message (§5) —
       // one recall surface, message-relevant, instead of a separate per-focus block.
       recallQuery: percept.about ? `${percept.content} (about ${sayAbout(percept.about)})` : percept.content,
+      // Someone is waiting on this message: the effort gate reads how much it asks,
+      // its words and the files handed over with it (model-gateway §7.6 M3).
+      awaiting: { text: percept.content, files: [...files] },
       // Be precise about plans when asked: add the 'plans' awareness scope so the
       // conversation facet sees live plan/step state, scoped to THIS speaker so the
       // prompt carries only their plans, not the whole mind's.
@@ -26433,6 +26611,7 @@ var RUPTURE_WINDOW_TICKS = 2;
 var STABILITY_RECOVERY = 0.05;
 var STABILITY_EPSILON = 1e-4;
 var REVOKE_HINT_WINDOW = 8;
+var ROUTINE_SELECTION_SALIENCE = 0.3;
 var ActionSelector = class {
   name = "action-selector";
   _bus = null;
@@ -26588,7 +26767,10 @@ var ActionSelector = class {
         logger.warn(`[selector] rupture publish failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    const settlementDrops = rupture >= RUPTURE_REVOKE_GATE ? liveSettlements(state.entities, tick).map((s) => settlementId(s.schema, s.targetEntityId)) : [];
+    const settlementDrops = [.../* @__PURE__ */ new Set([
+      ...rupture >= RUPTURE_REVOKE_GATE ? liveSettlements(state.entities, tick).map((s) => settlementId(s.schema, s.targetEntityId)) : [],
+      ...failedSettlements(state)
+    ])];
     const dropSettled = settlementDrops.length > 0 ? { delete: settlementDrops } : {};
     const busy = (n) => ({
       commands: {
@@ -26779,7 +26961,9 @@ var ActionSelector = class {
           type: "agency.selection.made",
           version: 1,
           sourceEngine: this.name,
-          salience: 0.6,
+          // A routine choice stays below the workspace threshold; an ambiguous
+          // one says so below (GWT gate item 6b).
+          salience: ROUTINE_SELECTION_SALIENCE,
           payload: { schema: winner.affordance.schema, activation: winner.activation, entropy, tick }
         });
         if (deliberate)
@@ -26862,6 +27046,17 @@ function refusedClassSchemas(state) {
     if (m?.["refused"] !== true || asFinality(m?.["finality"]) !== "class") continue;
     const schema = str4(m?.["schema"]);
     if (schema) out.add(schema);
+  }
+  return out;
+}
+function failedSettlements(state) {
+  const out = [];
+  for (const e of state.entities.values()) {
+    if (e.type !== "agency.outcome" || e.metadata?.["success"] !== false) continue;
+    const schema = str4(e.metadata?.["schema"]);
+    if (!schema) continue;
+    const id = settlementId(schema, str4(e.metadata?.["targetEntityId"]));
+    if (state.entities.has(id)) out.push(id);
   }
   return out;
 }
@@ -26950,7 +27145,6 @@ function clamp018(n) {
 }
 
 // src/cognition/agency/execution.primitives.ts
-var MAX_REST_SECONDS = 8 * 3600;
 var COMM_SCHEMAS = /* @__PURE__ */ new Set(["reach-out", "talk", "text", "broadcast", "gesture"]);
 function modeOf(schema) {
   if (schema.tags?.includes("external")) return "external";
@@ -27096,6 +27290,11 @@ var DeliberationEngine = class {
     if (!this._provider)
       return { commands: {
         set: [this._commit(id, meta3, { chosen: provisional }, candidates, "no-executive")],
+        ...del.length > 0 ? { delete: del } : {}
+      } };
+    if (standsDown(state))
+      return { commands: {
+        set: [this._commit(id, meta3, { chosen: provisional }, candidates, "resting")],
         ...del.length > 0 ? { delete: del } : {}
       } };
     const decided = await this._deliberate(state, candidates, provisional, meta3);
@@ -27259,6 +27458,10 @@ function opaqueToTheMind(id) {
 }
 function isRecord2(v) {
   return !!v && typeof v === "object" && !Array.isArray(v);
+}
+function standsDown(state) {
+  const m = state.metrics;
+  return (m.get("state.resting") ?? 0) > 0 || (m.get("state.sleeping") ?? 0) > 0 || (m.get("state.forced_rest") ?? 0) > 0;
 }
 
 // src/cognition/agency/engines/motor.schema.executor.ts
@@ -27860,7 +28063,9 @@ var MotorSchemaExecutor = class {
         type: "agency.enacted",
         version: 1,
         sourceEngine: this.name,
-        salience: Math.min(1, 0.4 + surprise),
+        // The act is news by its surprise alone: one that went as predicted
+        // stays out of the workspace (GWT gate item 6b).
+        salience: surprise,
         payload: { schema: intent.schema, success: enaction.success, outcomeQuality: enaction.outcomeQuality, surprise, tick }
       });
     } catch (err) {
@@ -28009,11 +28214,6 @@ function outcomeEntity(tick, intent, enaction, predicted) {
       tick
     }
   };
-}
-function hasSleepGoal(state) {
-  for (const e of state.entities.values())
-    if (e.type === "goal" && e.metadata?.["status"] === "active" && Array.isArray(e.metadata?.["tags"]) && e.metadata["tags"].includes("sleep")) return true;
-  return false;
 }
 function readIntent(id, m) {
   const meta3 = m ?? {};
@@ -28501,6 +28701,12 @@ function buildEngineConfigEntities(config, executiveInterval) {
         // The body the host declared (E7) and a simulated one's collapse policy (E3).
         ...energyParams(config.energy)
       }
+    },
+    // Resting when nothing is owed (energy note, S3): a host's option, off (0) by default.
+    {
+      id: IDLE_REST_CONFIG,
+      engine: "idle-rest",
+      params: idleRestParams(config.idleRest)
     },
     {
       id: "engine-config-sleep",
@@ -29953,9 +30159,9 @@ var DefaultReplaySession = class {
     await this._emitEventsForCurrentTick();
     wasPlaying && this.play();
   }
-  async stepForward(count = 1) {
+  async stepForward(count2 = 1) {
     const events = [];
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count2; i++) {
       if (this._currentIndex >= this._records.length - 1) break;
       this._currentIndex++;
       const tickEvents = await this._emitEventsForCurrentTick();
@@ -29963,9 +30169,9 @@ var DefaultReplaySession = class {
     }
     return events;
   }
-  async stepBackward(count = 1) {
+  async stepBackward(count2 = 1) {
     const events = [];
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count2; i++) {
       if (this._currentIndex <= 0) break;
       this._currentIndex--;
       const tickEvents = await this._emitEventsForCurrentTick();
@@ -33147,6 +33353,7 @@ var WillStem = class {
     if (config.anchoring) checkAnchoring(config.anchoring);
     if (config.budget) resolveBudget(config.budget);
     if (config.energy) resolveEnergy(config.energy);
+    if (config.idleRest) resolveIdleRest(config.idleRest);
     const { simulation, cognition, outbox, world } = assembleMind(config.id, config);
     if (opts.steps) simulation.clock.setStepSource(opts.steps);
     let restored = null;
@@ -34512,7 +34719,8 @@ var Will = class _Will {
       initialGoals: opts.initialGoals ?? [],
       ...opts.seed !== void 0 ? { randomSeed: opts.seed, clock: { fixedDeltaMs: 1e3, startTime: 0 } } : {},
       ...opts.anchoring ? { anchoring: this._anchoring(opts.anchoring) } : {},
-      ...opts.energy ? { energy: opts.energy } : {}
+      ...opts.energy ? { energy: opts.energy } : {},
+      ...opts.idleRest ? { idleRest: opts.idleRest } : {}
     };
   }
   /** The host's hooks, with their failures reported where a host listens. */

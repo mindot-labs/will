@@ -537,6 +537,14 @@ export interface FocusSection {
    */
   recallQuery?: string
   /**
+   * Optional: the message someone is waiting on a reply to, set by the engine that
+   * heard it (a conversation facet) — its words and the texts of the files handed
+   * over with it. Unset when no one waits (planning, reaching out). The effort gate
+   * reads it: whether someone waits, and how much the message asks (§7.6 M3).
+   * Never rendered into the prompt; `content` already says the message.
+   */
+  awaiting?: { text: string; files: string[] }
+  /**
    * Optional: which cognitive-context sections this facet should see in its user
    * message (e.g. `['plans']`). Defaults to DEFAULT_FACET_AWARENESS when unset;
    * ignored in master mode (master always gets FULL_AWARENESS). See AwarenessScope.
